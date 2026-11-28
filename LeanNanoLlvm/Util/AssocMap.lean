@@ -170,6 +170,68 @@ theorem insert_insert_same {α β : Type} [BEq α] [LawfulBEq α]
     (m.insert k v1).insert k v2 = m.insert k v2 := by
   simp only [insert, eraseAux, beq_self_eq_true, ↓reduceIte, eraseAux_idem]
 
+/-- Transform every value (keys unchanged). Structural, so it reduces in the kernel. -/
+def mapVals {α β γ : Type} (m : AssocMap α β) (f : α → β → γ) : AssocMap α γ :=
+  ⟨m.entries.map fun e => (e.1, f e.1 e.2)⟩
+
+private theorem lookupAux_map {α β γ : Type} [BEq α] [LawfulBEq α] (f : α → β → γ) (k : α) :
+    ∀ (l : List (α × β)),
+      lookupAux k (l.map fun e => (e.1, f e.1 e.2)) = (lookupAux k l).map (f k)
+  | [] => rfl
+  | (k0, v0) :: rest => by
+    simp only [List.map_cons, lookupAux]
+    by_cases h : (k0 == k) = true
+    · rw [if_pos h, if_pos h, eq_of_beq h]; rfl
+    · rw [if_neg h, if_neg h]; exact lookupAux_map f k rest
+
+@[simp]
+theorem get?_mapVals {α β γ : Type} [BEq α] [LawfulBEq α] (m : AssocMap α β) (f : α → β → γ) (k : α) :
+    (m.mapVals f).get? k = (m.get? k).map (f k) :=
+  lookupAux_map f k m.entries
+
+private theorem eraseAux_map {α β γ : Type} [BEq α] (f : α → β → γ) (k : α) :
+    ∀ (l : List (α × β)),
+      eraseAux k (l.map fun e => (e.1, f e.1 e.2)) = (eraseAux k l).map fun e => (e.1, f e.1 e.2)
+  | [] => rfl
+  | (k0, v0) :: rest => by
+    simp only [List.map_cons, eraseAux]
+    by_cases h : (k0 == k) = true
+    · rw [if_pos h, if_pos h]; exact eraseAux_map f k rest
+    · rw [if_neg h, if_neg h, List.map_cons, eraseAux_map f k rest]
+
+theorem insert_mapVals {α β γ : Type} [BEq α] (m : AssocMap α β) (f : α → β → γ) (k : α) (v : β) :
+    (m.insert k v).mapVals f = (m.mapVals f).insert k (f k v) := by
+  simp only [insert, mapVals, List.map_cons, eraseAux_map]
+
+/-- `mapVals` with functions agreeing on every entry of the map gives the same map. -/
+theorem mapVals_congr {α β γ : Type} (m : AssocMap α β) (f g : α → β → γ)
+    (h : ∀ e ∈ m.entries, f e.1 e.2 = g e.1 e.2) : m.mapVals f = m.mapVals g := by
+  simp only [mapVals, AssocMap.mk.injEq]
+  exact List.map_congr_left (fun e he => by rw [h e he])
+
+theorem mem_eraseAux_ne {α β : Type} [BEq α] [LawfulBEq α] (k : α) :
+    ∀ (l : List (α × β)) (e : α × β), e ∈ eraseAux k l → e.1 ≠ k ∧ e ∈ l
+  | [], e, he => by simp [eraseAux] at he
+  | (k0, v0) :: rest, e, he => by
+    simp only [eraseAux] at he
+    by_cases h : (k0 == k) = true
+    · rw [if_pos h] at he
+      obtain ⟨h1, h2⟩ := mem_eraseAux_ne k rest e he
+      exact ⟨h1, List.mem_cons_of_mem _ h2⟩
+    · rw [if_neg h] at he
+      rcases List.mem_cons.mp he with rfl | hr
+      · exact ⟨fun h' => h (by simp only at h'; rw [h']; exact beq_self_eq_true _), List.mem_cons_self⟩
+      · obtain ⟨h1, h2⟩ := mem_eraseAux_ne k rest e hr
+        exact ⟨h1, List.mem_cons_of_mem _ h2⟩
+
+/-- Every entry of `m.insert k v` is `(k, v)` or an entry of `m` with another key. -/
+theorem mem_insert_entries {α β : Type} [BEq α] [LawfulBEq α] (m : AssocMap α β) (k : α) (v : β)
+    (e : α × β) (he : e ∈ (m.insert k v).entries) : e = (k, v) ∨ (e.1 ≠ k ∧ e ∈ m.entries) := by
+  simp only [insert, List.mem_cons] at he
+  rcases he with rfl | he
+  · exact Or.inl rfl
+  · exact Or.inr (mem_eraseAux_ne k m.entries e he)
+
 end AssocMap
 
 end LeanNanoLlvm

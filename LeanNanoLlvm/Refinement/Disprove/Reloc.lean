@@ -1,0 +1,2238 @@
+import LeanNanoLlvm.Refinement.Disprove.Lemmas
+
+/-! # Relocation: Certifying Sources That Allocate
+
+The relational semantics places an `alloca` (or heap) object at *any* valid address, so a source
+that allocates has one run per placement, and a refutation must cover all of them. The interpreter
+makes one placement. This file shows that, as long as the run never looks at where its objects
+are, every other placement behaves the same.
+
+A relocated configuration `relocCfg k0 β n c` is `c` with every object `id ≥ k0` (the objects the
+source allocated) moved to base address `β id`, every pointer into such an object moved with it,
+and the bump pointer set to `n`. A certified run (`RelocRun`) shows, step by step, that every
+successor of a relocated configuration is a relocated configuration of the interpreter's successor
+(`RelocStep`); so every run of the source, for every placement, is a relocated interpreter run
+(`RelocRun.reach`), and a refutation against the interpreter's final configuration covers them all.
+
+A step is certified either by kernel evaluation with `β`, `n` and the oracle free variables (the
+step does not inspect a moved address: `RelocStep.of_exec`), or by a lemma for the steps that do
+(`alloca`, memory accesses). A step that observes an address (`ptrtoint`, storing a moved pointer,
+an alignment the object does not guarantee, ...) has no certificate, and the refutation fails
+rather than over-claiming. -/
+
+namespace LeanNanoLlvm.Refinement
+
+open LeanNanoLlvm AST Semantics
+
+/-! ## Section 1: Relocation -/
+
+/-- Move a pointer into an object `id ≥ k0` from the object's base address in `objs` to `β id`. -/
+def relocPtr (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (p : Pointer) : Pointer :=
+  match p.prov with
+  | .concrete id =>
+    if k0 ≤ id then
+      match objs.get? id with
+      | some mo => ⟨p.prov, p.addrWidth,
+          p.addr - BitVec.ofNat p.addrWidth mo.baseAddr + BitVec.ofNat p.addrWidth (β id)⟩
+      | none => p
+    else p
+  | _ => p
+
+mutual
+/-- Relocate the pointers in a value. -/
+def relocV (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat) :
+    RegisterValue → RegisterValue
+  | .ptr as (.value p) => .ptr as (.value (relocPtr objs k0 β p))
+  | .vector t es => .vector t (relocVs objs k0 β es)
+  | .array t es => .array t (relocVs objs k0 β es)
+  | .struct pk ts es => .struct pk ts (relocVs objs k0 β es)
+  | v => v
+/-- Relocate the pointers in a list of values. -/
+def relocVs (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat) :
+    List RegisterValue → List RegisterValue
+  | [] => []
+  | v :: vs => relocV objs k0 β v :: relocVs objs k0 β vs
+end
+
+/-- Move the objects `id ≥ k0` to `β id`. -/
+def relocObjs (k0 : AllocId) (β : AllocId → Nat) (objs : AssocMap AllocId MemoryObject) :
+    AssocMap AllocId MemoryObject :=
+  objs.mapVals fun id mo => if k0 ≤ id then { mo with baseAddr := β id } else mo
+
+/-- Relocated memory: objects moved, bump pointer `n`, bytes unchanged (a certified run stores no
+moved pointer). -/
+def relocMem (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (m : MemoryState) : MemoryState :=
+  { m with nextAddr := n, objects := relocObjs k0 β m.objects }
+
+def relocFrame (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (f : CallFrame) : CallFrame :=
+  { f with registers := f.registers.mapVals fun _ v => relocV objs k0 β v }
+
+/-- Relocated configuration (pointers are moved relative to the bases in `c`'s own memory). -/
+def relocCfg (k0 : AllocId) (β : AllocId → Nat) (n : Nat) : Config → Config
+  | .running st => .running { st with
+      frames := st.frames.map (relocFrame st.memory.objects k0 β),
+      memory := relocMem k0 β n st.memory }
+  | .halted v m => .halted (relocV m.objects k0 β v) (relocMem k0 β n m)
+  | c => c
+
+theorem relocCfg_isRunningB (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (c : Config) :
+    (relocCfg k0 β n c).isRunningB = c.isRunningB := by
+  cases c <;> rfl
+
+/-- The address facts a relocation must satisfy: a moved object stays aligned and inside its
+address space (as `AllocSpec` guarantees for the placement it was created with). -/
+def RelocValid (k0 : AllocId) (β : AllocId → Nat) (dl : DataLayout)
+    (objs : AssocMap AllocId MemoryObject) : Prop :=
+  ∀ e ∈ objs.entries, k0 ≤ e.1 →
+    β e.1 % max 1 e.2.align = 0 ∧
+    β e.1 + max 1 e.2.size < 1 <<< dl.getAddressSizeInBits e.2.addrSpace ∧
+    1 ≤ β e.1
+
+/-- `RelocValid` for a configuration (no condition once it has stopped). -/
+def _root_.LeanNanoLlvm.Semantics.Config.relocValid (k0 : AllocId) (β : AllocId → Nat) : Config → Prop
+  | .running st => RelocValid k0 β st.dataLayout st.memory.objects
+  | _ => True
+
+/-- The address-relevant shape of an object table. -/
+def objGeometry (objs : AssocMap AllocId MemoryObject) : List (AllocId × Nat × Nat × Nat) :=
+  objs.entries.map fun e => (e.1, e.2.align, e.2.size, e.2.addrSpace)
+
+/-- Validity only depends on the geometry of the objects (in any order). -/
+theorem RelocValid.of_geometry {k0 β dl dl'} {objs objs' : AssocMap AllocId MemoryObject}
+    (hdl : dl' = dl) (hg : ∀ g ∈ objGeometry objs', g ∈ objGeometry objs)
+    (h : RelocValid k0 β dl objs) : RelocValid k0 β dl' objs' := by
+  intro e he hk
+  have hm : (e.1, e.2.align, e.2.size, e.2.addrSpace) ∈ objGeometry objs :=
+    hg _ (List.mem_map.mpr ⟨e, he, rfl⟩)
+  obtain ⟨e', he', heq⟩ := List.mem_map.mp hm
+  simp only [Prod.mk.injEq] at heq
+  obtain ⟨h1, h2, h3, h4⟩ := heq
+  have := h e' he' (h1 ▸ hk)
+  rw [← h1, ← h2, ← h3, ← h4, hdl]
+  exact this
+
+/-- A table without relocatable objects makes every relocation valid. -/
+theorem RelocValid.of_none {k0 β dl} {objs : AssocMap AllocId MemoryObject}
+    (h : (objs.entries.all fun e => decide (e.1 < k0)) = true) : RelocValid k0 β dl objs := by
+  intro e he hk
+  have := List.all_eq_true.mp h e he
+  simp only [decide_eq_true_eq] at this
+  exact absurd hk (Nat.not_le.mpr this)
+
+/-- No object of the configuration is relocatable (decidable form of initial validity). -/
+def _root_.LeanNanoLlvm.Semantics.Config.noObjsFromB (k0 : AllocId) : Config → Bool
+  | .running st => st.memory.objects.entries.all fun e => decide (e.1 < k0)
+  | _ => true
+
+theorem _root_.LeanNanoLlvm.Semantics.Config.relocValid_of_noObjs {k0 β} {c : Config}
+    (h : c.noObjsFromB k0 = true) : c.relocValid k0 β := by
+  cases c with
+  | running st => exact RelocValid.of_none h
+  | _ => trivial
+
+/-! ## Section 2: Certified Relocated Runs -/
+
+/-- One certified step: every step of every valid relocation of `c` is, without an event, a valid
+relocation of `d` (up to error messages). -/
+def RelocStep (k0 : AllocId) (c d : Config) : Prop :=
+  ∀ β n, c.relocValid k0 β → ∀ ev c', Step (relocCfg k0 β n c) ev c' →
+    ev = none ∧ ∃ β' n', d.relocValid k0 β' ∧ c'.erase = (relocCfg k0 β' n' d).erase
+
+/-- Each of the first `N` interpreter steps from `c` is a certified relocated step. -/
+def RelocRun (k0 : AllocId) : Nat → Config → Prop
+  | 0, _ => True
+  | n + 1, c => c.isRunningB = true ∧ RelocStep k0 c (succCfg c) ∧ RelocRun k0 n (succCfg c)
+
+theorem RelocRun.cons {k0 : AllocId} {n : Nat} {c : Config} (h1 : c.isRunningB = true)
+    (h2 : RelocStep k0 c (succCfg c)) (h3 : RelocRun k0 n (succCfg c)) : RelocRun k0 (n + 1) c :=
+  ⟨h1, h2, h3⟩
+
+private theorem Config.erase_isRunningB (c : Config) : c.erase.isRunningB = c.isRunningB := by
+  cases c <;> rfl
+
+private theorem Config.not_running_of_erase {c d : Config} (h : c.erase = d.erase)
+    (hd : d.isRunningB = false) : ∀ st, c ≠ .running st := by
+  rintro st rfl
+  have := congrArg Config.isRunningB h
+  rw [Config.erase_isRunningB, Config.erase_isRunningB, hd] at this
+  simp [Config.isRunningB] at this
+
+/-- **Every run of every valid relocation of a certified run's start is a relocation of the
+interpreter's run.** -/
+theorem RelocRun.reach {k0 : AllocId} :
+    ∀ (N : Nat) (c : Config), RelocRun k0 N c → (finalRun N c).isRunningB = false →
+      ∀ β n, c.relocValid k0 β → ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
+        tr = [] ∧ ∃ j, j ≤ N ∧ ∃ β' n', x.erase = (relocCfg k0 β' n' (finalRun j c)).erase
+  | 0, c, _, hfin, β, n, _, tr, x, hs => by
+    have hst : ∀ st, relocCfg k0 β n c ≠ .running st := by
+      intro st h
+      have := relocCfg_isRunningB k0 β n c
+      rw [h] at this; simp only [finalRun] at hfin; rw [hfin] at this; simp [Config.isRunningB] at this
+    obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs hst
+    exact ⟨rfl, 0, Nat.le_refl _, β, n, rfl⟩
+  | N + 1, c, ⟨_, hstep, hrest⟩, hfin, β, n, hv, tr, x, hs => by
+    cases hs with
+    | refl => exact ⟨rfl, 0, Nat.zero_le _, β, n, rfl⟩
+    | step h1 hs' =>
+      rename_i y ev tr'
+      obtain ⟨rfl, β', n', hv', hy⟩ := hstep β n hv ev y h1
+      cases hc1 : (succCfg c).isRunningB with
+      | true =>
+        obtain ⟨st1, hst1⟩ : ∃ st1, succCfg c = .running st1 := by
+          cases h : succCfg c <;> simp_all [Config.isRunningB]
+        have hyeq : y = relocCfg k0 β' n' (succCfg c) := by
+          rw [hst1] at hy ⊢; exact Config.eq_of_erase_running hy
+        subst hyeq
+        obtain ⟨htr, j, hj, β'', n'', hx⟩ := RelocRun.reach N (succCfg c) hrest hfin β' n' hv' tr' x hs'
+        refine ⟨by simp [htr], j + 1, by omega, β'', n'', ?_⟩
+        simpa only [finalRun] using hx
+      | false =>
+        have hd : (relocCfg k0 β' n' (succCfg c)).isRunningB = false := by
+          rw [relocCfg_isRunningB]; exact hc1
+        obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs' (Config.not_running_of_erase hy hd)
+        exact ⟨rfl, 1, by omega, β', n', by simpa only [finalRun] using hy⟩
+
+/-- Along a certified run every configuration before the last is running. -/
+theorem RelocRun.running_before {k0 : AllocId} :
+    ∀ (N : Nat) (c : Config), RelocRun k0 N c → ∀ j, j < N → (finalRun j c).isRunningB = true
+  | 0, _, _, j, hj => absurd hj (Nat.not_lt_zero _)
+  | N + 1, c, ⟨h1, _, hrest⟩, j, hj => by
+    cases j with
+    | zero => exact h1
+    | succ j => exact RelocRun.running_before N (succCfg c) hrest j (by omega)
+
+/-- What a certified run ending in `halted v m` says about every run of the source. -/
+theorem RelocRun.outcomes {k0 : AllocId} {N : Nat} {c : Config} {v : RegisterValue} {m : MemoryState}
+    (hrun : RelocRun k0 N c) (hfin : finalRun N c = .halted v m)
+    (β : AllocId → Nat) (n : Nat) (hv : c.relocValid k0 β) :
+    ¬ CanAbort (relocCfg k0 β n c) ∧
+    ∀ tr ret mem, Terminates (relocCfg k0 β n c) tr ret mem →
+      tr = [] ∧ ∃ β' n', ret = relocV m.objects k0 β' v ∧ mem = relocMem k0 β' n' m := by
+  have hfinR : (finalRun N c).isRunningB = false := by rw [hfin]; rfl
+  have hshape : ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
+      tr = [] ∧ ((∃ st, x = .running st) ∨ ∃ β' n', x = relocCfg k0 β' n' (.halted v m)) := by
+    intro tr x hs
+    obtain ⟨htr, j, hj, β', n', hx⟩ := RelocRun.reach N c hrun hfinR β n hv tr x hs
+    refine ⟨htr, ?_⟩
+    rcases Nat.lt_or_eq_of_le hj with hlt | rfl
+    · have hr := RelocRun.running_before N c hrun j hlt
+      obtain ⟨st, hst⟩ : ∃ st, finalRun j c = .running st := by
+        cases h : finalRun j c <;> simp_all [Config.isRunningB]
+      rw [hst] at hx
+      exact Or.inl ⟨_, Config.eq_of_erase_running hx⟩
+    · rw [hfin] at hx
+      exact Or.inr ⟨β', n', Config.eq_of_erase_halted hx⟩
+  refine ⟨?_, ?_⟩
+  · rintro (⟨tr, msg, hs⟩ | ⟨tr, err, hs⟩)
+    · rcases (hshape tr _ hs).2 with ⟨st, h⟩ | ⟨_, _, h⟩ <;> cases h
+    · rcases (hshape tr _ hs).2 with ⟨st, h⟩ | ⟨_, _, h⟩ <;> cases h
+  · intro tr ret mem hs
+    obtain ⟨htr, hx⟩ := hshape tr _ hs
+    rcases hx with ⟨st, h⟩ | ⟨β', n', h⟩
+    · cases h
+    · simp only [relocCfg, Config.halted.injEq] at h
+      exact ⟨htr, β', n', h.1, h.2⟩
+
+/-- **Refutation against a source certified by a relocated run** whose final value has no moved
+pointer, for a halted target. -/
+theorem Config.IsRefinedBy.not_of_relocRun_halted {callerIds : List AllocId} {k0 : AllocId}
+    {N : Nat} {cX : Config} {v vY : RegisterValue} {m mY : MemoryState} {n0 : Nat}
+    (hrun : RelocRun k0 N cX) (hfin : finalRun N cX = .halted v m)
+    (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
+    (hfix : ∀ β, relocV m.objects k0 β v = v)
+    (hne : ∀ inj, ¬ RegisterValue.IsRefinedBy inj v vY) :
+    ¬ Config.IsRefinedBy callerIds cX (.halted vY mY) := by
+  obtain ⟨hab, hterm⟩ := RelocRun.outcomes hrun hfin (fun _ => 0) n0 hv
+  rw [hid] at hab hterm
+  rintro (h | ⟨_, hT, _⟩)
+  · exact hab h
+  · obtain ⟨trX, retX, memX, inj, _, htX, _, hret, _⟩ := hT [] vY mY (StarStep.refl _)
+    obtain ⟨_, β', _, rfl, _⟩ := hterm trX retX memX htX
+    rw [hfix] at hret
+    exact hne inj hret
+
+/-- **Refutation against a source certified by a relocated run** that halts, for an aborting
+target: the source can never abort. -/
+theorem Config.IsRefinedBy.not_of_relocRun_ub {callerIds : List AllocId} {k0 : AllocId}
+    {N : Nat} {cX : Config} {v : RegisterValue} {m : MemoryState} {n0 : Nat} {msg : String}
+    (hrun : RelocRun k0 N cX) (hfin : finalRun N cX = .halted v m)
+    (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0)) :
+    ¬ Config.IsRefinedBy callerIds cX (.ub msg) := by
+  obtain ⟨hab, _⟩ := RelocRun.outcomes hrun hfin (fun _ => 0) n0 hv
+  rw [hid] at hab
+  rintro (h | ⟨hno, _, _⟩)
+  · exact hab h
+  · exact hno (Or.inl ⟨[], msg, StarStep.refl _⟩)
+
+/-! ## Section 3: Steps Certified by Kernel Evaluation -/
+
+/-- Validity carries over a step that creates no object (decidable on the interpreter's run). -/
+def geometryKept (c d : Config) : Bool :=
+  match c, d with
+  | .running s, .running s' =>
+    decide (s'.dataLayout = s.dataLayout) &&
+      (objGeometry s'.memory.objects).all (fun g => (objGeometry s.memory.objects).contains g)
+  | _, .running _ => false
+  | _, _ => true
+
+theorem _root_.LeanNanoLlvm.Semantics.Config.relocValid_of_geometryKept {k0 β} {c d : Config} (h : geometryKept c d = true)
+    (hv : c.relocValid k0 β) : d.relocValid k0 β := by
+  cases d with
+  | running s' =>
+    cases c with
+    | running s =>
+      simp only [geometryKept, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+        List.contains_iff_mem] at h
+      exact RelocValid.of_geometry h.1 h.2 hv
+    | _ => simp [geometryKept] at h
+  | _ => trivial
+
+/-- **A step that does not inspect moved addresses**, certified by kernel evaluation of the
+interpreter on the relocated configuration, with the oracle, `β` and `n` free variables: every
+relocation steps (by determinism, `Step.det_of_exec`) to the same relocation of the successor. -/
+theorem RelocStep.of_exec {k0 : AllocId} {c : Config} (hrun : c.isRunningB = true)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hex : ∀ o β n, (execStep o (relocCfg k0 β n c)).1 = none ∧
+      (execStep o (relocCfg k0 β n c)).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hgeo : geometryKept c (succCfg c) = true) : RelocStep k0 c (succCfg c) := by
+  intro β n hv ev c' hs
+  obtain ⟨st', hst'⟩ : ∃ st', relocCfg k0 β n c = .running st' := by
+    cases c <;> simp_all [Config.isRunningB, relocCfg]
+  rw [hst'] at hs
+  have hind : ∀ o, (execStep o (.running st')).1 = (execStep default (.running st')).1 ∧
+      (execStep o (.running st')).2.1.erase = (execStep default (.running st')).2.1.erase := by
+    intro o
+    obtain ⟨a1, a2⟩ := hex o β n
+    obtain ⟨b1, b2⟩ := hex default β n
+    rw [hst'] at a1 a2 b1 b2
+    exact ⟨a1.trans b1.symm, a2.trans b2.symm⟩
+  have hcf' := hcf β n
+  rw [hst'] at hcf'
+  obtain ⟨h1, h2⟩ := Step.det_of_exec hcf' hind hs
+  obtain ⟨b1, b2⟩ := hex default β n
+  rw [hst'] at b1 b2
+  exact ⟨h1.trans b1, β, n, Config.relocValid_of_geometryKept hgeo hv, h2.trans b2⟩
+
+/-! ## Section 4: Allocation
+
+A relocated `alloca` may be placed anywhere valid; the successor is the interpreter's successor
+with the new object moved there. It cannot fail for lack of space while the objects' total size
+leaves room, wherever they were placed (`MemoryState.placement_exists`). -/
+
+theorem alignTo_le_add (n a : Nat) (ha : 1 ≤ a) : DataLayout.alignTo n a + 1 ≤ n + a := by
+  unfold DataLayout.alignTo
+  split
+  · omega
+  · have := Nat.div_mul_le_self (n + a - 1) a
+    omega
+
+private theorem sum_map_of_mem {α : Type} [BEq α] [LawfulBEq α] (f : α → Nat) {l : List α} {p : α}
+    (hp : p ∈ l) : (l.map f).sum = f p + ((l.erase p).map f).sum := by
+  induction l with
+  | nil => simp at hp
+  | cons q t ih =>
+    by_cases hqp : q = p
+    · subst hqp; simp
+    · have hpt : p ∈ t := by
+        rcases List.mem_cons.mp hp with h | h
+        · exact absurd h.symm hqp
+        · exact h
+      rw [List.erase_cons_tail (by intro h; exact hqp (eq_of_beq h))]
+      simp only [List.map_cons, List.sum_cons]
+      rw [ih hpt]; omega
+
+/-- What one existing object `(base, len)` can cost the first-fit sweep. -/
+def placementCost (s a : Nat) (p : Nat × Nat) : Nat := p.2 + s + a
+
+/-- First-fit sweep: below the budget, some aligned address avoids every interval `[b, b+len)`. -/
+theorem placement_sweep (s a L : Nat) (ha : 1 ≤ a) :
+    ∀ (k : Nat) (l : List (Nat × Nat)) (x : Nat), l.length ≤ k →
+      1 ≤ x → x % a = 0 → x + s + (l.map (placementCost s a)).sum < L →
+      ∃ y, x ≤ y ∧ y % a = 0 ∧ y + s < L ∧ ∀ p ∈ l, y + s ≤ p.1 ∨ p.1 + p.2 ≤ y
+  | k, l, x, hk, h1, h2, h3 => by
+    by_cases hov : ∃ p ∈ l, p.1 < x + s ∧ x < p.1 + p.2
+    · obtain ⟨p, hp, hlo, hhi⟩ := hov
+      cases k with
+      | zero =>
+        cases l with
+        | nil => simp at hp
+        | cons _ _ => simp at hk
+      | succ k =>
+        have hsum := sum_map_of_mem (placementCost s a) hp
+        simp only [placementCost] at hsum
+        have hx1 : p.1 + p.2 ≤ DataLayout.alignTo (p.1 + p.2) a := MemoryState.alignTo_ge _ _
+        have hx2 : DataLayout.alignTo (p.1 + p.2) a + 1 ≤ p.1 + p.2 + a := alignTo_le_add _ _ ha
+        have hlen : (l.erase p).length ≤ k := by rw [List.length_erase_of_mem hp]; omega
+        rw [hsum] at h3
+        obtain ⟨y, hy1, hy2, hy3, hy4⟩ := placement_sweep s a L ha k (l.erase p)
+          (DataLayout.alignTo (p.1 + p.2) a) hlen (by omega) (MemoryState.alignTo_mod _ _ ha)
+          (by omega)
+        refine ⟨y, by omega, hy2, hy3, fun q hq => ?_⟩
+        by_cases hqp : q = p
+        · subst hqp; exact Or.inr (by omega)
+        · exact hy4 q ((List.mem_erase_of_ne hqp).mpr hq)
+    · refine ⟨x, Nat.le_refl _, h2, by omega, fun p hp => ?_⟩
+      have : ¬ (p.1 < x + s ∧ x < p.1 + p.2) := fun h => hov ⟨p, hp, h⟩
+      omega
+
+/-- The placement budget: room for the new object after every existing one. Only sizes and
+alignments enter, so it holds for every relocation of a table if it holds for one. -/
+def placementNeed (objs : AssocMap AllocId MemoryObject) (size align : Nat) : Nat :=
+  DataLayout.alignTo 1 (max 1 align) + max 1 size +
+    (objs.entries.map fun e => max 1 e.2.size + max 1 size + max 1 align).sum
+
+theorem MemoryState.placement_exists {m : MemoryState} {dl : DataLayout} {size align as : Nat}
+    (h : placementNeed m.objects size align < 1 <<< dl.getAddressSizeInBits as) :
+    ∃ b, m.PlacementOk dl size align as b := by
+  have hx : 1 ≤ DataLayout.alignTo 1 (max 1 align) := MemoryState.alignTo_ge 1 _
+  have hl : ((m.objects.entries.map fun e => (e.2.baseAddr, max 1 e.2.size)).map
+      (placementCost (max 1 size) (max 1 align))).sum =
+      (m.objects.entries.map fun e => max 1 e.2.size + max 1 size + max 1 align).sum := by
+    simp only [List.map_map, Function.comp_def, placementCost]
+  obtain ⟨y, hy1, hy2, hy3, hy4⟩ := placement_sweep (max 1 size) (max 1 align) _
+    (Nat.le_max_left _ _) _ (m.objects.entries.map fun e => (e.2.baseAddr, max 1 e.2.size)) _
+    (Nat.le_refl _) hx (MemoryState.alignTo_mod _ _ (Nat.le_max_left _ _))
+    (by rw [hl]; exact h)
+  refine ⟨y, by omega, hy2, hy3, fun id mo hget => ?_⟩
+  exact hy4 _ (List.mem_map.mpr ⟨(id, mo), AssocMap.mem_entries_of_get? _ hget, rfl⟩)
+
+theorem placementNeed_relocObjs (k0 : AllocId) (β : AllocId → Nat)
+    (objs : AssocMap AllocId MemoryObject) (size align : Nat) :
+    placementNeed (relocObjs k0 β objs) size align = placementNeed objs size align := by
+  simp only [placementNeed, relocObjs, AssocMap.mapVals, List.map_map, Function.comp_def]
+  congr 2
+  apply List.map_congr_left
+  intro e _
+  split <;> rfl
+
+/-- The initial bytes and state of a new object. -/
+def allocFill (cfg : SemanticsConfig) : MemInitKind → MemByte
+  | .zeroed => MemByte.zero
+  | .uninitialized => MemByte.uninitFor cfg
+  | .poisoned => MemByte.poison
+
+def allocState : MemInitKind → MemoryObjectState
+  | .poisoned => .dead
+  | _ => .alive
+
+/-- What `allocate` fixes regardless of the placement (the fields of `AllocSpec` but the address
+facts). -/
+structure AllocShape (mem : MemoryState) (dl : DataLayout) (cfg : SemanticsConfig)
+    (size align : Nat) (name : String) (addrSpace : Nat)
+    (initKind : MemInitKind) (allocKind : MemAllocKind) (isConstant : Bool)
+    (obj : MemoryObject) (mem' : MemoryState) : Prop where
+  size_ok : MemoryState.exceedsMaxObjectSize dl size addrSpace = false
+  mem_budget : cfg.maxMem = 0 ∨ mem.usedMem + max 1 size < cfg.maxMem
+  id_eq : obj.allocId = mem.nextAllocId
+  size_eq : obj.size = size
+  align_eq : obj.align = max 1 align
+  as_eq : obj.addrSpace = addrSpace
+  name_eq : obj.name = name
+  kind_eq : obj.allocKind = allocKind
+  const_eq : obj.isConstant = isConstant
+  state_eq : obj.state = allocState initKind
+  bytes_eq : obj.bytes = Array.replicate size (allocFill cfg initKind)
+  mem'_eq : mem' =
+    ⟨mem.nextAllocId + 1, max mem.nextAddr (obj.baseAddr + max 1 size + 1),
+     mem.usedMem + max 1 size, mem.objects.insert obj.allocId obj,
+     mem.exposedGeneration, mem.exposedProvenances,
+     mem.globalAddrs, mem.funcAddrs, mem.addrToFunc, mem.wildcardResolved,
+     mem.inaccessible.filter (· != obj.allocId)⟩
+
+theorem MemoryState.AllocSpec.shape {mem dl cfg size align name as initK allocK isC obj mem'}
+    (h : MemoryState.AllocSpec mem dl cfg size align name as initK allocK isC obj mem') :
+    AllocShape mem dl cfg size align name as initK allocK isC obj mem' :=
+  ⟨h.size_ok, h.mem_budget, h.id_eq, h.size_eq, h.align_eq, h.as_eq, h.name_eq, h.kind_eq,
+   h.const_eq, by have := h.state_eq; cases initK <;> exact this,
+   by have := h.bytes_eq; cases initK <;> exact this, h.mem'_eq⟩
+
+theorem MemoryState.allocate_shape {mem dl cfg size align name as initK allocK isC obj mem'}
+    (h : mem.allocate dl cfg size align name as initK allocK isC = .ok (obj, mem')) :
+    AllocShape mem dl cfg size align name as initK allocK isC obj mem' := by
+  cases mem with
+  | mk nextAllocId nextAddr usedMem objects exposedGeneration exposedProvenances globalAddrs funcAddrs addrToFunc wildcardResolved inaccessible =>
+    simp only [MemoryState.allocate] at h
+    split at h
+    · simp at h
+    · rename_i hSizeOk
+      simp only [Bool.not_eq_true] at hSizeOk
+      split at h
+      · simp at h
+      · rename_i hMemOk
+        have hBudget : cfg.maxMem = 0 ∨ usedMem + max 1 size < cfg.maxMem := by
+          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, not_and] at hMemOk
+          by_cases h0 : cfg.maxMem = 0
+          · exact Or.inl h0
+          · have := hMemOk h0
+            exact Or.inr (by omega)
+        split at h
+        · simp at h
+        · simp only [Except.ok.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨hSizeOk, hBudget, rfl, rfl, rfl, rfl, rfl, rfl, rfl, by cases initK <;> rfl,
+            by cases initK <;> rfl, rfl⟩
+
+/-- Two allocations with the same parameters differ only in the base address. -/
+theorem AllocShape.obj_eq {mem mem2 dl cfg size align name as initK allocK isC obj obj' m1 m2}
+    (h : AllocShape mem dl cfg size align name as initK allocK isC obj m1)
+    (h' : AllocShape mem2 dl cfg size align name as initK allocK isC obj' m2)
+    (hid : mem2.nextAllocId = mem.nextAllocId) :
+    obj' = { obj with baseAddr := obj'.baseAddr } := by
+  obtain ⟨_, _, i1, s1, a1, as1, n1, k1, c1, st1, b1, _⟩ := h
+  obtain ⟨_, _, i2, s2, a2, as2, n2, k2, c2, st2, b2, _⟩ := h'
+  cases obj; cases obj'
+  simp only [MemoryObject.mk.injEq]
+  exact ⟨i2.trans (hid.trans i1.symm), trivial, s2.trans s1.symm, a2.trans a1.symm,
+    as2.trans as1.symm, n2.trans n1.symm, st2.trans st1.symm, k2.trans k1.symm,
+    c2.trans c1.symm, b2.trans b1.symm⟩
+
+/-! ### Pointers into objects that do not exist yet -/
+
+mutual
+/-- Every concrete provenance in the value is below `bound`. -/
+def ptrIdsBelow (bound : AllocId) : RegisterValue → Bool
+  | .ptr _ (.value p) =>
+    match p.prov with
+    | .concrete id => decide (id < bound)
+    | _ => true
+  | .vector _ es => ptrIdsBelowL bound es
+  | .array _ es => ptrIdsBelowL bound es
+  | .struct _ _ es => ptrIdsBelowL bound es
+  | _ => true
+def ptrIdsBelowL (bound : AllocId) : List RegisterValue → Bool
+  | [] => true
+  | v :: vs => ptrIdsBelow bound v && ptrIdsBelowL bound vs
+end
+
+/-- Every register of every frame holds only pointers into objects below `bound`. -/
+def framesPtrIdsBelow (bound : AllocId) (frames : List CallFrame) : Bool :=
+  frames.all fun f => f.registers.entries.all fun e => ptrIdsBelow bound e.2
+
+theorem relocPtr_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β1 β2 : AllocId → Nat} {bound : AllocId}
+    (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) (p : Pointer)
+    (hp : (match p.prov with | .concrete id => decide (id < bound) | _ => true) = true) :
+    relocPtr objs1 k0 β1 p = relocPtr objs2 k0 β2 p := by
+  unfold relocPtr
+  split
+  · rename_i id hprov
+    rw [hprov] at hp
+    simp only [decide_eq_true_eq] at hp
+    obtain ⟨h1, h2⟩ := hag id hp
+    rw [h1, h2]
+  · rfl
+
+mutual
+theorem relocV_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β1 β2 : AllocId → Nat} {bound : AllocId}
+    (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) :
+    ∀ v, ptrIdsBelow bound v = true → relocV objs1 k0 β1 v = relocV objs2 k0 β2 v
+  | .ptr as (.value p), h => by
+    simp only [relocV]
+    rw [relocPtr_congr hag p (by simpa only [ptrIdsBelow] using h)]
+  | .ptr _ .poison, _ => rfl
+  | .bv _ _, _ => rfl
+  | .byte _ _, _ => rfl
+  | .float _ _, _ => rfl
+  | .void, _ => rfl
+  | .vector t es, h => by
+    simp only [relocV]; rw [relocVs_congr hag es (by simpa only [ptrIdsBelow] using h)]
+  | .array t es, h => by
+    simp only [relocV]; rw [relocVs_congr hag es (by simpa only [ptrIdsBelow] using h)]
+  | .struct pk ts es, h => by
+    simp only [relocV]; rw [relocVs_congr hag es (by simpa only [ptrIdsBelow] using h)]
+theorem relocVs_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β1 β2 : AllocId → Nat} {bound : AllocId}
+    (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) :
+    ∀ vs, ptrIdsBelowL bound vs = true → relocVs objs1 k0 β1 vs = relocVs objs2 k0 β2 vs
+  | [], _ => rfl
+  | v :: vs, h => by
+    simp only [ptrIdsBelowL, Bool.and_eq_true] at h
+    simp only [relocVs]
+    rw [relocV_congr hag v h.1, relocVs_congr hag vs h.2]
+end
+
+theorem relocFrame_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β1 β2 : AllocId → Nat} {bound : AllocId}
+    (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) (f : CallFrame)
+    (hf : (f.registers.entries.all fun e => ptrIdsBelow bound e.2) = true) :
+    relocFrame objs1 k0 β1 f = relocFrame objs2 k0 β2 f := by
+  simp only [relocFrame]
+  rw [AssocMap.mapVals_congr _ (fun _ v => relocV objs1 k0 β1 v) (fun _ v => relocV objs2 k0 β2 v)
+    (fun e he => relocV_congr (k0 := k0) hag e.2 (List.all_eq_true.mp hf e he))]
+
+/-- A placement extended with the base `b` of a new object `id`. -/
+def placeAt (β : AllocId → Nat) (id b : Nat) : AllocId → Nat := fun i => if i = id then b else β i
+
+theorem relocObjs_insert_fresh {k0 : AllocId} {β : AllocId → Nat} {objs : AssocMap AllocId MemoryObject}
+    {id : AllocId} {obj : MemoryObject} {b : Nat} (hk : k0 ≤ id)
+    (hids : (objs.entries.all fun e => decide (e.1 < id)) = true) :
+    relocObjs k0 (placeAt β id b) (objs.insert id obj) =
+      (relocObjs k0 β objs).insert id { obj with baseAddr := b } := by
+  unfold relocObjs
+  rw [AssocMap.insert_mapVals]
+  have hc : objs.mapVals (fun i mo => if k0 ≤ i then { mo with baseAddr := placeAt β id b i } else mo) =
+      objs.mapVals (fun i mo => if k0 ≤ i then { mo with baseAddr := β i } else mo) := by
+    apply AssocMap.mapVals_congr
+    intro e he
+    have := List.all_eq_true.mp hids e he
+    simp only [decide_eq_true_eq] at this
+    simp only [placeAt, if_neg (Nat.ne_of_lt this)]
+  rw [hc]
+  simp only [placeAt, if_pos hk, if_true]
+
+/-- The count premise of the `alloca` rules is the interpreter's count when every evaluation of the
+count expression gives it (and leaves memory unchanged). -/
+theorem allocaCnt_fix {st' : MachineState} {regs : AssocMap Identifier RegisterValue}
+    {numEl? : Option (LlvmType × Exp)} {count cnt : Nat} {m1 : MemoryState}
+    (h : match numEl?, m1 with
+      | none, m1 => count = 1 ∧ m1 = st'.memory
+      | some (nTy, nExp), m1 => ∃ (w : Nat) (bv : BitVec w),
+          EvalExp st'.dataLayout st'.config regs st'.memory nTy nExp (.ok (.bv w (.value bv), m1)) ∧
+          count = bv.toNat)
+    (hnone : numEl? = none → cnt = 1)
+    (hEval : ∀ nTy nExp, numEl? = some (nTy, nExp) → ∃ (w : Nat) (bv : BitVec w), cnt = bv.toNat ∧
+      ∀ r, EvalExp st'.dataLayout st'.config regs st'.memory nTy nExp r →
+        r = .ok (.bv w (.value bv), st'.memory)) :
+    count = cnt ∧ m1 = st'.memory := by
+  cases numEl? with
+  | none => exact ⟨h.1.trans (hnone rfl).symm, h.2⟩
+  | some p =>
+    obtain ⟨nTy, nExp⟩ := p
+    obtain ⟨w, bv, hev, rfl⟩ := h
+    obtain ⟨w', bv', hcnt', hall⟩ := hEval nTy nExp rfl
+    have := hall _ hev
+    simp only [Except.ok.injEq, Prod.mk.injEq, RegisterValue.bv.injEq] at this
+    obtain ⟨⟨rfl, hb⟩, rfl⟩ := this
+    refine ⟨?_, rfl⟩
+    rw [hcnt']
+    have hb' := congrArg PoisonOr.toOption (eq_of_heq hb)
+    simp only [PoisonOr.value, Option.some.injEq] at hb'
+    rw [hb']
+
+/-- `allocaCnt_fix` for the form of the premise in `alloca_ok`. The count premise is the interpreter's count when every evaluation of the
+count expression gives it (and leaves memory unchanged). -/
+theorem allocaCnt_fix1 {st' : MachineState} {regs : AssocMap Identifier RegisterValue}
+    {numEl? : Option (LlvmType × Exp)} {count cnt : Nat} {m1 : MemoryState}
+    (h : match numEl? with
+      | none => count = 1 ∧ m1 = st'.memory
+      | some (nTy, nExp) => ∃ (w : Nat) (bv : BitVec w),
+          EvalExp st'.dataLayout st'.config regs st'.memory nTy nExp (.ok (.bv w (.value bv), m1)) ∧
+          count = bv.toNat)
+    (hnone : numEl? = none → cnt = 1)
+    (hEval : ∀ nTy nExp, numEl? = some (nTy, nExp) → ∃ (w : Nat) (bv : BitVec w), cnt = bv.toNat ∧
+      ∀ r, EvalExp st'.dataLayout st'.config regs st'.memory nTy nExp r →
+        r = .ok (.bv w (.value bv), st'.memory)) :
+    count = cnt ∧ m1 = st'.memory := by
+  cases numEl? with
+  | none => exact ⟨h.1.trans (hnone rfl).symm, h.2⟩
+  | some p =>
+    obtain ⟨nTy, nExp⟩ := p
+    obtain ⟨w, bv, hev, rfl⟩ := h
+    obtain ⟨w', bv', hcnt', hall⟩ := hEval nTy nExp rfl
+    have := hall _ hev
+    simp only [Except.ok.injEq, Prod.mk.injEq, RegisterValue.bv.injEq] at this
+    obtain ⟨⟨rfl, hb⟩, rfl⟩ := this
+    refine ⟨?_, rfl⟩
+    rw [hcnt']
+    have hb' := congrArg PoisonOr.toOption (eq_of_heq hb)
+    simp only [PoisonOr.value, Option.some.injEq] at hb'
+    rw [hb']
+
+/-- **An `alloca` with a constant count of one.** Every relocation of the source may place the new
+object at any valid address; its successor is the interpreter's successor with the object moved
+there (`placeAt`). It cannot fail: the size is fine and the budget holds (the interpreter's
+allocation succeeded), and the space suffices wherever the other objects are (`placementNeed`). -/
+theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
+    {callers : List CallFrame} {rid : RawId} {rest : Code} {allocTy : LlvmType}
+    {numEl? : Option (LlvmType × Exp)} {cnt : Nat}
+    {align? : Option Nat} {as : Nat} {obj : MemoryObject} {mem' : MemoryState}
+    (hfr : st.frames = frame :: callers)
+    (hcode : frame.remainingCode = (.id rid, .alloca allocTy numEl? align? as) :: rest)
+    (halloc : st.memory.allocate st.dataLayout st.config (st.dataLayout.typeAllocSize allocTy * cnt)
+      (align?.getD (st.dataLayout.typePrefAlign allocTy)) rid.toString as
+      (allocaInitKind frame.defn (.id rid)) .stack false = .ok (obj, mem'))
+    (hsucc : succCfg (.running st) = finishRegInstr st frame callers rest (.id rid)
+      (.ptr as (.value (MemoryState.derivePointer st.dataLayout obj))) mem'
+      (obj.allocId :: frame.frameAllocas))
+    (hnone : numEl? = none → cnt = 1)
+    (hEval : ∀ nTy nExp, numEl? = some (nTy, nExp) → ∃ (w : Nat) (bv : BitVec w), cnt = bv.toNat ∧
+      ∀ β n r, EvalExp st.dataLayout st.config (relocFrame st.memory.objects k0 β frame).registers
+        (relocMem k0 β n st.memory) nTy nExp r → r = .ok (.bv w (.value bv), relocMem k0 β n st.memory))
+    (hk0 : k0 ≤ st.memory.nextAllocId)
+    (hids : (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) = true)
+    (hfresh : framesPtrIdsBelow st.memory.nextAllocId st.frames = true)
+    (hneed : placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * cnt)
+      (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
+        1 <<< st.dataLayout.getAddressSizeInBits as) :
+    RelocStep k0 (.running st) (succCfg (.running st)) := by
+  have hsh := MemoryState.allocate_shape halloc
+  rw [hsucc]
+  intro β n hv ev c' hs
+  obtain ⟨frames, mem, cfg, dl, fns, decls⟩ := st
+  simp only at hfr hcode halloc hk0 hids hfresh hneed hsh hv hEval
+  subst hfr
+  simp only [relocCfg, List.map_cons] at hs
+  cases hs with
+  | empty_stack h => simp at h
+  | term h1 h2 _ _ =>
+    simp only [List.cons.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    have h2' : frame.remainingCode = [] := h2
+    rw [hcode] at h2'; cases h2'
+  | instr h1 h2 h3 =>
+    simp only [List.cons.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    have h2' : frame.remainingCode = _ := h2
+    rw [hcode] at h2'
+    simp only [List.cons.injEq, Prod.mk.injEq] at h2'
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h2'
+    -- the count of every rule is the interpreter's
+    have hE : ∀ nTy nExp, numEl? = some (nTy, nExp) → ∃ (w : Nat) (bv : BitVec w), cnt = bv.toNat ∧
+        ∀ r, EvalExp dl cfg (relocFrame mem.objects k0 β frame).registers (relocMem k0 β n mem) nTy nExp r →
+          r = .ok (.bv w (.value bv), relocMem k0 β n mem) := fun nTy nExp hn => by
+      obtain ⟨w, bv, h1, h2⟩ := hEval nTy nExp hn
+      exact ⟨w, bv, h1, h2 β n⟩
+    cases h3 with
+    | alloca_count_err hev =>
+      obtain ⟨w', bv', _, hall⟩ := hEval _ _ rfl
+      cases hall β n _ hev
+    | alloca_count_poison hev =>
+      obtain ⟨w', bv', _, hall⟩ := hEval _ _ rfl
+      have := hall β n _ hev
+      simp only [Except.ok.injEq, Prod.mk.injEq, RegisterValue.bv.injEq] at this
+      obtain ⟨⟨rfl, hb⟩, _⟩ := this
+      cases eq_of_heq hb
+    | alloca_count_nonint hev hni =>
+      obtain ⟨w', bv', _, hall⟩ := hEval _ _ rfl
+      have := hall β n _ hev
+      simp only [Except.ok.injEq, Prod.mk.injEq] at this
+      exact absurd this.1 (hni _ _)
+    | alloca_bad_size hcnt hbad =>
+      obtain ⟨rfl, rfl⟩ := allocaCnt_fix hcnt hnone hE
+      rw [hsh.size_ok] at hbad; cases hbad
+    | alloca_oom hcnt hoom =>
+      obtain ⟨rfl, rfl⟩ := allocaCnt_fix hcnt hnone hE
+      rcases hoom with ⟨h0, hge⟩ | hno
+      · rcases hsh.mem_budget with h | h
+        · exact absurd h h0
+        · simp only [relocMem] at hge; omega
+      · obtain ⟨b, hb⟩ := MemoryState.placement_exists (m := relocMem k0 β n mem) (dl := dl)
+          (as := as) (by simp only [relocMem]; rw [placementNeed_relocObjs]; exact hneed)
+        exact absurd hb (hno b)
+    | alloca_ok hcnt hspec =>
+      rename_i count m1 obj' mem''
+      obtain ⟨rfl, rfl⟩ := allocaCnt_fix1 hcnt hnone hE
+      have hsh' := MemoryState.AllocSpec.shape hspec
+      have hid' : obj'.allocId = obj.allocId := by rw [hsh'.id_eq, hsh.id_eq]; rfl
+      have hobj' := AllocShape.obj_eq hsh hsh' rfl
+      have hk : k0 ≤ obj.allocId := by rw [hsh.id_eq]; exact hk0
+      have hidsO : (mem.objects.entries.all fun e => decide (e.1 < obj.allocId)) = true := by
+        rw [hsh.id_eq]; exact hids
+      refine ⟨rfl, placeAt β obj.allocId obj'.baseAddr, mem''.nextAddr, ?_, ?_⟩
+      · -- the extended placement is valid
+        rw [hsh.mem'_eq]
+        intro e he hke
+        rcases AssocMap.mem_insert_entries _ _ _ e he with rfl | ⟨hne, hold⟩
+        · have h1 := hspec.addr_aligned
+          have h2 := hspec.addr_in_space
+          have h3 := hspec.addr_pos
+          simp only [placeAt, if_true, hsh.align_eq, hsh.size_eq, hsh.as_eq]
+          exact ⟨by rw [Nat.max_eq_right (Nat.le_max_left 1 _)]; exact h1, h2, h3⟩
+        · have := hv e hold hke
+          simp only [placeAt, if_neg hne]
+          exact this
+      · -- the successor is the relocated interpreter successor
+        simp only [finishRegInstr, relocCfg, MachineState.withFramesAndMemory, Config.erase,
+          List.map_cons, Config.running.injEq, MachineState.mk.injEq]
+        have hagree : ∀ i, i < mem.nextAllocId →
+            mem'.objects.get? i = mem.objects.get? i ∧ placeAt β obj.allocId obj'.baseAddr i = β i := by
+          intro i hi
+          have hi : i < obj.allocId := hsh.id_eq ▸ hi
+          rw [hsh.mem'_eq]
+          simp only [AssocMap.get?_insert, placeAt, if_neg (Nat.ne_of_lt hi)]
+          have : (obj.allocId == i) = false := beq_false_of_ne (Nat.ne_of_gt hi)
+          simp [this]
+        have hfr' := hfresh
+        simp only [framesPtrIdsBelow, List.all_cons, Bool.and_eq_true] at hfr'
+        refine ⟨List.cons_eq_cons.mpr ⟨?_, ?_⟩, ?_, trivial, trivial, trivial, trivial⟩
+        · -- the current frame
+          cases frame
+          simp only [relocFrame, CallFrame.advance, CallFrame.mk.injEq, true_and]
+          refine ⟨?_, by simp [hid']⟩
+          rw [AssocMap.insert_mapVals]
+          rw [AssocMap.mapVals_congr _ (fun _ v => relocV mem'.objects k0 (placeAt β obj.allocId obj'.baseAddr) v)
+            (fun _ v => relocV mem.objects k0 β v)
+            (fun e he => relocV_congr (k0 := k0) hagree e.2 (List.all_eq_true.mp hfr'.1 e he))]
+          congr 1
+          -- the new pointer
+          have hget : mem'.objects.get? obj.allocId = some obj := by
+            rw [hsh.mem'_eq]; simp
+          simp only [relocV, relocPtr, MemoryState.derivePointer, if_pos hk, hget, placeAt, if_true,
+            BitVec.sub_self, BitVec.zero_add, hid']
+          rw [hsh'.as_eq, hsh.as_eq]
+        · -- the callers
+          apply List.map_congr_left
+          intro f hf
+          exact (relocFrame_congr hagree f (List.all_eq_true.mp hfr'.2 f hf)).symm
+        · -- the memory
+          rw [hsh'.mem'_eq, hsh.mem'_eq]
+          simp only [relocMem, MemoryState.mk.injEq, true_and]
+          rw [relocObjs_insert_fresh hk hidsO, ← hobj', hid']
+          exact ⟨rfl, rfl⟩
+
+/-! ## Section 5: Memory Accesses Through Moved Pointers
+
+An access through a pointer into a moved object succeeds at the same offset as on the
+interpreter's layout, if the access alignment divides the object's alignment (so the shift keeps
+the address's alignment) and the object fits the 64-bit address space before and after the move
+(so the offset does not wrap). -/
+
+theorem relocPtr_prov (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (p : Pointer) : (relocPtr objs k0 β p).prov = p.prov := by
+  unfold relocPtr; split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+theorem relocObjs_get? {k0 : AllocId} {β : AllocId → Nat} {objs : AssocMap AllocId MemoryObject}
+    {id : AllocId} {mo : MemoryObject} (hk : k0 ≤ id) (h : objs.get? id = some mo) :
+    (relocObjs k0 β objs).get? id = some { mo with baseAddr := β id } := by
+  simp [relocObjs, h, hk]
+
+private theorem mod_of_dvd_pow {x E : Nat} (hE : 2 ^ 64 % E = 0) : x % 2 ^ 64 % E = x % E := by
+  have hd : E ∣ 2 ^ 64 := Nat.dvd_of_mod_eq_zero hE
+  exact Nat.mod_mod_of_dvd x hd
+
+theorem verifyMemAccess_reloc_ok {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {m : MemoryState}
+    {p : Pointer} {size A : Nat} {isStore : Bool} {id : AllocId} {mo : MemoryObject} {off : Nat}
+    (hprov : p.prov = .concrete id) (hk : k0 ≤ id) (hw : p.addrWidth = 64)
+    (hok : m.verifyMemAccess p size A isStore = .ok (mo, off))
+    (hβa : β id % max 1 A = 0) (hβs : β id + mo.size < 2 ^ 64)
+    (hba : mo.baseAddr % max 1 A = 0) (hA : 2 ^ 64 % max 1 A = 0) :
+    (relocMem k0 β n m).verifyMemAccess (relocPtr m.objects k0 β p) size A isStore =
+      .ok ({ mo with baseAddr := β id }, off) := by
+  obtain ⟨prov, w, addr⟩ := p
+  simp only at hprov hw
+  subst hprov hw
+  cases hget : m.objects.get? id with
+  | none =>
+    simp [MemoryState.verifyMemAccess, MemoryState.resolveObject?, hget] at hok
+  | some mo0 =>
+    have hres : m.resolveObject? ⟨.concrete id, 64, addr⟩ = some mo0 := by
+      simp [MemoryState.resolveObject?, hget]
+    have hres' : (relocMem k0 β n m).resolveObject?
+        (relocPtr m.objects k0 β ⟨.concrete id, 64, addr⟩) = some { mo0 with baseAddr := β id } := by
+      simp only [relocPtr, if_pos hk, hget, MemoryState.resolveObject?, relocMem]
+      exact relocObjs_get? hk hget
+    have hp' : relocPtr m.objects k0 β ⟨.concrete id, 64, addr⟩ =
+        ⟨.concrete id, 64, addr - BitVec.ofNat 64 mo0.baseAddr + BitVec.ofNat 64 (β id)⟩ := by
+      simp [relocPtr, hk, hget]
+    rw [hp'] at hres' ⊢
+    unfold MemoryState.verifyMemAccess at hok ⊢
+    rw [hres] at hok
+    rw [hres']
+    simp only at hok ⊢
+    have hinacc : (relocMem k0 β n m).isInaccessible mo0.allocId = m.isInaccessible mo0.allocId := rfl
+    rw [hinacc]
+    by_cases c1 : m.isInaccessible mo0.allocId = true
+    · simp only [c1, if_true] at hok; cases hok
+    by_cases c2 : (if isStore = true then mo0.state != MemoryObjectState.alive
+        else mo0.state == MemoryObjectState.freed) = true
+    · simp only [c1, c2, if_true, Bool.false_eq_true, if_false] at hok; cases hok
+    by_cases c3 : (isStore && mo0.isConstant) = true
+    · simp only [c1, c2, c3, if_true, Bool.false_eq_true, if_false] at hok; cases hok
+    by_cases c4 : (addr.toNat % max 1 A != 0) = true
+    · simp only [c1, c2, c3, c4, if_true, Bool.false_eq_true, if_false] at hok; cases hok
+    by_cases c5 : (decide (size > mo0.size) || decide (addr.toNat < mo0.baseAddr)) = true
+    · simp only [c1, c2, c3, c4, c5, if_true, Bool.false_eq_true, if_false] at hok; cases hok
+    by_cases c6 : addr.toNat - mo0.baseAddr > mo0.size - size
+    · simp only [c1, c2, c3, c4, c5, c6, if_true, Bool.false_eq_true, if_false] at hok; cases hok
+    simp only [c1, c2, c3, c4, c5, c6, Bool.false_eq_true, if_false, Except.ok.injEq,
+      Prod.mk.injEq] at hok
+    obtain ⟨rfl, rfl⟩ := hok
+    simp only [bne_iff_ne, ne_eq, Decidable.not_not] at c4
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt, gt_iff_lt] at c5
+    simp only [gt_iff_lt, Nat.not_lt] at c6
+    have hlt := addr.isLt
+    -- the moved address is `β id + offset`
+    have hb : mo0.baseAddr < 2 ^ 64 := by omega
+    have hβ : β id < 2 ^ 64 := by omega
+    have hnew : (addr - BitVec.ofNat 64 mo0.baseAddr + BitVec.ofNat 64 (β id)).toNat =
+        β id + (addr.toNat - mo0.baseAddr) := by
+      simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb,
+        Nat.mod_eq_of_lt hβ]
+      omega
+    have hal' : (β id + (addr.toNat - mo0.baseAddr)) % max 1 A = 0 := by
+      have h2 : (addr.toNat - mo0.baseAddr) % max 1 A = 0 :=
+        Nat.sub_mod_eq_zero_of_mod_eq (by rw [c4, hba])
+      rw [Nat.add_mod, hβa, h2]; simp
+    have d4 : ((β id + (addr.toNat - mo0.baseAddr)) % max 1 A != 0) = false := by
+      simp [hal']
+    have d5 : (decide (size > mo0.size) || decide (β id + (addr.toNat - mo0.baseAddr) < β id)) = false := by
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, gt_iff_lt, Nat.not_lt]
+      exact ⟨c5.1, by omega⟩
+    have d6 : ¬ (β id + (addr.toNat - mo0.baseAddr) - β id > mo0.size - size) := by omega
+    simp only [hnew, c1, c2, c3, d4, d5, Bool.false_eq_true, if_false,
+      Nat.add_sub_cancel_left]
+    rw [if_neg (by omega)]
+
+/-- A successful access is to the pointer's object. -/
+theorem verifyMemAccess_ok_resolve {m : MemoryState} {p : Pointer} {size A : Nat} {isStore : Bool}
+    {mo : MemoryObject} {off : Nat} (h : m.verifyMemAccess p size A isStore = .ok (mo, off)) :
+    m.resolveObject? p = some mo := by
+  unfold MemoryState.verifyMemAccess at h
+  cases hr : m.resolveObject? p with
+  | none => rw [hr] at h; cases h
+  | some mo0 =>
+    rw [hr] at h
+    simp only at h
+    by_cases c1 : m.isInaccessible mo0.allocId = true
+    · simp only [c1, if_true] at h; cases h
+    by_cases c2 : (if isStore = true then mo0.state != MemoryObjectState.alive
+        else mo0.state == MemoryObjectState.freed) = true
+    · simp only [c1, c2, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c3 : (isStore && mo0.isConstant) = true
+    · simp only [c1, c2, c3, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c4 : (p.addr.toNat % max 1 A != 0) = true
+    · simp only [c1, c2, c3, c4, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c5 : (decide (size > mo0.size) || decide (p.addr.toNat < mo0.baseAddr)) = true
+    · simp only [c1, c2, c3, c4, c5, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c6 : p.addr.toNat - mo0.baseAddr > mo0.size - size
+    · simp only [c1, c2, c3, c4, c5, c6, if_true, Bool.false_eq_true, if_false] at h; cases h
+    simp only [c1, c2, c3, c4, c5, c6, Bool.false_eq_true, if_false, Except.ok.injEq,
+      Prod.mk.injEq] at h
+    rw [h.1]
+
+/-- The relocated machine state (the payload of `relocCfg` on a running configuration). -/
+def relocSt (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (st : MachineState) : MachineState :=
+  { st with frames := st.frames.map (relocFrame st.memory.objects k0 β),
+            memory := relocMem k0 β n st.memory }
+
+theorem relocCfg_running (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (st : MachineState) :
+    relocCfg k0 β n (.running st) = .running (relocSt k0 β n st) := rfl
+
+/-- What a `load` does once its access is checked (the rest of `execInstr`'s `load` case). -/
+def loadK (st : MachineState) (frame : CallFrame) (callers : List CallFrame) (iid : InstructionId)
+    (rest : Code) (ty : LlvmType) (p : Pointer) (isVol noundef : Bool) (md : List ValueAttr)
+    (m1 : MemoryState) (o1 : OracleState) :
+    Except ExecError (MemoryObject × Nat) → Option TraceEvent × Config × OracleState
+  | .error err => (none, Config.ofError err, o1)
+  | .ok (mo, offset) =>
+    let rawBytes := MemoryState.readObjectBytes mo offset (st.dataLayout.typeStoreSize ty)
+    let ev := if isVol then some (.volatileLoad mo.addrSpace p.addr.toNat rawBytes) else none
+    match bytesToValue st.dataLayout st.config rawBytes ty o1 with
+    | (rawVal, hasUndef, o2) =>
+      match loadValueChecks st.dataLayout m1 ty rawVal hasUndef noundef md with
+      | .error err => (ev, Config.ofError err, o2)
+      | .ok val =>
+        (ev, finishRegInstr st frame callers rest iid val (m1.bindWildcard p.prov mo.allocId), o2)
+
+theorem execStep_load_eq {o : OracleState} {st : MachineState} {frame : CallFrame}
+    {callers : List CallFrame} {iid : InstructionId} {rest : Code} {ty ptrTy : LlvmType}
+    {ptrExp : Exp} {align? : Option Nat} {isVol noundef : Bool} {md : List ValueAttr} {as : Nat}
+    {p : Pointer} {m1 : MemoryState} {o1 : OracleState}
+    (hfr : st.frames = frame :: callers)
+    (hcode : frame.remainingCode = (iid, .load ty ptrTy ptrExp align? isVol noundef md) :: rest)
+    (hptr : execExp st.dataLayout st.config frame.registers st.memory ptrTy ptrExp o =
+      .ok (.ptr as (.value p), m1, o1)) :
+    execStep o (.running st) = loadK st frame callers iid rest ty p isVol noundef md m1 o1
+      (m1.verifyMemAccess p (st.dataLayout.typeStoreSize ty) (align?.getD (st.dataLayout.typeABIAlign ty))
+        false) := by
+  simp only [execStep, hfr, hcode]
+  unfold execInstr
+  simp only [hptr]
+  cases m1.verifyMemAccess p (st.dataLayout.typeStoreSize ty)
+    (align?.getD (st.dataLayout.typeABIAlign ty)) false <;> rfl
+
+/-- What a `store` does once its access is checked. -/
+def storeK (st : MachineState) (frame : CallFrame) (callers : List CallFrame) (rest : Code)
+    (valTy : LlvmType) (val : RegisterValue) (p : Pointer) (isVol : Bool) (m2 : MemoryState)
+    (o2 : OracleState) : Except ExecError (MemoryObject × Nat) → Option TraceEvent × Config × OracleState
+  | .error err => (none, Config.ofError err, o2)
+  | .ok (mo, offset) =>
+    let rawBytes := valueToBytes st.dataLayout st.config val valTy
+    let ev := if isVol then some (.volatileStore mo.addrSpace p.addr.toNat rawBytes) else none
+    (ev, finishVoidInstr st frame callers rest
+      ((m2.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId offset rawBytes), drawPtrTags val o2)
+
+theorem execStep_store_eq {o : OracleState} {st : MachineState} {frame : CallFrame}
+    {callers : List CallFrame} {iid : InstructionId} {rest : Code} {valTy ptrTy : LlvmType}
+    {valExp ptrExp : Exp} {align? : Option Nat} {isVol : Bool} {as : Nat} {val : RegisterValue}
+    {p : Pointer} {m1 m2 : MemoryState} {o1 o2 : OracleState}
+    (hfr : st.frames = frame :: callers)
+    (hcode : frame.remainingCode = (iid, .store valTy valExp ptrTy ptrExp align? isVol) :: rest)
+    (hval : execExp st.dataLayout st.config frame.registers st.memory valTy valExp o = .ok (val, m1, o1))
+    (hptr : execExp st.dataLayout st.config frame.registers m1 ptrTy ptrExp o1 =
+      .ok (.ptr as (.value p), m2, o2)) :
+    execStep o (.running st) = storeK st frame callers rest valTy val p isVol m2 o2
+      (m2.verifyMemAccess p (st.dataLayout.typeStoreSize valTy)
+        (align?.getD (st.dataLayout.typeABIAlign valTy)) true) := by
+  simp only [execStep, hfr, hcode]
+  unfold execInstr
+  simp only [hval, hptr]
+  cases m2.verifyMemAccess p (st.dataLayout.typeStoreSize valTy)
+    (align?.getD (st.dataLayout.typeABIAlign valTy)) true <;> rfl
+
+/-- **A step whose only inspection of a moved address is one memory access.** `hunf` exposes the
+access of the relocated step (the interpreter's code with the access abstracted, `loadK`/`storeK`),
+`verifyMemAccess_reloc_ok` moves the interpreter's successful access, and `hK` (kernel evaluation,
+oracle, `β`, `n` free) finishes the step. -/
+theorem RelocStep.of_access {k0 : AllocId} {st : MachineState}
+    (K : (AllocId → Nat) → Nat → OracleState → Except ExecError (MemoryObject × Nat) →
+      Option TraceEvent × Config × OracleState)
+    {p : Pointer} {size A : Nat} {isStore : Bool} {id : AllocId} {mo : MemoryObject} {off : Nat}
+    (hunf : ∀ o β n, execStep o (relocCfg k0 β n (.running st)) =
+      K β n o ((relocMem k0 β n st.memory).verifyMemAccess (relocPtr st.memory.objects k0 β p)
+        size A isStore))
+    (hok : st.memory.verifyMemAccess p size A isStore = .ok (mo, off))
+    (hprov : p.prov = .concrete id) (hk : k0 ≤ id) (hw : p.addrWidth = 64)
+    (hdiv : max 1 mo.align % max 1 A = 0) (hba : mo.baseAddr % max 1 A = 0)
+    (hA : 2 ^ 64 % max 1 A = 0)
+    (hbits : 1 <<< st.dataLayout.getAddressSizeInBits mo.addrSpace ≤ 2 ^ 64)
+    (hcf : ∀ β n, (relocCfg k0 β n (.running st)).nextChoiceFree = true)
+    (hK : ∀ o β n, (K β n o (.ok ({ mo with baseAddr := β id }, off))).1 = none ∧
+      (K β n o (.ok ({ mo with baseAddr := β id }, off))).2.1.erase =
+        (relocCfg k0 β n (succCfg (.running st))).erase)
+    (hgeo : geometryKept (.running st) (succCfg (.running st)) = true) :
+    RelocStep k0 (.running st) (succCfg (.running st)) := by
+  -- the object accessed is the table entry of `id`
+  have hget : st.memory.objects.get? id = some mo := by
+    have := verifyMemAccess_ok_resolve hok
+    obtain ⟨prov, w, addr⟩ := p
+    simp only at hprov; subst hprov
+    simpa [MemoryState.resolveObject?] using this
+  have hex : ∀ o β n, st.memory.objects.entries ≠ [] → RelocValid k0 β st.dataLayout st.memory.objects →
+      (execStep o (relocCfg k0 β n (.running st))).1 = none ∧
+      (execStep o (relocCfg k0 β n (.running st))).2.1.erase =
+        (relocCfg k0 β n (succCfg (.running st))).erase := by
+    intro o β n _ hv
+    obtain ⟨hv1, hv2, _⟩ := hv (id, mo) (AssocMap.mem_entries_of_get? _ hget) hk
+    have hβa : β id % max 1 A = 0 := by
+      have := Nat.mod_mod_of_dvd (β id) (Nat.dvd_of_mod_eq_zero hdiv)
+      rw [← this, hv1]; rfl
+    have hβs : β id + mo.size < 2 ^ 64 := by
+      have := Nat.le_max_right 1 mo.size
+      simp only at hv1 hv2
+      omega
+    rw [hunf o β n, verifyMemAccess_reloc_ok hprov hk hw hok hβa hβs hba hA]
+    exact hK o β n
+  intro β n hv ev c' hs
+  have hne : st.memory.objects.entries ≠ [] := by
+    intro h; rw [AssocMap.get?, h] at hget; cases hget
+  rw [relocCfg_running] at hs
+  have hind : ∀ o, (execStep o (.running (relocSt k0 β n st))).1 =
+        (execStep default (.running (relocSt k0 β n st))).1 ∧
+      (execStep o (.running (relocSt k0 β n st))).2.1.erase =
+        (execStep default (.running (relocSt k0 β n st))).2.1.erase := by
+    intro o
+    obtain ⟨a1, a2⟩ := hex o β n hne hv
+    obtain ⟨b1, b2⟩ := hex default β n hne hv
+    rw [relocCfg_running] at a1 a2 b1 b2
+    exact ⟨a1.trans b1.symm, a2.trans b2.symm⟩
+  have hcf' := hcf β n
+  rw [relocCfg_running] at hcf'
+  obtain ⟨h1, h2⟩ := Step.det_of_exec hcf' hind hs
+  obtain ⟨b1, b2⟩ := hex default β n hne hv
+  rw [relocCfg_running] at b1 b2
+  exact ⟨h1.trans b1, β, n, Config.relocValid_of_geometryKept hgeo hv, h2.trans b2⟩
+
+/-! ## Section 5b: `getelementptr` on Moved Pointers
+
+Address arithmetic commutes with the move as long as no overflow check sees the absolute address:
+with `inbounds`, a non-poison result keeps every intermediate pointer inside its object (where the
+checks agree on every placement); without `nuw`/`nusw` nothing is checked. -/
+
+def relocStepRes {α : Type} (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat) :
+    PoisonOr Pointer × α → PoisonOr Pointer × α
+  | (.value q, a) => (.value (relocPtr objs k0 β q), a)
+  | (.poison, a) => (.poison, a)
+
+set_option maxHeartbeats 2000000 in
+theorem computePtrAddStep_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {mem : MemoryState}
+    {flags : GEPFlags} {id : AllocId} {mo : MemoryObject} {addr : BitVec 64} {idxW : Nat}
+    (hidx : idxW = 64) {off : BitVec idxW} {acc : PoisonOr (BitVec idxW)}
+    (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
+    (hβs : β id + mo.size < 2 ^ 64) (hbs : mo.baseAddr + mo.size < 2 ^ 64)
+    (hfl : flags.inbounds = true ∨ (flags.nuw = false ∧ flags.nusw = false)) :
+    computePtrAddStep (relocMem k0 β n mem) flags (relocPtr mem.objects k0 β ⟨.concrete id, 64, addr⟩) off acc =
+      relocStepRes mem.objects k0 β (computePtrAddStep mem flags ⟨.concrete id, 64, addr⟩ off acc) := by
+  subst hidx
+  have hp' : ∀ a : BitVec 64, relocPtr mem.objects k0 β ⟨.concrete id, 64, a⟩ =
+      ⟨.concrete id, 64, a - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)⟩ := by
+    intro a; simp [relocPtr, hk, hget]
+  have hres : mem.resolveObject? ⟨.concrete id, 64, addr⟩ = some mo := by
+    simp [MemoryState.resolveObject?, hget]
+  have hres' : (relocMem k0 β n mem).resolveObject?
+      ⟨.concrete id, 64, addr - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)⟩ =
+        some { mo with baseAddr := β id } := by
+    simp only [MemoryState.resolveObject?, relocMem]; exact relocObjs_get? hk hget
+  rw [hp']
+  unfold computePtrAddStep
+  simp only [hres, hres', BitVec.truncate_eq_setWidth, BitVec.setWidth_eq]
+  by_cases h0 : (off == 0) = true
+  · simp only [h0, if_true, relocStepRes, hp']
+  simp only [h0, Bool.false_eq_true, if_false]
+  -- arithmetic view
+  have hb : mo.baseAddr < 2 ^ 64 := by omega
+  have hB : β id < 2 ^ 64 := by omega
+  have ha := addr.isLt
+  have hf := off.isLt
+  have hA : (addr - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)).toNat =
+      (addr.toNat + (2 ^ 64 - mo.baseAddr) + β id) % 2 ^ 64 := by
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb,
+      Nat.mod_eq_of_lt hB]
+    omega
+  have hhi : ∀ x : BitVec 64, BitVec.ofNat 64 ((x.toNat >>> 64 <<< 64) ||| x.toNat) = x := by
+    intro x
+    have := x.isLt
+    simp [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt this]
+  have hhi2 : ∀ x y : BitVec 64, BitVec.ofNat 64 ((x.toNat >>> 64 <<< 64) ||| y.toNat) = y := by
+    intro x y
+    have := x.isLt
+    simp [Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt this]
+  simp only [hhi2]
+  have hsum : (addr + off - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)) =
+      addr - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id) + off := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb,
+      Nat.mod_eq_of_lt hB]
+    omega
+  generalize hX : addr - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id) = X at hA hsum
+  -- the original in-bounds test and its relocated counterpart agree
+  have hIeq : ({ mo with baseAddr := β id }.inBounds X.toNat &&
+      { mo with baseAddr := β id }.inBounds (X + off).toNat) =
+      (mo.inBounds addr.toNat && mo.inBounds (addr + off).toNat) := by
+    simp only [MemoryObject.inBounds, BitVec.toNat_add, hA]
+    apply Bool.eq_iff_iff.mpr
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    omega
+  by_cases hI : (mo.inBounds addr.toNat && mo.inBounds (addr + off).toNat) = true
+  · have hI' := hI
+    simp only [MemoryObject.inBounds, Bool.and_eq_true, decide_eq_true_eq, BitVec.toNat_add] at hI'
+    have hN : X.uaddOverflow off = addr.uaddOverflow off := by
+      simp only [BitVec.uaddOverflow, hA]; apply Bool.eq_iff_iff.mpr; simp only [decide_eq_true_eq]
+      omega
+    have hS1 : decide (X + off < X) = decide (addr + off < addr) := by
+      simp only [BitVec.lt_def, BitVec.toNat_add, hA]; apply Bool.eq_iff_iff.mpr
+      simp only [decide_eq_true_eq]; omega
+    have hS2 : decide (X < X + off) = decide (addr < addr + off) := by
+      simp only [BitVec.lt_def, BitVec.toNat_add, hA]; apply Bool.eq_iff_iff.mpr
+      simp only [decide_eq_true_eq]; omega
+    rw [hN, hS1, hS2, hIeq, hI]
+    obtain ⟨ib, nusw, nuw⟩ := flags
+    simp only [apply_ite (relocStepRes mem.objects k0 β), ite_self, GEPFlags.hasNUSW]
+    rcases acc with ⟨_ | a⟩
+    · cases ib <;> simp [relocStepRes]
+    · cases hs : a.saddOverflow off <;> cases hu : a.uaddOverflow off <;> cases ib <;>
+        cases nuw <;> cases nusw <;> simp [hs, hu, relocStepRes, hp', hsum]
+  · -- out of bounds: with `inbounds` both are poison, without overflow flags nothing is checked
+    have hI2 : (mo.inBounds addr.toNat && mo.inBounds (addr + off).toNat) = false := by simpa using hI
+    rw [hIeq, hI2]
+    obtain ⟨ib, nusw, nuw⟩ := flags
+    simp only [apply_ite (relocStepRes mem.objects k0 β), ite_self, GEPFlags.hasNUSW]
+    cases ib
+    · have ⟨h1, h2⟩ : nuw = false ∧ nusw = false := by simpa using hfl
+      subst h1; subst h2
+      rcases acc with ⟨_ | a⟩
+      · simp [relocStepRes]
+      · cases hs : a.saddOverflow off <;> simp [hs, relocStepRes, hp', hsum]
+    · rcases acc with ⟨_ | a⟩ <;> simp [relocStepRes]
+
+
+/-- A pointer option into object `id` (or poison). -/
+def PtrInto (id : AllocId) : PoisonOr Pointer → Prop
+  | .poison => True
+  | .value p => ∃ a, p = ⟨.concrete id, 64, a⟩
+
+def relocPO (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat) :
+    PoisonOr Pointer → PoisonOr Pointer
+  | .value p => .value (relocPtr objs k0 β p)
+  | .poison => .poison
+
+theorem computePtrAddStep_into {mem flags id a idxW} {off : BitVec idxW} {acc : PoisonOr (BitVec idxW)} :
+    PtrInto id (computePtrAddStep mem flags ⟨.concrete id, 64, a⟩ off acc).1 := by
+  unfold computePtrAddStep
+  dsimp only
+  cases hib : flags.inbounds
+  · simp only [Bool.not_false, if_true]
+    repeat' split
+    all_goals first | trivial | exact ⟨_, rfl⟩
+  · simp only [Bool.not_true, Bool.false_eq_true, if_false]
+    cases hr : mem.resolveObject? ⟨.concrete id, 64, a⟩
+    · simp only
+      repeat' split
+      all_goals first | trivial | exact ⟨_, rfl⟩
+    · rename_i mo
+      simp only
+      by_cases hb : (mo.inBounds a.toNat && mo.inBounds
+          (BitVec.ofNat 64 (a.toNat >>> idxW <<< idxW ||| (BitVec.truncate idxW a + off).toNat)).toNat) = true
+      · simp only [hb, if_true]
+        repeat' split
+        all_goals first | trivial | exact ⟨_, rfl⟩
+      · simp only [hb, Bool.false_eq_true, if_false]
+        repeat' split
+        all_goals first | trivial | exact ⟨_, rfl⟩
+
+theorem computeScaledPtrAdd_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {mem : MemoryState}
+    {flags : GEPFlags} {id : AllocId} {mo : MemoryObject} {idxW : Nat} (hidx : idxW = 64)
+    {po : PoisonOr Pointer} {io : PoisonOr (BitVec idxW)} {scale : Nat} {acc : PoisonOr (BitVec idxW)}
+    (hpo : PtrInto id po) (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
+    (hβs : β id + mo.size < 2 ^ 64) (hbs : mo.baseAddr + mo.size < 2 ^ 64)
+    (hfl : flags.inbounds = true ∨ (flags.nuw = false ∧ flags.nusw = false)) :
+    computeScaledPtrAdd (relocMem k0 β n mem) flags (relocPO mem.objects k0 β po) io scale acc =
+      relocStepRes mem.objects k0 β (computeScaledPtrAdd mem flags po io scale acc) ∧
+    PtrInto id (computeScaledPtrAdd mem flags po io scale acc).1 := by
+  rcases po with ⟨_ | p⟩
+  · cases io <;> simp [computeScaledPtrAdd, relocPO, relocStepRes, PtrInto]
+  · obtain ⟨a, rfl⟩ := hpo
+    rcases io with ⟨_ | i⟩
+    · simp [computeScaledPtrAdd, relocPO, relocStepRes, PtrInto]
+    · simp only [relocPO, computeScaledPtrAdd]
+      split
+      · simp [relocStepRes, PtrInto]
+      · split
+        · exact ⟨computePtrAddStep_reloc hidx hk hget hβs hbs hfl, computePtrAddStep_into⟩
+        · split
+          · simp [relocStepRes, PtrInto]
+          · split
+            · simp [relocStepRes, PtrInto]
+            · exact ⟨computePtrAddStep_reloc hidx hk hget hβs hbs hfl, computePtrAddStep_into⟩
+
+def isScalarIdx : RegisterValue → Bool
+  | .vector _ _ => false
+  | _ => true
+
+theorem stepIdxs_map {dl : DataLayout} {baseTy : LlvmType} {idxW : Nat}
+    {AS1 AS2 : RegisterValue → Nat → RegisterValue → List (PoisonOr (BitVec idxW)) →
+      Except ExecError (RegisterValue × List (PoisonOr (BitVec idxW)))}
+    (R : RegisterValue → RegisterValue) (G : RegisterValue → Prop)
+    (hAS : ∀ idx scale r acc, isScalarIdx idx = true → G r →
+      AS2 idx scale (R r) acc = (AS1 idx scale r acc).map (fun p => (R p.1, p.2)) ∧
+      ∀ r' acc', AS1 idx scale r acc = .ok (r', acc') → G r') :
+    ∀ (idxs : List RegisterValue) isFirst cur acc curTy, G cur → (idxs.all isScalarIdx) = true →
+      evalGEPValuesPure.stepIdxs dl baseTy idxW AS2 isFirst (R cur) acc curTy idxs =
+        (evalGEPValuesPure.stepIdxs dl baseTy idxW AS1 isFirst cur acc curTy idxs).map R := by
+  intro idxs
+  induction idxs with
+  | nil => intro _ _ _ _ _ _; simp [evalGEPValuesPure.stepIdxs, Except.map]
+  | cons i rest ih =>
+    intro isFirst cur acc curTy hG hall
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    -- one step through `AS`, then the rest
+    have step : ∀ scale (idx : RegisterValue) curTy',
+        isScalarIdx idx = true →
+        (do let (r', a') ← AS2 idx scale (R cur) acc
+            evalGEPValuesPure.stepIdxs dl baseTy idxW AS2 false r' a' curTy' rest) =
+        (do let (r', a') ← AS1 idx scale cur acc
+            evalGEPValuesPure.stepIdxs dl baseTy idxW AS1 false r' a' curTy' rest).map R := by
+      intro scale idx curTy' hs
+      obtain ⟨h1, h2⟩ := hAS idx scale cur acc hs hG
+      rw [h1]
+      cases h : AS1 idx scale cur acc with
+      | error e => rfl
+      | ok p =>
+        obtain ⟨r', a'⟩ := p
+        exact ih false r' a' curTy' (h2 r' a' h) hall.2
+    unfold evalGEPValuesPure.stepIdxs
+    cases isFirst
+    · simp only [Bool.false_eq_true, if_false]
+      split
+      · rename_i packed fieldTys
+        split
+        · rfl
+        · rename_i fi _
+          split
+          · rename_i byteOff fTy _ _
+            apply step
+            cases i <;> simp_all [isScalarIdx]
+          · rfl
+      · exact step _ _ _ hall.1
+      · exact step _ _ _ hall.1
+      · rfl
+      · rfl
+    · simp only [if_true]
+      exact step _ _ _ hall.1
+
+theorem relocV_ptr (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (as : Nat) (po : PoisonOr Pointer) :
+    relocV objs k0 β (.ptr as po) = .ptr as (relocPO objs k0 β po) := by
+  rcases po with ⟨_ | p⟩ <;> rfl
+
+theorem relocStepRes_eq {α : Type} (objs : AssocMap AllocId MemoryObject) (k0 : AllocId)
+    (β : AllocId → Nat) (x : PoisonOr Pointer × α) :
+    relocStepRes objs k0 β x = (relocPO objs k0 β x.1, x.2) := by
+  obtain ⟨⟨_ | p⟩, a⟩ := x <;> rfl
+
+theorem evalGEPValuesPure_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {mem : MemoryState}
+    {dl : DataLayout} {flags : GEPFlags} {baseTy ptrTy : LlvmType} {as : Nat} {id : AllocId}
+    {mo : MemoryObject} {addr : BitVec 64} {idxVals : List RegisterValue}
+    (hidx : dl.getIndexSizeInBits (match ptrTy.scalarType with | .ptr a => a | _ => 0) = 64)
+    (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
+    (hβs : β id + mo.size < 2 ^ 64) (hbs : mo.baseAddr + mo.size < 2 ^ 64)
+    (hfl : flags.inbounds = true ∨ (flags.nuw = false ∧ flags.nusw = false))
+    (hall : (idxVals.all isScalarIdx) = true) :
+    evalGEPValuesPure dl (relocMem k0 β n mem) flags baseTy ptrTy
+        (.ptr as (.value (relocPtr mem.objects k0 β ⟨.concrete id, 64, addr⟩))) idxVals =
+      (evalGEPValuesPure dl mem flags baseTy ptrTy (.ptr as (.value ⟨.concrete id, 64, addr⟩)) idxVals).map
+        (relocV mem.objects k0 β) := by
+  unfold evalGEPValuesPure
+  dsimp only
+  have hb : (RegisterValue.ptr as (.value (relocPtr mem.objects k0 β ⟨.concrete id, 64, addr⟩))) =
+      relocV mem.objects k0 β (.ptr as (.value ⟨.concrete id, 64, addr⟩)) := rfl
+  rw [hb]
+  apply stepIdxs_map (relocV mem.objects k0 β)
+    (fun r => ∃ as' po, r = .ptr as' po ∧ PtrInto id po) _ idxVals true _ _ none
+    ⟨as, _, rfl, (show PtrInto id (.value ⟨.concrete id, 64, addr⟩) from ⟨addr, rfl⟩)⟩ hall
+  intro idx scale r acc hs hG
+  obtain ⟨as', po, rfl, hpo⟩ := hG
+  rw [relocV_ptr]
+  cases idx with
+  | vector _ _ => simp [isScalarIdx] at hs
+  | _ =>
+    simp only
+    rw [(computeScaledPtrAdd_reloc hidx hpo hk hget hβs hbs hfl).1]
+    simp only [relocStepRes_eq, Except.map, relocV_ptr]
+    refine ⟨trivial, fun r' acc' h => ?_⟩
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨_, _, rfl, (computeScaledPtrAdd_reloc (n := n) hidx hpo hk hget hβs hbs hfl).2⟩
+
+
+/-! ## Section 5c: Pointer Comparisons
+
+Unsigned comparisons (and `eq`/`ne`) of two pointers into the same moved object, or of a moved
+pointer with null, do not depend on the placement: the object keeps its size and never wraps, and
+it is never at address 0. -/
+
+def icmpPredUnsigned : ICmpPred → Bool
+  | .eq | .ne | .ugt | .uge | .ult | .ule => true
+  | _ => false
+
+def cmpNat : ICmpPred → Nat → Nat → Bool
+  | .eq, a, b => a == b
+  | .ne, a, b => a != b
+  | .ugt, a, b => decide (b < a)
+  | .uge, a, b => decide (b ≤ a)
+  | .ult, a, b => decide (a < b)
+  | .ule, a, b => decide (a ≤ b)
+  | _, _, _ => false
+
+theorem evalICmpPred_unsigned {w : Nat} {pred : ICmpPred} (hp : icmpPredUnsigned pred = true)
+    (x y : BitVec w) : evalICmpPred pred x y = cmpNat pred x.toNat y.toNat := by
+  have hbeq : (x == y) = (x.toNat == y.toNat) := by
+    apply Bool.eq_iff_iff.mpr; simp [BitVec.toNat_eq]
+  cases pred <;> simp_all [icmpPredUnsigned, evalICmpPred, cmpNat, BitVec.lt_def, BitVec.le_def, bne]
+
+/-- A pointer into a moved object, within its bounds. -/
+def inMovedObj (k0 : AllocId) (objs : AssocMap AllocId MemoryObject) : Provenance → BitVec 64 → Bool
+  | .concrete id, a =>
+    decide (k0 ≤ id) &&
+    match objs.get? id with
+    | some mo => decide (1 ≤ mo.baseAddr ∧ mo.baseAddr ≤ a.toNat ∧ a.toNat ≤ mo.baseAddr + mo.size ∧
+        mo.baseAddr + mo.size < 2 ^ 64)
+    | none => false
+  | _, _ => false
+
+/-- The null address of an unmoved provenance. -/
+def fixedNull (k0 : AllocId) : Provenance → BitVec 64 → Bool
+  | .concrete id, a => decide (id < k0) && decide (a = 0)
+  | _, a => decide (a = 0)
+
+def sameProv : Provenance → Provenance → Bool
+  | .concrete i, .concrete j => decide (i = j)
+  | _, _ => false
+
+/-- An `icmp` of two pointers that no placement can change. -/
+def icmpSafe (k0 : AllocId) (dl : DataLayout) (objs : AssocMap AllocId MemoryObject)
+    (pred : ICmpPred) (v1 v2 : RegisterValue) : Bool :=
+  icmpPredUnsigned pred &&
+  match v1, v2 with
+  | .ptr as1 (.value ⟨p1, 64, a⟩), .ptr _ (.value ⟨p2, 64, b⟩) =>
+    decide (dl.getIndexSizeInBits as1 = 64) &&
+    ((inMovedObj k0 objs p1 a && inMovedObj k0 objs p2 b && sameProv p1 p2) ||
+     (inMovedObj k0 objs p1 a && fixedNull k0 p2 b) ||
+     (fixedNull k0 p1 a && inMovedObj k0 objs p2 b))
+  | _, _ => false
+
+theorem relocPtr_moved {k0 : AllocId} {objs : AssocMap AllocId MemoryObject} {β : AllocId → Nat}
+    {p : Provenance} {a : BitVec 64} (h : inMovedObj k0 objs p a = true) :
+    ∃ id mo, p = .concrete id ∧ k0 ≤ id ∧ objs.get? id = some mo ∧ 1 ≤ mo.baseAddr ∧
+      mo.baseAddr ≤ a.toNat ∧ a.toNat ≤ mo.baseAddr + mo.size ∧ mo.baseAddr + mo.size < 2 ^ 64 ∧
+      relocPtr objs k0 β ⟨p, 64, a⟩ = ⟨p, 64, a - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)⟩ := by
+  cases p with
+  | concrete id =>
+    simp only [inMovedObj, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨hk, h2⟩ := h
+    cases hg : objs.get? id with
+    | none => simp [hg] at h2
+    | some mo =>
+      simp only [hg, decide_eq_true_eq] at h2
+      exact ⟨id, mo, rfl, hk, hg, h2.1, h2.2.1, h2.2.2.1, h2.2.2.2, by simp [relocPtr, hk, hg]⟩
+  | _ => simp [inMovedObj] at h
+
+theorem relocPtr_fixed {k0 : AllocId} {objs : AssocMap AllocId MemoryObject} {β : AllocId → Nat}
+    {p : Provenance} {a : BitVec 64} (h : fixedNull k0 p a = true) :
+    a = 0 ∧ relocPtr objs k0 β ⟨p, 64, a⟩ = ⟨p, 64, a⟩ := by
+  cases p with
+  | concrete id =>
+    simp only [fixedNull, Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨h.2, by simp [relocPtr, Nat.not_le.mpr h.1]⟩
+  | _ =>
+    simp only [fixedNull, decide_eq_true_eq] at h
+    exact ⟨h, rfl⟩
+
+theorem cmpNat_shift {pred : ICmpPred} (hp : icmpPredUnsigned pred = true) {a b a' b' : Nat}
+    (h : (a = b ↔ a' = b') ∧ (a < b ↔ a' < b') ∧ (b < a ↔ b' < a')) :
+    cmpNat pred a' b' = cmpNat pred a b := by
+  obtain ⟨h1, h2, h3⟩ := h
+  cases pred <;> simp only [icmpPredUnsigned, Bool.false_eq_true] at hp <;>
+    simp only [cmpNat] <;> apply Bool.eq_iff_iff.mpr <;>
+    simp only [beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq] <;> omega
+
+theorem evalICmp_ptr_toNat {dl : DataLayout} {pred : ICmpPred} (hp : icmpPredUnsigned pred = true)
+    {as1 as2 : Nat} {p1 p2 : Provenance} {a b : BitVec 64}
+    (hidx : dl.getIndexSizeInBits as1 = 64) :
+    evalICmpScalarPure dl false pred (.ptr as1 (.value ⟨p1, 64, a⟩)) (.ptr as2 (.value ⟨p2, 64, b⟩)) =
+      .ok (.bv 1 (.value (BitVec.ofBool (cmpNat pred a.toNat b.toNat)))) := by
+  have : evalICmpScalarPure dl false pred (.ptr as1 (.value ⟨p1, 64, a⟩)) (.ptr as2 (.value ⟨p2, 64, b⟩)) =
+      .ok (.bv 1 (.value (BitVec.ofBool (evalICmpPred pred (a.truncate (dl.getIndexSizeInBits as1))
+        (b.truncate (dl.getIndexSizeInBits as1)))))) := rfl
+  rw [this, evalICmpPred_unsigned hp]
+  simp only [BitVec.truncate_eq_setWidth, BitVec.toNat_setWidth, hidx, Nat.mod_eq_of_lt a.isLt,
+    Nat.mod_eq_of_lt b.isLt]
+
+theorem evalICmp_reloc {k0 : AllocId} {β : AllocId → Nat} {dl : DataLayout}
+    {objs : AssocMap AllocId MemoryObject} {pred : ICmpPred} {v1 v2 : RegisterValue}
+    (h : icmpSafe k0 dl objs pred v1 v2 = true)
+    (hv : ∀ id mo, objs.get? id = some mo → k0 ≤ id → 1 ≤ β id ∧ β id + mo.size < 2 ^ 64) :
+    evalICmpScalarPure dl false pred (relocV objs k0 β v1) (relocV objs k0 β v2) =
+      evalICmpScalarPure dl false pred v1 v2 := by
+  unfold icmpSafe at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨hp, h⟩ := h
+  split at h
+  · rename_i as1 p1 a as2 p2 b
+    simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true] at h
+    obtain ⟨hidx, h⟩ := h
+    simp only [relocV]
+    -- the toNat of a moved address
+    have mv : ∀ {p a}, inMovedObj k0 objs p a = true → ∃ (A : Nat),
+        relocPtr objs k0 β ⟨p, 64, a⟩ = ⟨p, 64, BitVec.ofNat 64 A⟩ ∧ 1 ≤ A ∧ A < 2 ^ 64 ∧
+        ∃ id mo, p = .concrete id ∧ objs.get? id = some mo ∧ 1 ≤ mo.baseAddr ∧ mo.baseAddr ≤ a.toNat ∧
+          A = β id + (a.toNat - mo.baseAddr) ∧ β id + mo.size < 2 ^ 64 ∧
+          a.toNat ≤ mo.baseAddr + mo.size := by
+      intro p a hm
+      obtain ⟨id, mo, rfl, hk, hg, h0, h1, h2, h3, hr⟩ := relocPtr_moved (β := β) hm
+      obtain ⟨hβ1, hβ2⟩ := hv id mo hg hk
+      refine ⟨β id + (a.toNat - mo.baseAddr), ?_, by omega, by omega, id, mo, rfl, hg, h0, h1, rfl, hβ2, h2⟩
+      rw [hr]
+      congr 1
+      apply BitVec.eq_of_toNat_eq
+      have hb : mo.baseAddr < 2 ^ 64 := by omega
+      have hB : β id < 2 ^ 64 := by omega
+      simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb,
+        Nat.mod_eq_of_lt hB]
+      omega
+    have z : (0#64).toNat = 0 := rfl
+    rcases h with (⟨⟨h1, h2⟩, h3⟩ | ⟨h1, h2⟩) | ⟨h1, h2⟩
+    · obtain ⟨A, hA, -, hAl, id, mo, rfl, hg, -, ha0, rfl, hβ, ha1⟩ := mv h1
+      obtain ⟨B, hB, -, hBl, id', mo', rfl, hg', -, hb0, rfl, -, hb1⟩ := mv h2
+      simp only [sameProv, decide_eq_true_eq] at h3
+      subst h3
+      rw [hg] at hg'; cases hg'
+      rw [hA, hB, evalICmp_ptr_toNat hp hidx]; erw [evalICmp_ptr_toNat hp hidx]
+      congr 3
+      rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hAl, Nat.mod_eq_of_lt hBl]
+      congr 1; exact cmpNat_shift hp ⟨by omega, by omega, by omega⟩
+    · obtain ⟨A, hA, hA1, hAl, id, mo, rfl, hg, hb1, ha0, rfl, hβ, ha1⟩ := mv h1
+      obtain ⟨hb0, hB⟩ := relocPtr_fixed (objs := objs) (β := β) h2
+      rw [hA, hB, evalICmp_ptr_toNat hp hidx]; erw [evalICmp_ptr_toNat hp hidx]
+      congr 3
+      subst hb0
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hAl, show (0 : BitVec 64).toNat = 0 from rfl]
+      congr 1; exact cmpNat_shift hp ⟨by omega, by omega, by omega⟩
+    · obtain ⟨hb0, hB⟩ := relocPtr_fixed (objs := objs) (β := β) h1
+      obtain ⟨A, hA, hA1, hAl, id, mo, rfl, hg, hb1, ha0, rfl, hβ, ha1⟩ := mv h2
+      rw [hA, hB, evalICmp_ptr_toNat hp hidx]; erw [evalICmp_ptr_toNat hp hidx]
+      congr 3
+      subst hb0
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hAl, show (0 : BitVec 64).toNat = 0 from rfl]
+      congr 1; exact cmpNat_shift hp ⟨by omega, by omega, by omega⟩
+  · cases h
+
+
+/-! ## Section 6: Certificates by Reflection
+
+Each step kind has a checker, evaluated by the kernel on the interpreter's (concrete)
+configuration, and a lemma turning a successful check into a `RelocStep`. A certificate is then a
+chain of these lemmas applied to `Eq.refl` proofs. -/
+
+/-- The `alloca` step is certifiable by `RelocStep.alloca`. -/
+def allocaCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (.id rid, .alloca allocTy none align? as) :: _ =>
+        match st.memory.allocate st.dataLayout st.config (st.dataLayout.typeAllocSize allocTy * 1)
+            (align?.getD (st.dataLayout.typePrefAlign allocTy)) rid.toString as
+            (allocaInitKind frame.defn (.id rid)) .stack false with
+        | .ok _ =>
+          decide (k0 ≤ st.memory.nextAllocId) &&
+          (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) &&
+          framesPtrIdsBelow st.memory.nextAllocId st.frames &&
+          decide (placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * 1)
+            (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
+              1 <<< st.dataLayout.getAddressSizeInBits as)
+        | .error _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+theorem RelocStep.alloca_of_check {k0 : AllocId} {c : Config} (h : allocaCheck k0 c = true) :
+    RelocStep k0 c (succCfg c) := by
+  unfold allocaCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i rid allocTy align? as rest hcode
+        split at h
+        · rename_i r halloc
+          obtain ⟨obj, mem'⟩ := r
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+          have hsucc : succCfg (.running st) = finishRegInstr st frame callers rest (.id rid)
+              (.ptr as (.value (MemoryState.derivePointer st.dataLayout obj))) mem'
+              (obj.allocId :: frame.frameAllocas) := by
+            simp only [succCfg, execStep, hfr, hcode]
+            unfold execInstr
+            simp only [halloc]
+          exact RelocStep.alloca hfr hcode halloc hsucc (fun _ => rfl) (fun _ _ h => by cases h)
+            h.1.1.1 h.1.1.2 h.1.2 h.2
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- A choice-free expression evaluates (relationally) to what the interpreter computes. -/
+theorem EvalExp.eq_of_exec {dl cfg regs mem ty e r} {v : RegisterValue} {m : MemoryState}
+    {o : OracleState} (hev : EvalExp dl cfg regs mem ty e r) (hcf : e.choiceFree = true)
+    (hx : execExp dl cfg regs mem ty e o = .ok (v, m, o)) : r = .ok (v, m) := by
+  have := hev.exec_agrees hcf o
+  rcases r with err | ⟨v', m'⟩
+  · obtain ⟨e', h1, _⟩ := this; rw [hx] at h1; cases h1
+  · simp only [ResAgrees] at this
+    rw [hx] at this
+    simp only [Except.ok.injEq, Prod.mk.injEq] at this
+    rw [this.1, this.2.1]
+
+/-- The `alloca` step with a count operand (a choice-free expression, typically a register or a
+constant, that leaves memory unchanged: `allocaCnt0`, `allocaCntR`). -/
+def allocaNCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (.id rid, .alloca allocTy (some (nTy, nExp)) align? as) :: _ =>
+        match execExp st.dataLayout st.config frame.registers st.memory nTy nExp default with
+        | .ok (.bv _ (.value bv), _, _) =>
+          match st.memory.allocate st.dataLayout st.config (st.dataLayout.typeAllocSize allocTy * bv.toNat)
+              (align?.getD (st.dataLayout.typePrefAlign allocTy)) rid.toString as
+              (allocaInitKind frame.defn (.id rid)) .stack false with
+          | .ok _ =>
+            nExp.choiceFree &&
+            decide (k0 ≤ st.memory.nextAllocId) &&
+            (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) &&
+            framesPtrIdsBelow st.memory.nextAllocId st.frames &&
+            decide (placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * bv.toNat)
+              (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
+                1 <<< st.dataLayout.getAddressSizeInBits as)
+          | .error _ => false
+        | _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+/-- The interpreter's count evaluation, and the same with the memory it should leave. -/
+def allocaCnt0 (c : Config) : Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .alloca _ (some (nTy, nExp)) _ _) :: _ =>
+        execExp st.dataLayout st.config frame.registers st.memory nTy nExp default
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+def allocaCnt0E (c : Config) : Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match allocaCnt0 c with
+    | .ok (v, _, _) => .ok (v, st.memory, default)
+    | .error e => .error e
+  | _ => .error (.staticError "")
+
+/-- The count evaluation on a relocation, and what it should be. -/
+def allocaCntR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .alloca _ (some (nTy, nExp)) _ _) :: _ =>
+        execExp st.dataLayout st.config (relocFrame st.memory.objects k0 β frame).registers
+          (relocMem k0 β n st.memory) nTy nExp o
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+def allocaCntRE (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match allocaCnt0 c with
+    | .ok (v, _, _) => .ok (v, relocMem k0 β n st.memory, o)
+    | .error e => .error e
+  | _ => .error (.staticError "")
+
+theorem RelocStep.allocaN_of_check {k0 : AllocId} {c : Config} (h : allocaNCheck k0 c = true)
+    (h0 : allocaCnt0 c = allocaCnt0E c)
+    (hR : ∀ o β n, allocaCntR k0 β n o c = allocaCntRE k0 β n o c) :
+    RelocStep k0 c (succCfg c) := by
+  unfold allocaNCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i rid allocTy nTy nExp align? as rest hcode
+        split at h
+        · rename_i w bv m1v o1v hcnt
+          split at h
+          · rename_i r halloc
+            obtain ⟨obj, mem'⟩ := r
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+            obtain ⟨⟨⟨⟨hcf, hk0⟩, hids⟩, hfresh⟩, hneed⟩ := h
+            have hc0 : execExp st.dataLayout st.config frame.registers st.memory nTy nExp default =
+                .ok (.bv w (.value bv), st.memory, default) := by
+              have := h0
+              simp only [allocaCnt0E, allocaCnt0, hfr, hcode, hcnt] at this
+              rw [hcnt]; exact this
+            have hsucc : succCfg (.running st) = finishRegInstr st frame callers rest (.id rid)
+                (.ptr as (.value (MemoryState.derivePointer st.dataLayout obj))) mem'
+                (obj.allocId :: frame.frameAllocas) := by
+              simp only [succCfg, execStep, hfr, hcode]
+              unfold execInstr
+              simp only [hc0, halloc]
+            refine RelocStep.alloca hfr hcode halloc hsucc (fun h => by cases h) ?_ hk0 hids hfresh hneed
+            intro nTy' nExp' heq
+            simp only [Option.some.injEq, Prod.mk.injEq] at heq
+            obtain ⟨rfl, rfl⟩ := heq
+            refine ⟨w, bv, rfl, fun β n r hev => ?_⟩
+            have hx := hR default β n
+            simp only [allocaCntR, allocaCntRE, allocaCnt0, hfr, hcode, hcnt] at hx
+            exact EvalExp.eq_of_exec hev hcf hx
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- The `load` step through a local pointer into a moved object (`RelocStep.of_access`). -/
+def loadCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .load ty _ (.identifier (.local_id x)) align? _ _ _) :: _ =>
+        match frame.registers.get? (.local_id x) with
+        | some (.ptr _ (.value p)) =>
+          match p.prov with
+          | .concrete id =>
+            match st.memory.verifyMemAccess p (st.dataLayout.typeStoreSize ty)
+                (align?.getD (st.dataLayout.typeABIAlign ty)) false with
+            | .ok (mo, _) =>
+              let A := align?.getD (st.dataLayout.typeABIAlign ty)
+              decide (k0 ≤ id) && decide (p.addrWidth = 64) &&
+              decide (max 1 mo.align % max 1 A = 0) && decide (mo.baseAddr % max 1 A = 0) &&
+              decide (2 ^ 64 % max 1 A = 0) &&
+              decide (1 <<< st.dataLayout.getAddressSizeInBits mo.addrSpace ≤ 2 ^ 64)
+            | .error _ => false
+          | _ => false
+        | _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+/-- The relocated `load` after its access (moved to `β id`), for the kernel check `hK`. -/
+def loadKR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Option TraceEvent × Config × OracleState :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: callers =>
+      match frame.remainingCode with
+      | (iid, .load ty _ (.identifier (.local_id x)) align? isVol noundef md) :: rest =>
+        match frame.registers.get? (.local_id x) with
+        | some (.ptr _ (.value p)) =>
+          match p.prov with
+          | .concrete id =>
+            match st.memory.verifyMemAccess p (st.dataLayout.typeStoreSize ty)
+                (align?.getD (st.dataLayout.typeABIAlign ty)) false with
+            | .ok (mo, off) =>
+              loadK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                (callers.map (relocFrame st.memory.objects k0 β)) iid rest ty
+                (relocPtr st.memory.objects k0 β p) isVol noundef md (relocMem k0 β n st.memory) o
+                (.ok ({ mo with baseAddr := β id }, off))
+            | .error _ => (none, .staticError "", o)
+          | _ => (none, .staticError "", o)
+        | _ => (none, .staticError "", o)
+      | _ => (none, .staticError "", o)
+    | [] => (none, .staticError "", o)
+  | _ => (none, .staticError "", o)
+
+theorem relocFrame_get? (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (f : CallFrame) (x : Identifier) :
+    (relocFrame objs k0 β f).registers.get? x = (f.registers.get? x).map (relocV objs k0 β) := by
+  simp [relocFrame]
+
+theorem RelocStep.load_of_check {k0 : AllocId} {c : Config} (h : loadCheck k0 c = true)
+    (hK : ∀ o β n, (loadKR k0 β n o c).1 = none ∧
+      (loadKR k0 β n o c).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hgeo : geometryKept c (succCfg c) = true) :
+    RelocStep k0 c (succCfg c) := by
+  unfold loadCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i iid ty ptrTy x align? isVol noundef md rest hcode
+        split at h
+        · rename_i as p hreg
+          split at h
+          · rename_i id hprov
+            split at h
+            · rename_i mo off hok
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+              obtain ⟨⟨⟨⟨⟨hk, hw⟩, hdiv⟩, hba⟩, hA⟩, hbits⟩ := h
+              simp only [loadKR, hfr, hcode, hreg, hprov, hok] at hK
+              refine RelocStep.of_access
+                (fun β n o r => loadK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                  (callers.map (relocFrame st.memory.objects k0 β)) iid rest ty
+                  (relocPtr st.memory.objects k0 β p) isVol noundef md (relocMem k0 β n st.memory) o r)
+                (fun o β n => ?_) hok hprov hk hw hdiv hba hA hbits hcf hK hgeo
+              rw [relocCfg_running]
+              apply execStep_load_eq (st := relocSt k0 β n st)
+              · simp [relocSt, hfr]
+              · simpa [relocFrame] using hcode
+              · simp only [execExp, relocFrame_get?, hreg, Option.map_some, relocV]; rfl
+            · cases h
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- The `store` step through a local pointer into a moved object. The stored value must be the
+same on every relocation (`hval`, kernel-checked), so no moved pointer is written to memory. -/
+def storeCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .store valTy valExp _ (.identifier (.local_id x)) align? _) :: _ =>
+        match frame.registers.get? (.local_id x) with
+        | some (.ptr _ (.value p)) =>
+          match p.prov with
+          | .concrete id =>
+            match st.memory.verifyMemAccess p (st.dataLayout.typeStoreSize valTy)
+                (align?.getD (st.dataLayout.typeABIAlign valTy)) true with
+            | .ok (mo, _) =>
+              match execExp st.dataLayout st.config frame.registers st.memory valTy valExp default with
+              | .ok _ =>
+                let A := align?.getD (st.dataLayout.typeABIAlign valTy)
+                decide (k0 ≤ id) && decide (p.addrWidth = 64) &&
+                decide (max 1 mo.align % max 1 A = 0) && decide (mo.baseAddr % max 1 A = 0) &&
+                decide (2 ^ 64 % max 1 A = 0) &&
+                decide (1 <<< st.dataLayout.getAddressSizeInBits mo.addrSpace ≤ 2 ^ 64)
+              | .error _ => false
+            | .error _ => false
+          | _ => false
+        | _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+/-- The relocated evaluation of the stored value. -/
+def storeValR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .store valTy valExp _ _ _ _) :: _ =>
+        execExp st.dataLayout st.config (relocFrame st.memory.objects k0 β frame).registers
+          (relocMem k0 β n st.memory) valTy valExp o
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+/-- The interpreter's stored value (default oracle), the same on every relocation. -/
+def storeValE (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .store valTy valExp _ _ _ _) :: _ =>
+        match execExp st.dataLayout st.config frame.registers st.memory valTy valExp default with
+        | .ok (v, _, _) => .ok (v, relocMem k0 β n st.memory, o)
+        | .error e => .error e
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+/-- The relocated `store` after its access. -/
+def storeKR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Option TraceEvent × Config × OracleState :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: callers =>
+      match frame.remainingCode with
+      | (_, .store valTy valExp _ (.identifier (.local_id x)) align? isVol) :: rest =>
+        match frame.registers.get? (.local_id x) with
+        | some (.ptr _ (.value p)) =>
+          match p.prov with
+          | .concrete id =>
+            match st.memory.verifyMemAccess p (st.dataLayout.typeStoreSize valTy)
+                (align?.getD (st.dataLayout.typeABIAlign valTy)) true with
+            | .ok (mo, off) =>
+              match execExp st.dataLayout st.config frame.registers st.memory valTy valExp default with
+              | .ok (val, _, _) =>
+                storeK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                  (callers.map (relocFrame st.memory.objects k0 β)) rest valTy val
+                  (relocPtr st.memory.objects k0 β p) isVol (relocMem k0 β n st.memory) o
+                  (.ok ({ mo with baseAddr := β id }, off))
+              | .error _ => (none, .staticError "", o)
+            | .error _ => (none, .staticError "", o)
+          | _ => (none, .staticError "", o)
+        | _ => (none, .staticError "", o)
+      | _ => (none, .staticError "", o)
+    | [] => (none, .staticError "", o)
+  | _ => (none, .staticError "", o)
+
+theorem RelocStep.store_of_check {k0 : AllocId} {c : Config} (h : storeCheck k0 c = true)
+    (hval : ∀ o β n, storeValR k0 β n o c = storeValE k0 β n o c)
+    (hK : ∀ o β n, (storeKR k0 β n o c).1 = none ∧
+      (storeKR k0 β n o c).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hgeo : geometryKept c (succCfg c) = true) :
+    RelocStep k0 c (succCfg c) := by
+  unfold storeCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i iid valTy valExp ptrTy x align? isVol rest hcode
+        split at h
+        · rename_i as p hreg
+          split at h
+          · rename_i id hprov
+            split at h
+            · rename_i mo off hok
+              split at h
+              · rename_i r hv
+                obtain ⟨val, m1v, o1v⟩ := r
+                simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+                obtain ⟨⟨⟨⟨⟨hk, hw⟩, hdiv⟩, hba⟩, hA⟩, hbits⟩ := h
+                simp only [storeKR, hfr, hcode, hreg, hprov, hok, hv] at hK
+                simp only [storeValR, storeValE, hfr, hcode, hv] at hval
+                refine RelocStep.of_access
+                  (fun β n o r => storeK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                    (callers.map (relocFrame st.memory.objects k0 β)) rest valTy val
+                    (relocPtr st.memory.objects k0 β p) isVol (relocMem k0 β n st.memory) o r)
+                  (fun o β n => ?_) hok hprov hk hw hdiv hba hA hbits hcf hK hgeo
+                rw [relocCfg_running]
+                apply execStep_store_eq (st := relocSt k0 β n st) (m1 := relocMem k0 β n st.memory)
+                  (o1 := o)
+                · simp [relocSt, hfr]
+                · simpa [relocFrame] using hcode
+                · exact hval o β n
+                · simp only [execExp, relocFrame_get?, hreg, Option.map_some, relocV]; rfl
+              · cases h
+            · cases h
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- **A step certified by an unfolding equation and kernel evaluation.** `hunf` (a lemma, it may
+use the validity of the relocation) rewrites the relocated step into `E`, which the kernel evaluates
+(`hK`, oracle, `β`, `n` free). -/
+theorem RelocStep.of_eq {k0 : AllocId} {c : Config}
+    (E : OracleState → (AllocId → Nat) → Nat → Option TraceEvent × Config × OracleState)
+    (hrun : c.isRunningB = true)
+    (hunf : ∀ o β n, c.relocValid k0 β → execStep o (relocCfg k0 β n c) = E o β n)
+    (hK : ∀ o β n, (E o β n).1 = none ∧ (E o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hgeo : geometryKept c (succCfg c) = true) : RelocStep k0 c (succCfg c) := by
+  intro β n hv ev c' hs
+  obtain ⟨st, rfl⟩ : ∃ st, c = .running st := by
+    cases c <;> simp_all [Config.isRunningB]
+  rw [relocCfg_running] at hs
+  have hex : ∀ o, (execStep o (.running (relocSt k0 β n st))).1 = none ∧
+      (execStep o (.running (relocSt k0 β n st))).2.1.erase =
+        (relocCfg k0 β n (succCfg (.running st))).erase := by
+    intro o
+    have := hunf o β n hv
+    rw [relocCfg_running] at this
+    rw [this]; exact hK o β n
+  have hind : ∀ o, (execStep o (.running (relocSt k0 β n st))).1 =
+        (execStep default (.running (relocSt k0 β n st))).1 ∧
+      (execStep o (.running (relocSt k0 β n st))).2.1.erase =
+        (execStep default (.running (relocSt k0 β n st))).2.1.erase := fun o =>
+    ⟨(hex o).1.trans (hex default).1.symm, (hex o).2.trans (hex default).2.symm⟩
+  have hcf' := hcf β n
+  rw [relocCfg_running] at hcf'
+  obtain ⟨h1, h2⟩ := Step.det_of_exec hcf' hind hs
+  exact ⟨h1.trans (hex default).1, β, n, Config.relocValid_of_geometryKept hgeo hv,
+    h2.trans (hex default).2⟩
+
+/-- What a `getelementptr` does once its address is computed. -/
+def gepK (st : MachineState) (frame : CallFrame) (callers : List CallFrame) (iid : InstructionId)
+    (rest : Code) (m2 : MemoryState) (o2 : OracleState) :
+    Except ExecError RegisterValue → Option TraceEvent × Config × OracleState
+  | .ok res => (none, finishRegInstr st frame callers rest iid res m2, o2)
+  | .error err => (none, Config.ofError err, o2)
+
+theorem execStep_gep_eq {o : OracleState} {st : MachineState} {frame : CallFrame}
+    {callers : List CallFrame} {iid : InstructionId} {rest : Code} {flags : GEPFlags}
+    {baseTy ptrTy : LlvmType} {ptrExp : Exp} {idxs : List (LlvmType × Exp)}
+    {baseVal : RegisterValue} {idxVals : List RegisterValue}
+    {m1 m2 : MemoryState} {o1 o2 : OracleState}
+    (hfr : st.frames = frame :: callers)
+    (hcode : frame.remainingCode = (iid, .getelementptr flags baseTy ptrTy ptrExp idxs) :: rest)
+    (hptr : execExp st.dataLayout st.config frame.registers st.memory ptrTy ptrExp o = .ok (baseVal, m1, o1))
+    (hidx : execExpList st.dataLayout st.config frame.registers m1 idxs o1 = .ok (idxVals, m2, o2)) :
+    execStep o (.running st) = gepK st frame callers iid rest m2 o2
+      (evalGEPValuesPure st.dataLayout m2 flags baseTy ptrTy baseVal idxVals) := by
+  simp only [execStep, hfr, hcode]
+  unfold execInstr
+  simp only [hptr, hidx]
+  cases evalGEPValuesPure st.dataLayout m2 flags baseTy ptrTy baseVal idxVals <;> rfl
+
+/-- A `getelementptr` on a local pointer into a moved object (`evalGEPValuesPure_reloc`). -/
+def gepCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .getelementptr flags _ ptrTy (.identifier (.local_id x)) idxs) :: _ =>
+        match frame.registers.get? (.local_id x) with
+        | some (.ptr _ (.value ⟨.concrete id, 64, _⟩)) =>
+          match st.memory.objects.get? id with
+          | some mo =>
+            match execExpList st.dataLayout st.config frame.registers st.memory idxs default with
+            | .ok (idxVals, _, _) =>
+              decide (k0 ≤ id) && decide (mo.baseAddr + mo.size < 2 ^ 64) &&
+              idxVals.all isScalarIdx &&
+              decide (st.dataLayout.getIndexSizeInBits
+                (match ptrTy.scalarType with | .ptr a => a | _ => 0) = 64) &&
+              (flags.inbounds || (!flags.nuw && !flags.nusw)) &&
+              decide (1 <<< st.dataLayout.getAddressSizeInBits mo.addrSpace ≤ 2 ^ 64)
+            | .error _ => false
+          | none => false
+        | _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+/-- The relocated evaluation of the indices. -/
+def gepIdxR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (List RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .getelementptr _ _ _ _ idxs) :: _ =>
+        execExpList st.dataLayout st.config (relocFrame st.memory.objects k0 β frame).registers
+          (relocMem k0 β n st.memory) idxs o
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+/-- The interpreter's indices (default oracle), the same on every relocation. -/
+def gepIdxE (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (List RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .getelementptr _ _ _ _ idxs) :: _ =>
+        match execExpList st.dataLayout st.config frame.registers st.memory idxs default with
+        | .ok (vs, _, _) => .ok (vs, relocMem k0 β n st.memory, o)
+        | .error e => .error e
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+/-- The relocated `getelementptr`: the interpreter's address, moved. -/
+def gepKR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Option TraceEvent × Config × OracleState :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: callers =>
+      match frame.remainingCode with
+      | (iid, .getelementptr flags baseTy ptrTy (.identifier (.local_id x)) idxs) :: rest =>
+        match frame.registers.get? (.local_id x) with
+        | some baseVal =>
+          match execExpList st.dataLayout st.config frame.registers st.memory idxs default with
+          | .ok (idxVals, _, _) =>
+            gepK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+              (callers.map (relocFrame st.memory.objects k0 β)) iid rest (relocMem k0 β n st.memory) o
+              ((evalGEPValuesPure st.dataLayout st.memory flags baseTy ptrTy baseVal idxVals).map
+                (relocV st.memory.objects k0 β))
+          | .error _ => (none, .staticError "", o)
+        | none => (none, .staticError "", o)
+      | _ => (none, .staticError "", o)
+    | [] => (none, .staticError "", o)
+  | _ => (none, .staticError "", o)
+
+theorem RelocStep.gep_of_check {k0 : AllocId} {c : Config} (h : gepCheck k0 c = true)
+    (hidxR : ∀ o β n, gepIdxR k0 β n o c = gepIdxE k0 β n o c)
+    (hK : ∀ o β n, (gepKR k0 β n o c).1 = none ∧
+      (gepKR k0 β n o c).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hgeo : geometryKept c (succCfg c) = true) :
+    RelocStep k0 c (succCfg c) := by
+  unfold gepCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i iid flags baseTy ptrTy x idxs rest hcode
+        split at h
+        · rename_i as id addr hreg
+          split at h
+          · rename_i mo hget
+            split at h
+            · rename_i r hiv
+              obtain ⟨idxVals, m1v, o1v⟩ := r
+              simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true',
+                Bool.and_eq_true] at h
+              obtain ⟨⟨⟨⟨⟨hk, hbs⟩, hall⟩, hidx⟩, hfl⟩, hbits⟩ := h
+              simp only [gepKR, hfr, hcode, hreg, hiv] at hK
+              simp only [gepIdxR, gepIdxE, hfr, hcode, hiv] at hidxR
+              refine RelocStep.of_eq _ rfl (fun o β n hv => ?_) hK hcf hgeo
+              obtain ⟨hv1, hv2, _⟩ := hv (id, mo) (AssocMap.mem_entries_of_get? _ hget) hk
+              have hβs : β id + mo.size < 2 ^ 64 := by
+                have := Nat.le_max_right 1 mo.size
+                simp only at hv1 hv2
+                omega
+              rw [relocCfg_running]
+              rw [execStep_gep_eq (st := relocSt k0 β n st)
+                (frame := relocFrame st.memory.objects k0 β frame)
+                (callers := callers.map (relocFrame st.memory.objects k0 β)) (by simp [relocSt, hfr])
+                (by simpa [relocFrame] using hcode)
+                (by simp only [execExp, relocFrame_get?, hreg, Option.map_some, relocV]; rfl)
+                (hidxR o β n)]
+              congr 1
+              exact evalGEPValuesPure_reloc hidx hk hget hβs hbs
+                (by rcases hfl with h | ⟨h1, h2⟩
+                    · exact Or.inl h
+                    · exact Or.inr ⟨h1, h2⟩) hall
+            · cases h
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- Evaluate the two operands of a comparison. -/
+def evalOps2 (dl : DataLayout) (cfg : SemanticsConfig) (regs : AssocMap Identifier RegisterValue)
+    (mem : MemoryState) (ty : LlvmType) (e1 e2 : Exp) (o : OracleState) :
+    Except ExecError (RegisterValue × RegisterValue × MemoryState × OracleState) :=
+  match execExp dl cfg regs mem ty e1 o with
+  | .ok (v1, m1, o1) =>
+    match execExp dl cfg regs m1 ty e2 o1 with
+    | .ok (v2, m2, o2) => .ok (v1, v2, m2, o2)
+    | .error e => .error e
+  | .error e => .error e
+
+theorem execStep_icmp_eq {o : OracleState} {st : MachineState} {frame : CallFrame}
+    {callers : List CallFrame} {iid : InstructionId} {rest : Code} {ss : Bool} {pred : ICmpPred}
+    {ty : LlvmType} {e1 e2 : Exp} {v1 v2 : RegisterValue} {m2 : MemoryState} {o2 : OracleState}
+    (hfr : st.frames = frame :: callers)
+    (hcode : frame.remainingCode = (iid, .icmp ss pred ty e1 e2) :: rest)
+    (hops : evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 o = .ok (v1, v2, m2, o2)) :
+    execStep o (.running st) = gepK st frame callers iid rest m2 o2
+      (liftBinaryPure .i1 v1 v2 (evalICmpScalarPure st.dataLayout ss pred)) := by
+  unfold evalOps2 at hops
+  split at hops
+  · rename_i v1' m1 o1 h1
+    split at hops
+    · rename_i v2' m2' o2' h2
+      simp only [Except.ok.injEq, Prod.mk.injEq] at hops
+      obtain ⟨rfl, rfl, rfl, rfl⟩ := hops
+      simp only [execStep, hfr, hcode]
+      unfold execInstr
+      simp only [h1, h2]
+      cases liftBinaryPure .i1 v1' v2' (evalICmpScalarPure st.dataLayout ss pred) <;> rfl
+    · cases hops
+  · cases hops
+
+/-- An `icmp` of pointers that no placement changes (`icmpSafe`, `evalICmp_reloc`). -/
+def icmpCheck (k0 : AllocId) (c : Config) : Bool :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .icmp false pred ty e1 e2) :: _ =>
+        match evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 default with
+        | .ok (v1, v2, _, _) =>
+          icmpSafe k0 st.dataLayout st.memory.objects pred v1 v2 &&
+          (st.memory.objects.entries.all fun e =>
+            decide (1 <<< st.dataLayout.getAddressSizeInBits e.2.addrSpace ≤ 2 ^ 64))
+        | .error _ => false
+      | _ => false
+    | [] => false
+  | _ => false
+
+def icmpOpsR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .icmp _ _ ty e1 e2) :: _ =>
+        evalOps2 st.dataLayout st.config (relocFrame st.memory.objects k0 β frame).registers
+          (relocMem k0 β n st.memory) ty e1 e2 o
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+def icmpOpsE (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Except ExecError (RegisterValue × RegisterValue × MemoryState × OracleState) :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .icmp _ _ ty e1 e2) :: _ =>
+        match evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 default with
+        | .ok (v1, v2, _, _) => .ok (relocV st.memory.objects k0 β v1, relocV st.memory.objects k0 β v2,
+            relocMem k0 β n st.memory, o)
+        | .error e => .error e
+      | _ => .error (.staticError "")
+    | [] => .error (.staticError "")
+  | _ => .error (.staticError "")
+
+def icmpKR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
+    Option TraceEvent × Config × OracleState :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: callers =>
+      match frame.remainingCode with
+      | (iid, .icmp ss pred ty e1 e2) :: rest =>
+        match evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 default with
+        | .ok (v1, v2, _, _) =>
+          gepK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+            (callers.map (relocFrame st.memory.objects k0 β)) iid rest (relocMem k0 β n st.memory) o
+            (liftBinaryPure .i1 v1 v2 (evalICmpScalarPure st.dataLayout ss pred))
+        | .error _ => (none, .staticError "", o)
+      | _ => (none, .staticError "", o)
+    | [] => (none, .staticError "", o)
+  | _ => (none, .staticError "", o)
+
+theorem icmpSafe_ptrs {k0 dl objs pred v1 v2} (h : icmpSafe k0 dl objs pred v1 v2 = true) :
+    (∃ as p, v1 = .ptr as p) ∧ (∃ as p, v2 = .ptr as p) := by
+  unfold icmpSafe at h
+  split at h
+  · exact ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩⟩
+  · simp at h
+
+theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c = true)
+    (hops : ∀ o β n, icmpOpsR k0 β n o c = icmpOpsE k0 β n o c)
+    (hK : ∀ o β n, (icmpKR k0 β n o c).1 = none ∧
+      (icmpKR k0 β n o c).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hgeo : geometryKept c (succCfg c) = true) :
+    RelocStep k0 c (succCfg c) := by
+  unfold icmpCheck at h
+  split at h
+  · rename_i st
+    split at h
+    · rename_i frame callers hfr
+      split at h
+      · rename_i iid pred ty e1 e2 rest hcode
+        split at h
+        · rename_i v1 v2 m2v o2v hev
+          simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+          obtain ⟨hsafe, hbits⟩ := h
+          simp only [icmpKR, hfr, hcode, hev] at hK
+          simp only [icmpOpsR, icmpOpsE, hfr, hcode, hev] at hops
+          refine RelocStep.of_eq _ rfl (fun o β n hv => ?_) hK hcf hgeo
+          rw [relocCfg_running]
+          rw [execStep_icmp_eq (st := relocSt k0 β n st)
+            (frame := relocFrame st.memory.objects k0 β frame)
+            (callers := callers.map (relocFrame st.memory.objects k0 β)) (by simp [relocSt, hfr])
+            (by simpa [relocFrame] using hcode) (hops o β n)]
+          congr 1
+          obtain ⟨⟨as1, p1, rfl⟩, ⟨as2, p2, rfl⟩⟩ := icmpSafe_ptrs hsafe
+          simp only [relocV_ptr, liftBinaryPure]
+          rw [← relocV_ptr, ← relocV_ptr]
+          exact evalICmp_reloc hsafe (fun id mo hg hk => by
+            obtain ⟨hv1, hv2, hv3⟩ := hv (id, mo) (AssocMap.mem_entries_of_get? _ hg) hk
+            have hb := hbits (id, mo) (AssocMap.mem_entries_of_get? _ hg)
+            have hm := Nat.le_max_right 1 mo.size
+            simp only at hv1 hv2 hv3 hb
+            exact ⟨hv3, by omega⟩)
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
+/-- The final memory of a halted configuration (for stating a certificate's final configuration
+without quoting the memory). -/
+def _root_.LeanNanoLlvm.Semantics.Config.haltedMem! : Config → MemoryState
+  | .halted _ m => m
+  | _ => {}
+
+/-- The bump pointer of a running configuration. -/
+def _root_.LeanNanoLlvm.Semantics.Config.nextAddr! : Config → Nat
+  | .running st => st.memory.nextAddr
+  | _ => 0
+
+/-- The first relocatable allocation id of a running configuration (its next allocation). -/
+def _root_.LeanNanoLlvm.Semantics.Config.nextAllocId! : Config → AllocId
+  | .running st => st.memory.nextAllocId
+  | _ => 0
+
+end LeanNanoLlvm.Refinement

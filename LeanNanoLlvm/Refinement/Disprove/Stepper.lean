@@ -1,5 +1,6 @@
 import Lean
 import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Refinement.Disprove.Reloc
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
 
@@ -17,12 +18,15 @@ private def dbgLog (m : MessageData) : MetaM Unit := do
   IO.eprintln (← m.toString)
 
 /-- Add a closed theorem checked by the kernel only (no elaboration-side processing of its
-possibly large proof term). -/
+possibly large proof term). The check is synchronous: with asynchronous elaboration a rejected
+certificate would only be logged (and the theorem added as an axiom), so the tactic could not fall
+back to another proof. -/
 private def kernelTheorem (type value : Expr) : MetaM Expr := do
   let type ← instantiateMVars type
   let value ← instantiateMVars value
   if type.hasMVar || value.hasMVar then throwError "kernelTheorem: metavariables in the certificate"
-  return mkConst (← mkAuxLemma [] type value (cache := false))
+  withOptions (fun o => o.setBool `Elab.async false) do
+    return mkConst (← mkAuxLemma [] type value (cache := false))
 
 /-! ## Section 3: Kernel-Pure Concrete Stepper for Refutation Goals -/
 
@@ -656,6 +660,212 @@ private def certifySourceByExecution (srcExpr argsExpr : Expr) : TacticM Bool :=
       dbgLog m!"DTSTUCK source-cert-error {e.toMessageData}"
     return false
 
+/-- The kind of certificate for one relocated source step. -/
+private inductive RelocKind
+  | plain | alloca | allocaN | load | store | gep | icmp
+  deriving Inhabited
+
+/-- A short description of the next instruction of a configuration (for diagnostics). -/
+private def nextInstrDesc (c : Semantics.Config) : String :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | f :: _ =>
+      match f.remainingCode with
+      | (_, i) :: _ => ((toString (repr i)).take 160).toString
+      | [] => ((toString (repr f.terminator.2)).take 160).toString
+    | [] => "empty stack"
+  | _ => "stopped"
+
+/-- Classify the steps of the source run for a relocation certificate (`RelocRun`): returns the
+kinds and the final configuration, or why the run cannot be certified this way. -/
+private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat) :
+    Except String (Array RelocKind × Semantics.Config) := Id.run do
+  let mut c := c0
+  let mut kinds : Array RelocKind := #[]
+  for _ in [:fuel] do
+    match c with
+    | .running _ =>
+      let (ev, c1, _) := execStep default c
+      if ev.isSome then return .error s!"step {kinds.size} emits an event"
+      let kind : Option RelocKind :=
+        if allocaCheck k0 c then some .alloca
+        else if allocaNCheck k0 c then some .allocaN
+        else if loadCheck k0 c then some .load
+        else if storeCheck k0 c then some .store
+        else if gepCheck k0 c then some .gep
+        else if icmpCheck k0 c then some .icmp
+        else if c.nextChoiceFree then some .plain
+        else none
+      match kind with
+      | some k => kinds := kinds.push k
+      | none => return .error s!"step {kinds.size} takes a choice relocation does not cover: {nextInstrDesc c}"
+      c := c1
+    | _ => break
+  match c with
+  | .halted _ _ => return .ok (kinds, c)
+  | .ub _ => return .error s!"the source run aborts after {kinds.size} steps"
+  | _ => return .error s!"the source run does not halt within {fuel} steps"
+
+/-- Certify a source that allocates, for every placement of its objects (`RelocRun`,
+`Config.IsRefinedBy.not_of_relocRun_halted`/`_ub`), and close the goal
+`¬ Config.IsRefinedBy ids cX cY` with `cY` the target's `.ub _` or `.halted vY m`. Every step is
+kernel-checked with the placement `β`, the bump pointer `n` and the oracle free variables. Returns
+`false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
+private def certifySourceByRelocation (srcExpr argsExpr : Expr) : TacticM Bool :=
+  withTheReader Core.Context (fun ctx => { ctx with maxRecDepth := max ctx.maxRecDepth 100000 }) do
+  let some (cX, cY) ← getNotRefinedConfigs | return false
+  let src ← evalDefn srcExpr
+  let args ← evalArgs argsExpr
+  let cfg : SemanticsConfig := .modern
+  let c0 := initCallConfig cfg .default64LE {} ∅ ∅ src args
+  let k0 := c0.nextAllocId!
+  let n0 := c0.nextAddr!
+  if !(c0.noObjsFromB k0) then return false
+  let (kinds, final) ← match classifyRelocRun k0 c0 cfg.maxSteps with
+    | .ok r => pure r
+    | .error why =>
+      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
+      return false
+  let some (vX, _) := (match final with | .halted v m => some (v, m) | _ => none) | return false
+  let s ← saveState
+  try
+    let natTy := mkConst ``Nat
+    let oracleTy := mkConst ``OracleState
+    let betaTy ← mkArrow (mkConst ``AllocId) natTy
+    let dflt ← mkAppOptM ``Inhabited.default #[some oracleTy, none]
+    let reflTrue := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
+    let evTy := mkApp (mkConst ``Option [0]) (mkConst ``TraceEvent)
+    let cfgTy := mkConst ``Semantics.Config
+    let noneEv := mkApp (mkConst ``Option.none [0]) (mkConst ``TraceEvent)
+    let reflNone := mkApp2 (mkConst ``Eq.refl [1]) evTy noneEv
+    let k0E := mkNatLit k0
+    let m := kinds.size
+    let mut cs : Array Expr := #[cX]
+    for _ in [:m] do
+      cs := cs.push (mkApp (mkConst ``succCfg) cs.back!)
+    -- `fun β n => (relocCfg k0 β n c).nextChoiceFree = true` by evaluation
+    let hcfOf (ck : Expr) : MetaM Expr :=
+      withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
+        mkLambdaFVars #[β, n] reflTrue
+    -- `fun o β n => ⟨rfl, rfl⟩` for `(F o β n).1 = none ∧ (F o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase`
+    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) : MetaM Expr :=
+      withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+        withLocalDeclD `n natTy fun n => do
+          let r := F o β n
+          let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
+            (← mkAppM ``Prod #[cfgTy, oracleTy]) r
+          let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
+            (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
+              (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
+          let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
+            (mkApp4 (mkConst ``relocCfg) k0E β n (mkApp (mkConst ``succCfg) ck))
+          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 noneEv
+          let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
+          mkLambdaFVars #[o, β, n] (mkApp4 (mkConst ``And.intro) a b reflNone
+            (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
+    let mut proof := mkConst ``True.intro
+    let mut steps : Array (Nat × Expr) := #[]
+    for k' in [:m] do
+      let k := m - 1 - k'
+      let ck := cs[k]!
+      let step ← match (kinds[k]! : RelocKind) with
+        | .alloca => pure (mkAppN (mkConst ``RelocStep.alloca_of_check) #[k0E, ck, reflTrue])
+        | .allocaN => do
+          let h0 ← mkEqRefl (mkApp (mkConst ``allocaCnt0E) ck)
+          let hR ← withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+            withLocalDeclD `n natTy fun n => do
+              let e := mkAppN (mkConst ``allocaCntRE) #[k0E, β, n, o, ck]
+              mkLambdaFVars #[o, β, n] (← mkEqRefl e)
+          pure (mkAppN (mkConst ``RelocStep.allocaN_of_check) #[k0E, ck, reflTrue, h0, hR])
+        | .plain => do
+          let hex ← stepEqOf ck fun o β n =>
+            mkApp2 (mkConst ``execStep) o (mkApp4 (mkConst ``relocCfg) k0E β n ck)
+          pure (mkAppN (mkConst ``RelocStep.of_exec) #[k0E, ck, reflTrue, ← hcfOf ck, hex, reflTrue])
+        | .load => do
+          let hK ← stepEqOf ck fun o β n => mkAppN (mkConst ``loadKR) #[k0E, β, n, o, ck]
+          pure (mkAppN (mkConst ``RelocStep.load_of_check) #[k0E, ck, reflTrue, hK, ← hcfOf ck, reflTrue])
+        | .store => do
+          let hK ← stepEqOf ck fun o β n => mkAppN (mkConst ``storeKR) #[k0E, β, n, o, ck]
+          let hval ← withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+            withLocalDeclD `n natTy fun n => do
+              let e := mkAppN (mkConst ``storeValE) #[k0E, β, n, o, ck]
+              mkLambdaFVars #[o, β, n] (← mkEqRefl e)
+          pure (mkAppN (mkConst ``RelocStep.store_of_check)
+            #[k0E, ck, reflTrue, hval, hK, ← hcfOf ck, reflTrue])
+        | .gep => do
+          let hK ← stepEqOf ck fun o β n => mkAppN (mkConst ``gepKR) #[k0E, β, n, o, ck]
+          let hidx ← withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+            withLocalDeclD `n natTy fun n => do
+              let e := mkAppN (mkConst ``gepIdxE) #[k0E, β, n, o, ck]
+              mkLambdaFVars #[o, β, n] (← mkEqRefl e)
+          pure (mkAppN (mkConst ``RelocStep.gep_of_check)
+            #[k0E, ck, reflTrue, hidx, hK, ← hcfOf ck, reflTrue])
+        | .icmp => do
+          let hK ← stepEqOf ck fun o β n => mkAppN (mkConst ``icmpKR) #[k0E, β, n, o, ck]
+          let hops ← withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+            withLocalDeclD `n natTy fun n => do
+              let e := mkAppN (mkConst ``icmpOpsE) #[k0E, β, n, o, ck]
+              mkLambdaFVars #[o, β, n] (← mkEqRefl e)
+          pure (mkAppN (mkConst ``RelocStep.icmp_of_check)
+            #[k0E, ck, reflTrue, hops, hK, ← hcfOf ck, reflTrue])
+      proof := mkAppN (mkConst ``RelocRun.cons) #[k0E, mkNatLit k', ck, reflTrue, step, proof]
+      steps := steps.push (k, step)
+    let cert ← try kernelTheorem (mkApp3 (mkConst ``RelocRun) k0E (mkNatLit m) cX) proof
+      catch e => do
+        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+          -- find the first step whose certificate the kernel rejects
+          let mut c := c0
+          let mut descs : Array String := #[]
+          for _ in [:m] do
+            descs := descs.push (nextInstrDesc c)
+            c := (execStep default c).2.1
+          for (k, step) in steps.reverse do
+            let ty := mkApp3 (mkConst ``RelocStep) k0E cs[k]! (mkApp (mkConst ``succCfg) cs[k]!)
+            try discard <| kernelTheorem ty step
+            catch _ =>
+              dbgLog m!"DTSTUCK reloc-step {k} {descs[k]!}"
+              break
+        throw e
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP reloc-cert-done {m}"
+    -- the final configuration, the identity relocation of the start, and the final value
+    let finE := mkApp2 (mkConst ``finalRun) (mkNatLit m) cX
+    let vXE := quoteRegisterValue vX
+    let mXE := mkApp (mkConst ``Semantics.Config.haltedMem!) finE
+    let haltE := mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
+    let hfin ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) cfgTy finE haltE) (mkApp2 (mkConst ``Eq.refl [1]) cfgTy haltE)
+    let zeroβ ← withLocalDeclD `i (mkConst ``AllocId) fun i => mkLambdaFVars #[i] (mkNatLit 0)
+    let idE := mkApp4 (mkConst ``relocCfg) k0E zeroβ (mkNatLit n0) cX
+    let hid ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) cfgTy idE cX) (mkApp2 (mkConst ``Eq.refl [1]) cfgTy cX)
+    let hv := mkAppN (mkConst ``Semantics.Config.relocValid_of_noObjs) #[k0E, zeroβ, cX, reflTrue]
+    let cYw ← whnfR cY
+    let stx (e : Expr) : TacticM Term := Term.exprToSyntax e
+    let (certS, hfinS, hidS, hvS) := (← stx cert, ← stx hfin, ← stx hid, ← stx hv)
+    if cYw.isAppOf ``Semantics.Config.ub then
+      evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_relocRun_ub $certS $hfinS $hidS $hvS))
+    else
+      let rvTy := mkConst ``RegisterValue
+      let hfix ← withLocalDeclD `β betaTy fun β => do
+        mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
+      let hfixT ← withLocalDeclD `β betaTy fun β => do
+        mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
+          (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
+      let hfixE ← kernelTheorem hfixT hfix
+      let vYE := cYw.getArg! 0
+      let hb ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+          (mkApp2 (mkConst ``scalarRefinesB) vXE vYE) (mkConst ``Bool.false))
+        (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.false))
+      let hne := mkApp3 (mkConst ``not_isRefinedBy_of_scalarRefinesB) vXE vYE hb
+      let (hfixS, hneS) := (← stx hfixE, ← stx hne)
+      evalTactic (← `(tactic|
+        exact Config.IsRefinedBy.not_of_relocRun_halted $certS $hfinS $hidS $hvS $hfixS $hneS))
+    return (← getGoals).isEmpty
+  catch e =>
+    restoreState s
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+      dbgLog m!"DTSTUCK reloc-cert-error {e.toMessageData}"
+    return false
+
 /-- Unfold the initial configurations in a refutation goal so the concrete stepper can see them. -/
 private def unfoldInitConfigs : TacticM Unit := do
   evalTactic (← `(tactic|
@@ -693,7 +903,9 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
   --    (`DetRun`, for any instruction whose step takes no choice).
   let ok1 ← tryCatchRuntimeEx
     (do
-      if ← replaceTargetByExecution tgtExpr argsExpr then certifySourceByExecution srcExpr argsExpr
+      if ← replaceTargetByExecution tgtExpr argsExpr then
+        if ← certifySourceByExecution srcExpr argsExpr then pure true
+        else certifySourceByRelocation srcExpr argsExpr
       else pure false)
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK path1 {e.toMessageData}"
