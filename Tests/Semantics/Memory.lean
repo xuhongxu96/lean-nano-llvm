@@ -343,4 +343,37 @@ theorem dangling_stack_deref_is_immediate_ub :
     isImmediateUB (runModuleFunction danglingStackModule (.name "main")) = true := by
   decide +kernel
 
+/-! ### Out of memory only when allocation is really impossible
+
+Regression (difftest): the relational `alloca` may place an object anywhere, which moves the bump
+pointer `nextAddr` past it. `alloca_oom` used to test that bump pointer, so placing the first of two
+`alloca`s just below `2^64` let the second one fail: every source with two allocations could abort
+and therefore refined every target. Allocation failure now requires that no valid placement exists.
+-/
+
+/-- Memory after placing a 1-byte object just below `2^64`: the bump pointer is exhausted. -/
+def topPlacedMem : MemoryState :=
+  { nextAllocId := 2, nextAddr := 2 ^ 64, usedMem := 1,
+    objects := (∅ : AssocMap AllocId MemoryObject).insert 1
+      (MemoryObject.mk 1 (2 ^ 64 - 3) 1 1 0 "a" .alive .stack false
+        (Array.replicate 1 (MemByte.uninitFor .modern))) }
+
+/-- The first-fit search still finds the free space at the bottom of the address space. -/
+theorem topPlaced_findPlacement :
+    MemoryState.findPlacement? topPlacedMem.objects .default64LE 1 1 0 = some 1 := by
+  decide +kernel
+
+/-- So the premise of `alloca_oom` (no valid placement) is false: the second `alloca` cannot
+fail. -/
+theorem topPlaced_not_noPlacement :
+    ¬ ∀ b, ¬ topPlacedMem.PlacementOk .default64LE 1 1 0 b :=
+  fun h => h 1 ((MemoryState.placementOkB_iff _ _ _ _ _ _).mp (by decide +kernel))
+
+/-- And the executable allocator falls back to that placement instead of reporting OOM. -/
+theorem topPlaced_allocate_ok :
+    (match topPlacedMem.allocate .default64LE .modern 1 1 "b" 0 .uninitialized .stack with
+      | .ok (obj, _) => obj.baseAddr
+      | .error _ => 0) = 1 := by
+  decide +kernel
+
 end

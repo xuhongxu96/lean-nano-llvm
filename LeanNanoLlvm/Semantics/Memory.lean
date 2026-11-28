@@ -414,7 +414,139 @@ theorem AllocSpec.preserves_wf {mem dl cfg size align name addrSpace initKind al
     obtain ⟨h1, h2, h3, h4⟩ := hwf.objects_wf id mo hget
     exact ⟨h1, Nat.lt_succ_of_lt h2, h3, Nat.lt_of_lt_of_le h4 (Nat.le_max_left _ _)⟩
 
-/-- Allocate a new memory object with monotonically increasing aligned address + guard byte. -/
+/-- `b` is a valid base address for a new object of `size` bytes aligned to `align`: exactly the
+address conditions of `AllocSpec` (non-null, aligned, inside the address space, disjoint from every
+existing object). An allocation may fail for lack of space only when no such `b` exists. -/
+def PlacementOk (mem : MemoryState) (dl : DataLayout) (size align addrSpace b : Nat) : Prop :=
+  1 ≤ b ∧ b % max 1 align = 0 ∧ b + max 1 size < (1 <<< dl.getAddressSizeInBits addrSpace) ∧
+  ∀ id mo, mem.objects.get? id = some mo →
+    b + max 1 size ≤ mo.baseAddr ∨ mo.baseAddr + max 1 mo.size ≤ b
+
+/-- Decidable form of `PlacementOk` on an object table. -/
+def placementOkB (objects : AssocMap AllocId MemoryObject) (dl : DataLayout)
+    (size align addrSpace b : Nat) : Bool :=
+  decide (1 ≤ b) && decide (b % max 1 align = 0) &&
+  decide (b + max 1 size < (1 <<< dl.getAddressSizeInBits addrSpace)) &&
+  objects.entries.all (fun e => match objects.get? e.1 with
+    | some mo => decide (b + max 1 size ≤ mo.baseAddr) || decide (mo.baseAddr + max 1 mo.size ≤ b)
+    | none => true)
+
+/-- End addresses (exclusive, with the one-byte minimum) of the objects in the table. -/
+def placementEnds (objects : AssocMap AllocId MemoryObject) : List Nat :=
+  objects.entries.filterMap (fun e => (objects.get? e.1).map (fun mo => mo.baseAddr + max 1 mo.size))
+
+/-- First-fit search: the lowest aligned address, or the first aligned address after some object.
+Complete: if any valid placement exists, one of these candidates is valid (`findPlacement?_none`). -/
+def findPlacement? (objects : AssocMap AllocId MemoryObject) (dl : DataLayout)
+    (size align addrSpace : Nat) : Option Nat :=
+  (DataLayout.alignTo 1 (max 1 align) ::
+      (placementEnds objects).map (fun e => DataLayout.alignTo e (max 1 align))).find?
+    (placementOkB objects dl size align addrSpace)
+
+theorem placementOkB_iff (mem : MemoryState) (dl : DataLayout) (size align addrSpace b : Nat) :
+    placementOkB mem.objects dl size align addrSpace b = true ↔
+      mem.PlacementOk dl size align addrSpace b := by
+  unfold placementOkB PlacementOk
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true]
+  constructor
+  · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    refine ⟨h1, h2, h3, fun id mo hget => ?_⟩
+    have := h4 (id, mo) (AssocMap.mem_entries_of_get? _ hget)
+    simp only [hget, Bool.or_eq_true, decide_eq_true_eq] at this
+    exact this
+  · rintro ⟨h1, h2, h3, h4⟩
+    refine ⟨⟨⟨h1, h2⟩, h3⟩, fun e _ => ?_⟩
+    cases hget : mem.objects.get? e.1 with
+    | none => rfl
+    | some mo =>
+      simp only [Bool.or_eq_true, decide_eq_true_eq]
+      exact h4 _ _ hget
+
+theorem findPlacement?_some {mem : MemoryState} {dl : DataLayout} {size align addrSpace b : Nat}
+    (h : findPlacement? mem.objects dl size align addrSpace = some b) :
+    mem.PlacementOk dl size align addrSpace b :=
+  (placementOkB_iff mem dl size align addrSpace b).mp (List.find?_some h)
+
+/-- Helper: an aligned `b ≥ n` is at least `alignTo n align`. -/
+theorem alignTo_le_of_aligned {n b align : Nat} (ha : 1 ≤ align) (hb : b % align = 0) (hnb : n ≤ b) :
+    DataLayout.alignTo n align ≤ b := by
+  unfold DataLayout.alignTo
+  split
+  · exact hnb
+  · have hpos : 0 < align := by omega
+    have hq : b = (b / align) * align := by
+      have := Nat.div_add_mod b align; rw [hb, Nat.mul_comm] at this; omega
+    have hk : (n + align - 1) / align * align ≤ n + align - 1 := Nat.div_mul_le_self _ _
+    have hlt : (n + align - 1) / align * align < (b / align + 1) * align := by
+      rw [Nat.add_mul]; omega
+    have hk' : (n + align - 1) / align ≤ b / align :=
+      Nat.le_of_lt_succ (Nat.lt_of_mul_lt_mul_right hlt)
+    calc (n + align - 1) / align * align ≤ b / align * align := Nat.mul_le_mul_right _ hk'
+      _ = b := hq.symm
+
+private theorem foldl_max_spec (l : List Nat) (i : Nat) :
+    i ≤ l.foldl max i ∧ (∀ x ∈ l, x ≤ l.foldl max i) ∧ (l.foldl max i = i ∨ l.foldl max i ∈ l) ∧
+    (∀ b, i ≤ b → (∀ x ∈ l, x ≤ b) → l.foldl max i ≤ b) := by
+  induction l generalizing i with
+  | nil => simp
+  | cons x rest ih =>
+    obtain ⟨h1, h2, h3, h4⟩ := ih (max i x)
+    simp only [List.foldl_cons, List.mem_cons, forall_eq_or_imp]
+    refine ⟨Nat.le_trans (Nat.le_max_left _ _) h1,
+      ⟨Nat.le_trans (Nat.le_max_right _ _) h1, h2⟩, ?_, ?_⟩
+    · rcases h3 with h | h
+      · rw [h]
+        by_cases hix : i ≤ x
+        · exact Or.inr (Or.inl (Nat.max_eq_right hix))
+        · exact Or.inl (Nat.max_eq_left (by omega))
+      · exact Or.inr (Or.inr h)
+    · intro b hib ⟨hxb, hrest⟩
+      exact h4 b (Nat.max_le.mpr ⟨hib, hxb⟩) hrest
+
+/-- Completeness of the first-fit search: if it finds nothing, no valid placement exists. -/
+theorem findPlacement?_none {mem : MemoryState} {dl : DataLayout} {size align addrSpace : Nat}
+    (h : findPlacement? mem.objects dl size align addrSpace = none) :
+    ∀ b, ¬ mem.PlacementOk dl size align addrSpace b := by
+  intro b hb
+  have hb' := hb
+  obtain ⟨hb1, hb2, hb3, hb4⟩ := hb
+  have ha : 1 ≤ max 1 align := Nat.le_max_left _ _
+  -- the largest object end at or below `b` (or 1)
+  let below := (placementEnds mem.objects).filter (fun e => decide (e ≤ b))
+  let e := below.foldl max 1
+  obtain ⟨he1, heAll, heMem, heLe⟩ := foldl_max_spec below 1
+  have heb : e ≤ b := heLe b hb1 (fun x hx => by
+    simp only [below, List.mem_filter, decide_eq_true_eq] at hx; exact hx.2)
+  let c := DataLayout.alignTo e (max 1 align)
+  have hce : e ≤ c := alignTo_ge _ _
+  have hcb : c ≤ b := alignTo_le_of_aligned ha hb2 heb
+  have hcOk : mem.PlacementOk dl size align addrSpace c := by
+    refine ⟨by omega, alignTo_mod _ _ ha, by omega, fun id mo hget => ?_⟩
+    rcases hb4 id mo hget with h1 | h1
+    · exact Or.inl (by omega)
+    · refine Or.inr (Nat.le_trans ?_ hce)
+      apply heAll
+      simp only [below, List.mem_filter, decide_eq_true_eq, placementEnds, List.mem_filterMap]
+      exact ⟨⟨(id, mo), AssocMap.mem_entries_of_get? _ hget, by simp [hget]⟩, h1⟩
+  have hcMem : c ∈ DataLayout.alignTo 1 (max 1 align) ::
+      (placementEnds mem.objects).map (fun e => DataLayout.alignTo e (max 1 align)) := by
+    rcases heMem with h1 | h1
+    · exact List.mem_cons.mpr (Or.inl (by simp only [c, e] at h1 ⊢; rw [h1]))
+    · refine List.mem_cons_of_mem _ (List.mem_map.mpr ⟨e, ?_, rfl⟩)
+      exact (List.mem_filter.mp h1).1
+  unfold findPlacement? at h
+  have := List.find?_eq_none.mp h c hcMem
+  exact this ((placementOkB_iff mem dl size align addrSpace c).mpr hcOk)
+
+/-- An `AllocSpec` placement is a `PlacementOk` address. -/
+theorem AllocSpec.placementOk {mem dl cfg size align name addrSpace initKind allocKind isConstant obj mem'}
+    (hspec : AllocSpec mem dl cfg size align name addrSpace initKind allocKind isConstant obj mem') :
+    mem.PlacementOk dl size align addrSpace obj.baseAddr :=
+  ⟨hspec.addr_pos, hspec.addr_aligned, hspec.addr_in_space, hspec.disjoint⟩
+
+/-- Allocate a new memory object with monotonically increasing aligned address + guard byte.
+If the bump address does not fit, fall back to the first-fit search, so that `.outOfMemory` is
+returned only when the budget is exhausted or no valid placement exists at all. -/
 def allocate : MemoryState → DataLayout → SemanticsConfig →
     Nat → Nat → String → Nat → MemInitKind → MemAllocKind → (isConstant : Bool := false) →
     Except ExecError (MemoryObject × MemoryState)
@@ -428,11 +560,14 @@ def allocate : MemoryState → DataLayout → SemanticsConfig →
     if cfg.maxMem != 0 && usedMem + allocSpace ≥ cfg.maxMem then
       .error .outOfMemory
     else
-      let alignedAddr := DataLayout.alignTo nextAddr effAlign
+      let bumpAddr := DataLayout.alignTo nextAddr effAlign
       let addrBits := dl.getAddressSizeInBits addrSpace
-      if alignedAddr + allocSpace ≥ (1 <<< addrBits) then
-        .error .outOfMemory
-      else
+      let placed? : Option Nat :=
+        if bumpAddr + allocSpace < (1 <<< addrBits) then some bumpAddr
+        else findPlacement? objects dl size align addrSpace
+      match placed? with
+      | none => .error .outOfMemory
+      | some alignedAddr =>
         let fillByte := match initKind with
           | .zeroed        => MemByte.zero
           | .uninitialized => MemByte.uninitFor cfg
@@ -453,17 +588,19 @@ def allocate : MemoryState → DataLayout → SemanticsConfig →
           bytes      := Array.replicate size fillByte
         }
         let mem' : MemoryState :=
-          ⟨nextAllocId + 1, alignedAddr + allocSpace + 1, usedMem + allocSpace,
+          ⟨nextAllocId + 1, max nextAddr (alignedAddr + allocSpace + 1), usedMem + allocSpace,
            objects.insert obj.allocId obj, exposedGeneration, exposedProvenances,
            globalAddrs, funcAddrs, addrToFunc, wildcardResolved,
            inaccessible.filter (· != obj.allocId)⟩
         .ok (obj, mem')
 
-/-- Soundness of deterministic bump `allocate` w.r.t. relational `AllocSpec`. -/
+/-- Soundness of deterministic `allocate` w.r.t. relational `AllocSpec`. -/
 theorem allocate_satisfies_AllocSpec {mem dl cfg size align name addrSpace initKind allocKind isConstant obj mem'}
     (hwf : WellFormed mem)
     (h : allocate mem dl cfg size align name addrSpace initKind allocKind isConstant = .ok (obj, mem')) :
     AllocSpec mem dl cfg size align name addrSpace initKind allocKind isConstant obj mem' := by
+  have hfind : ∀ a, findPlacement? mem.objects dl size align addrSpace = some a →
+      mem.PlacementOk dl size align addrSpace a := fun _ h => findPlacement?_some h
   cases mem with
   | mk nextAllocId nextAddr usedMem objects exposedGeneration exposedProvenances globalAddrs funcAddrs addrToFunc wildcardResolved inaccessible =>
     simp only [allocate] at h
@@ -474,24 +611,33 @@ theorem allocate_satisfies_AllocSpec {mem dl cfg size align name addrSpace initK
       split at h
       · simp at h
       · rename_i hMemOk
+        have hBudget : cfg.maxMem = 0 ∨ usedMem + max 1 size < cfg.maxMem := by
+          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, not_and] at hMemOk
+          by_cases h0 : cfg.maxMem = 0
+          · exact Or.inl h0
+          · have := hMemOk h0
+            exact Or.inr (by omega)
         split at h
         · simp at h
-        · rename_i hSpaceOk
+        · rename_i alignedAddr hplaced
+          have hp : PlacementOk ⟨nextAllocId, nextAddr, usedMem, objects, exposedGeneration,
+              exposedProvenances, globalAddrs, funcAddrs, addrToFunc, wildcardResolved, inaccessible⟩
+              dl size align addrSpace alignedAddr := by
+            split at hplaced
+            · rename_i hfit
+              cases hplaced
+              have hAlignGe : nextAddr ≤ DataLayout.alignTo nextAddr (max 1 align) :=
+                alignTo_ge nextAddr (max 1 align)
+              have hNextGe : 8 ≤ nextAddr := hwf.nextAddr_ge
+              refine ⟨by omega, alignTo_mod _ _ (Nat.le_max_left _ _), hfit, fun id mo hget => ?_⟩
+              obtain ⟨_, _, _, hlt⟩ := hwf.objects_wf id mo hget
+              dsimp only at hlt
+              exact Or.inr (by omega)
+            · exact hfind _ hplaced
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          have hAlignGe : nextAddr ≤ DataLayout.alignTo nextAddr (max 1 align) :=
-            alignTo_ge nextAddr (max 1 align)
-          have hNextGe : 8 ≤ nextAddr := hwf.nextAddr_ge
-          have hBudget : cfg.maxMem = 0 ∨ usedMem + max 1 size < cfg.maxMem := by
-            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, not_and] at hMemOk
-            by_cases h0 : cfg.maxMem = 0
-            · exact Or.inl h0
-            · have := hMemOk h0
-              exact Or.inr (by omega)
-          have hSpace : DataLayout.alignTo nextAddr (max 1 align) + max 1 size <
-              1 <<< dl.getAddressSizeInBits addrSpace := by
-            omega
-          refine {
+          obtain ⟨hp1, hp2, hp3, hp4⟩ := hp
+          exact {
             size_ok := hSizeOk
             mem_budget := hBudget
             id_eq := rfl
@@ -503,20 +649,12 @@ theorem allocate_satisfies_AllocSpec {mem dl cfg size align name addrSpace initK
             const_eq := rfl
             state_eq := by cases initKind <;> rfl
             bytes_eq := by cases initKind <;> rfl
-            addr_pos := by dsimp only; omega
-            addr_aligned := alignTo_mod nextAddr (max 1 align) (by omega)
-            addr_in_space := hSpace
-            disjoint := ?_
-            mem'_eq := ?_
+            addr_pos := hp1
+            addr_aligned := hp2
+            addr_in_space := hp3
+            disjoint := hp4
+            mem'_eq := rfl
           }
-          · intro id mo hget
-            obtain ⟨_, _, _, hlt⟩ := hwf.objects_wf id mo hget
-            dsimp only at hlt ⊢
-            exact Or.inr (by omega)
-          · have hmax : max nextAddr (DataLayout.alignTo nextAddr (max 1 align) + max 1 size + 1) =
-                DataLayout.alignTo nextAddr (max 1 align) + max 1 size + 1 := by omega
-            dsimp only
-            rw [hmax]
 
 theorem allocate_preserves_wf {mem dl cfg size align name addrSpace initKind allocKind isConstant obj mem'}
     (hwf : WellFormed mem)
@@ -524,15 +662,18 @@ theorem allocate_preserves_wf {mem dl cfg size align name addrSpace initKind all
     WellFormed mem' :=
   (allocate_satisfies_AllocSpec hwf h).preserves_wf hwf
 
-/-- Exhaustive classification of `MemoryState.allocate` errors. -/
+/-- Exhaustive classification of `MemoryState.allocate` errors: out of memory only when the
+budget is exhausted or no valid placement exists. -/
 theorem allocate_error_cases {mem : MemoryState} {dl : DataLayout} {cfg : SemanticsConfig}
     {size align : Nat} {name : String} {addrSpace : Nat} {initKind : MemInitKind}
     {allocKind : MemAllocKind} {isConstant : Bool} {e : ExecError}
     (h : allocate mem dl cfg size align name addrSpace initKind allocKind isConstant = .error e) :
     (e = .outOfMemory ∧
       ((cfg.maxMem ≠ 0 ∧ mem.usedMem + max 1 size ≥ cfg.maxMem) ∨
-       DataLayout.alignTo mem.nextAddr (max 1 align) + max 1 size ≥ 1 <<< dl.getAddressSizeInBits addrSpace)) ∨
+       ∀ b, ¬ mem.PlacementOk dl size align addrSpace b)) ∨
     (∃ msg, e = .immediateUB msg ∧ exceedsMaxObjectSize dl size addrSpace = true) := by
+  have hfind : findPlacement? mem.objects dl size align addrSpace = none →
+      ∀ b, ¬ mem.PlacementOk dl size align addrSpace b := findPlacement?_none
   cases mem with
   | mk nextAllocId nextAddr usedMem objects exposedGen exposedProvs globalAddrs funcAddrs addrToFunc wildcardResolved inaccessible =>
     unfold allocate at h
@@ -546,9 +687,11 @@ theorem allocate_error_cases {mem : MemoryState} {dl : DataLayout} {cfg : Semant
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at hmem
         exact Or.inl ⟨rfl, Or.inl hmem⟩
       · split at h
-        · rename_i hsp
+        · rename_i hplaced
           cases h
-          exact Or.inl ⟨rfl, Or.inr hsp⟩
+          split at hplaced
+          · cases hplaced
+          · exact Or.inl ⟨rfl, Or.inr (hfind hplaced)⟩
         · cases h
 
 /-- Create a concrete pointer at offset 0 of `obj`. -/

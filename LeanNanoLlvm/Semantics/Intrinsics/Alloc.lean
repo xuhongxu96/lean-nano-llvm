@@ -107,6 +107,11 @@ inductive AllocLibcallSpec (dl : DataLayout) (cfg : SemanticsConfig) (mem : Memo
         (.ok (.ptr (retAddrSpace retTy) (.value (MemoryState.derivePointer dl obj)), mem'))
   | cxxNew_oom (name : String) (retTy : LlvmRetType) (w : Nat) (sz : BitVec w) :
       isCxxNew name = true →
+      -- `operator new` fails (throws) only when allocation is really impossible: the size is too
+      -- large, the memory budget is exhausted, or no valid placement exists.
+      (MemoryState.exceedsMaxObjectSize dl sz.toNat (retAddrSpace retTy) = true ∨
+       (cfg.maxMem ≠ 0 ∧ mem.usedMem + max 1 sz.toNat ≥ cfg.maxMem) ∨
+       ∀ b, ¬ mem.PlacementOk dl sz.toNat (heapAllocAlign dl (retAddrSpace retTy)) (retAddrSpace retTy) b) →
       AllocLibcallSpec dl cfg mem objName name retTy [.bv w (.value sz)]
         (.error .outOfMemory)
   | cxxNew_bad_args (name : String) (retTy : LlvmRetType) (args : List RegisterValue) :
@@ -282,8 +287,11 @@ theorem execAllocLibcall_sound {dl cfg mem objName name retTy argVals res}
                 | ok p =>
                   exact AllocLibcallSpec.cxxNew_ok name retTy w sz p.1 p.2 hn
                     (MemoryState.allocate_satisfies_AllocSpec hwf halloc)
-                | error _ =>
-                  exact AllocLibcallSpec.cxxNew_oom name retTy w sz hn
+                | error e =>
+                  refine AllocLibcallSpec.cxxNew_oom name retTy w sz hn ?_
+                  rcases MemoryState.allocate_error_cases halloc with ⟨_, hoom⟩ | ⟨_, _, hsz⟩
+                  · exact Or.inr hoom
+                  · exact Or.inl hsz
             | _ => exact AllocLibcallSpec.cxxNew_bad_args name retTy _ hn (by intro w v heq; simp at heq)
           | cons b bs => exact AllocLibcallSpec.cxxNew_bad_args name retTy (a :: b :: bs) hn (by intro w v heq; cases heq)
         | nil => exact AllocLibcallSpec.cxxNew_bad_args name retTy [] hn (by intro w v heq; cases heq)

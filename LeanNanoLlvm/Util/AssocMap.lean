@@ -137,6 +137,24 @@ theorem get?_isSome_of_mem_keys {α β : Type} [BEq α] [LawfulBEq α]
         · exact False.elim (h0 (beq_self_eq_true _))
         · exact ih hrest
 
+/-- A key found by `get?` occurs in the entry list. -/
+theorem mem_entries_of_get? {α β : Type} [BEq α] [LawfulBEq α]
+    (m : AssocMap α β) {k : α} {v : β} (h : m.get? k = some v) :
+    (k, v) ∈ m.entries := by
+  cases m with
+  | mk entries =>
+    dsimp only [get?] at h
+    induction entries with
+    | nil => simp [lookupAux] at h
+    | cons hd rest ih =>
+      obtain ⟨k0, v0⟩ := hd
+      unfold lookupAux at h
+      by_cases h0 : (k0 == k) = true
+      · rw [if_pos h0] at h
+        cases h; rw [eq_of_beq h0]; exact List.mem_cons_self
+      · rw [if_neg h0] at h
+        exact List.mem_cons_of_mem _ (ih h)
+
 private theorem eraseAux_idem {α β : Type} [BEq α] (k : α) :
     ∀ (l : List (α × β)), eraseAux k (eraseAux k l) = eraseAux k l
   | [] => rfl

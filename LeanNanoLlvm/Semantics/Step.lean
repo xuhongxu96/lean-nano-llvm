@@ -876,8 +876,8 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
             EvalExp st.dataLayout st.config frame.registers st.memory nTy nExp (.ok (.bv w (.value bv), m1)) ∧
             count = bv.toNat) →
       ((st.config.maxMem ≠ 0 ∧ m1.usedMem + max 1 (st.dataLayout.typeAllocSize allocTy * count) ≥ st.config.maxMem) ∨
-       DataLayout.alignTo m1.nextAddr (max 1 (align?.getD (st.dataLayout.typePrefAlign allocTy))) +
-         max 1 (st.dataLayout.typeAllocSize allocTy * count) ≥ 1 <<< st.dataLayout.getAddressSizeInBits addrSpace) →
+       ∀ b, ¬ m1.PlacementOk st.dataLayout (st.dataLayout.typeAllocSize allocTy * count)
+         (align?.getD (st.dataLayout.typePrefAlign allocTy)) addrSpace b) →
       StepInstr st frame callers iid rest (.alloca allocTy numEl? align? addrSpace) none (.resourceError .outOfMemory)
   | alloca_count_err {allocTy nTy nExp align? addrSpace err} :
       EvalExp st.dataLayout st.config frame.registers st.memory nTy nExp (.error err) →
