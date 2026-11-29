@@ -66,4 +66,34 @@ theorem ext_call_default_environment_returns_zero :
      | _ => false) = true := by
   decide +kernel
 
+
+/-! The declaration's and the call's return attributes apply to the environment's result. -/
+
+def zeroHalfDef : AST.Definition := [llvm-definition|
+  define half @g() {
+  entry:
+    %z = call half @z()
+    ret half %z
+  }
+]
+
+def zeroHalfRun (declTxt : AST.Declaration) (ext : ExtEnv) : Config :=
+  let env := Refinement.RefinementEnv.ofTopLevel ⟨[.declaration declTxt, .definition zeroHalfDef]⟩ .alive2
+  (runSteps 100 default (initCallConfig env.cfg env.dl {} env.fns env.decls zeroHalfDef [] ext)).2.1
+
+/-- `nofpclass(zero)` (mask 96) on the declaration: the default environment's `+0.0` becomes poison. -/
+theorem ext_call_nofpclass_result_is_poison :
+    (match zeroHalfRun [llvm-declaration| declare nofpclass(96) half @z()] {} with
+     | .halted v _ => decide (v = .float .half .poison)
+     | _ => false) = true := by
+  decide +kernel
+
+/-- `noundef` on the declaration: a poison result is immediate UB. -/
+theorem ext_call_noundef_poison_result_is_ub :
+    (match zeroHalfRun [llvm-declaration| declare noundef half @z()]
+        { result := fun _ => .float .half .poison } with
+     | .ub _ => true
+     | _ => false) = true := by
+  decide +kernel
+
 end

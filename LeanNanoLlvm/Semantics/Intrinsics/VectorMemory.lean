@@ -165,22 +165,24 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
           .error (.staticError s!"{name} with element type {elemTy.print} is not supported.")
         else
           let stride : Int := Int.ofNat (dl.typeStoreSize elemTy)
-          let rec goLoad (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+          let rec goLoad (fuel : Nat) (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
               Except ExecError (List RegisterValue × OracleState) :=
-            if i ≥ len then .ok (acc.reverse, o0)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrVal with
-                  | .ptr _ (.value p) =>
-                    match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
-                    | .error e => .error e
-                    | .ok (v, o1) => goLoad (i + 1) o1 (v :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else goLoad (i + 1) o0 (passthru.getD i (poisonOf elemTy) :: acc)
-              | _ => .error (.immediateUB "poison mask lane in llvm.masked.load")
-          termination_by len - i
-          (goLoad 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+            match fuel with
+            | 0 => .ok (acc.reverse, o0)
+            | fuel + 1 =>
+                if i ≥ len then .ok (acc.reverse, o0)
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrVal with
+                      | .ptr _ (.value p) =>
+                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
+                        | .error e => .error e
+                        | .ok (v, o1) => goLoad fuel (i + 1) o1 (v :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else goLoad fuel (i + 1) o0 (passthru.getD i (poisonOf elemTy) :: acc)
+                  | _ => .error (.immediateUB "poison mask lane in llvm.masked.load")
+          (goLoad len 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | _, _ => .error (.staticError "llvm.masked.load expects (ptr, mask, passthru)")
   else if strHasPrefix name "llvm.masked.expandload" then
     some <| match argVals, retTy with
@@ -189,42 +191,46 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
           .error (.staticError s!"{name} with element type {elemTy.print} is not supported.")
         else
           let stride : Int := Int.ofNat (dl.typeStoreSize elemTy)
-          let rec goExpand (i memIdx : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+          let rec goExpand (fuel : Nat) (i memIdx : Nat) (o0 : OracleState) (acc : List RegisterValue) :
               Except ExecError (List RegisterValue × OracleState) :=
-            if i ≥ len then .ok (acc.reverse, o0)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrVal with
-                  | .ptr _ (.value p) =>
-                    match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat memIdx * stride)) elemTy 1 o0 with
-                    | .error e => .error e
-                    | .ok (v, o1) => goExpand (i + 1) (memIdx + 1) o1 (v :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else goExpand (i + 1) memIdx o0 (passthru.getD i (poisonOf elemTy) :: acc)
-              | _ => .error (.immediateUB "poison mask lane in llvm.masked.expandload")
-          termination_by len - i
-          (goExpand 0 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+            match fuel with
+            | 0 => .ok (acc.reverse, o0)
+            | fuel + 1 =>
+                if i ≥ len then .ok (acc.reverse, o0)
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrVal with
+                      | .ptr _ (.value p) =>
+                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat memIdx * stride)) elemTy 1 o0 with
+                        | .error e => .error e
+                        | .ok (v, o1) => goExpand fuel (i + 1) (memIdx + 1) o1 (v :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else goExpand fuel (i + 1) memIdx o0 (passthru.getD i (poisonOf elemTy) :: acc)
+                  | _ => .error (.immediateUB "poison mask lane in llvm.masked.expandload")
+          (goExpand len 0 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | _, _ => .error (.staticError "llvm.masked.expandload expects (ptr, mask, passthru)")
   else if strHasPrefix name "llvm.masked.gather" then
     some <| match argVals, retTy with
       | [.vector _ ptrs, .vector _ mask, .vector elemTy passthru], .ret (.vector len _) =>
-        let rec goGather (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+        let rec goGather (fuel : Nat) (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
             Except ExecError (List RegisterValue × OracleState) :=
-          if i ≥ len then .ok (acc.reverse, o0)
-          else match mask.getD i (.bv 1 .poison) with
-            | .bv 1 (.value b) =>
-              if b == 1#1 then
-                match ptrs.getD i (.ptr 0 .poison) with
-                | .ptr _ (.value p) =>
-                  match loadElemFromPtr dl cfg mem p elemTy 1 o0 with
-                  | .error e => .error e
-                  | .ok (v, o1) => goGather (i + 1) o1 (v :: acc)
-                | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-              else goGather (i + 1) o0 (passthru.getD i (poisonOf elemTy) :: acc)
-            | _ => .error (.immediateUB "poison mask lane in llvm.masked.gather")
-        termination_by len - i
-        (goGather 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+          match fuel with
+          | 0 => .ok (acc.reverse, o0)
+          | fuel + 1 =>
+              if i ≥ len then .ok (acc.reverse, o0)
+              else match mask.getD i (.bv 1 .poison) with
+                | .bv 1 (.value b) =>
+                  if b == 1#1 then
+                    match ptrs.getD i (.ptr 0 .poison) with
+                    | .ptr _ (.value p) =>
+                      match loadElemFromPtr dl cfg mem p elemTy 1 o0 with
+                      | .error e => .error e
+                      | .ok (v, o1) => goGather fuel (i + 1) o1 (v :: acc)
+                    | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                  else goGather fuel (i + 1) o0 (passthru.getD i (poisonOf elemTy) :: acc)
+                | _ => .error (.immediateUB "poison mask lane in llvm.masked.gather")
+        (goGather len 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | _, _ => .error (.staticError "llvm.masked.gather expects (ptrs, mask, passthru)")
   else if strHasPrefix name "llvm.vp.load" then
     some <| match argVals, retTy with
@@ -234,26 +240,28 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
         else
           let baseReqAlign := (getArgAlign? argAttrs 0).getD (dl.typeABIAlign (.vector len elemTy))
           let stride : Int := Int.ofNat (dl.typeStoreSize elemTy)
-          let rec goVpLoad (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+          let rec goVpLoad (fuel : Nat) (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
               Except ExecError (List RegisterValue × OracleState) :=
-            if i ≥ len then .ok (acc.reverse, o0)
-            else if i ≥ evl then goVpLoad (i + 1) o0 (poisonOf elemTy :: acc)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrVal with
-                  | .ptr _ (.value p) =>
-                    if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
-                      .error (.immediateUB "Invalid memory access with a poison pointer.")
-                    else
-                      match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
-                      | .error e => .error e
-                      | .ok (v, o1) => goVpLoad (i + 1) o1 (v :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else goVpLoad (i + 1) o0 (poisonOf elemTy :: acc)
-              | _ => .error (.immediateUB "poison mask lane in llvm.vp.load")
-          termination_by len - i
-          (goVpLoad 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+            match fuel with
+            | 0 => .ok (acc.reverse, o0)
+            | fuel + 1 =>
+                if i ≥ len then .ok (acc.reverse, o0)
+                else if i ≥ evl then goVpLoad fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrVal with
+                      | .ptr _ (.value p) =>
+                        if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
+                          .error (.immediateUB "Invalid memory access with a poison pointer.")
+                        else
+                          match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
+                          | .error e => .error e
+                          | .ok (v, o1) => goVpLoad fuel (i + 1) o1 (v :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else goVpLoad fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                  | _ => .error (.immediateUB "poison mask lane in llvm.vp.load")
+          (goVpLoad len 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | [_, _, .bv _ .poison], _ => .error (.immediateUB "poison evl in llvm.vp.load")
       | _, _ => .error (.staticError "llvm.vp.load expects (ptr, mask, evl)")
   else if strHasPrefix name "llvm.vp.gather" then
@@ -263,23 +271,25 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
         if evl > len then .error (.immediateUB "evl exceeds vector length in llvm.vp.gather")
         else
           let laneReqAlign := (getArgAlign? argAttrs 0).getD (dl.typeABIAlign elemTy)
-          let rec goVpGather (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+          let rec goVpGather (fuel : Nat) (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
               Except ExecError (List RegisterValue × OracleState) :=
-            if i ≥ len then .ok (acc.reverse, o0)
-            else if i ≥ evl then goVpGather (i + 1) o0 (poisonOf elemTy :: acc)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrs.getD i (.ptr 0 .poison) with
-                  | .ptr _ (.value p) =>
-                    match loadElemFromPtr dl cfg mem p elemTy laneReqAlign o0 with
-                    | .error e => .error e
-                    | .ok (v, o1) => goVpGather (i + 1) o1 (v :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else goVpGather (i + 1) o0 (poisonOf elemTy :: acc)
-              | _ => .error (.immediateUB "poison mask lane in llvm.vp.gather")
-          termination_by len - i
-          (goVpGather 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+            match fuel with
+            | 0 => .ok (acc.reverse, o0)
+            | fuel + 1 =>
+                if i ≥ len then .ok (acc.reverse, o0)
+                else if i ≥ evl then goVpGather fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrs.getD i (.ptr 0 .poison) with
+                      | .ptr _ (.value p) =>
+                        match loadElemFromPtr dl cfg mem p elemTy laneReqAlign o0 with
+                        | .error e => .error e
+                        | .ok (v, o1) => goVpGather fuel (i + 1) o1 (v :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else goVpGather fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                  | _ => .error (.immediateUB "poison mask lane in llvm.vp.gather")
+          (goVpGather len 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | [_, _, .bv _ .poison], _ => .error (.immediateUB "poison evl in llvm.vp.gather")
       | _, _ => .error (.staticError "llvm.vp.gather expects (ptrs, mask, evl)")
   else if strHasPrefix name "llvm.experimental.vp.strided.load" then
@@ -292,34 +302,36 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
           let strideOpt : Option Int := match strideVal with
             | .bv _ (.value bv) => some bv.toInt
             | _ => none
-          let rec goVpStrided (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
+          let rec goVpStrided (fuel : Nat) (i : Nat) (o0 : OracleState) (acc : List RegisterValue) :
               Except ExecError (List RegisterValue × OracleState) :=
-            if i ≥ len then .ok (acc.reverse, o0)
-            else if i ≥ evl then goVpStrided (i + 1) o0 (poisonOf elemTy :: acc)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrVal with
-                  | .ptr _ (.value p) =>
-                    if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
-                      .error (.immediateUB "Invalid memory access with a poison pointer.")
-                    else
-                      let lanePtr? : Except ExecError Pointer :=
-                        if i == 0 then .ok p
-                        else match strideOpt with
-                          | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
-                          | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.load")
-                      match lanePtr? with
-                      | .error e => .error e
-                      | .ok lp =>
-                        match loadElemFromPtr dl cfg mem lp elemTy 1 o0 with
-                        | .error e => .error e
-                        | .ok (v, o1) => goVpStrided (i + 1) o1 (v :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else goVpStrided (i + 1) o0 (poisonOf elemTy :: acc)
-              | _ => .error (.immediateUB "poison mask lane in llvm.experimental.vp.strided.load")
-          termination_by len - i
-          (goVpStrided 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
+            match fuel with
+            | 0 => .ok (acc.reverse, o0)
+            | fuel + 1 =>
+                if i ≥ len then .ok (acc.reverse, o0)
+                else if i ≥ evl then goVpStrided fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrVal with
+                      | .ptr _ (.value p) =>
+                        if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
+                          .error (.immediateUB "Invalid memory access with a poison pointer.")
+                        else
+                          let lanePtr? : Except ExecError Pointer :=
+                            if i == 0 then .ok p
+                            else match strideOpt with
+                              | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
+                              | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.load")
+                          match lanePtr? with
+                          | .error e => .error e
+                          | .ok lp =>
+                            match loadElemFromPtr dl cfg mem lp elemTy 1 o0 with
+                            | .error e => .error e
+                            | .ok (v, o1) => goVpStrided fuel (i + 1) o1 (v :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else goVpStrided fuel (i + 1) o0 (poisonOf elemTy :: acc)
+                  | _ => .error (.immediateUB "poison mask lane in llvm.experimental.vp.strided.load")
+          (goVpStrided len 0 o []).map fun (vs, o') => (.vector elemTy vs, o')
       | [_, _, _, .bv _ .poison], _ =>
         .error (.immediateUB "poison evl in llvm.experimental.vp.strided.load")
       | _, _ => .error (.staticError "llvm.experimental.vp.strided.load expects (ptr, stride, mask, evl)")
@@ -380,43 +392,47 @@ private def collectMaskedWrites (dl : DataLayout) (elemTy : LlvmType) (ptrVal : 
     (vals mask : List RegisterValue) (evl : Nat) (stride : Int) (compress : Bool)
     (baseReqAlign : Nat := 1) :
     Except ExecError (List (Pointer × RegisterValue)) :=
-  let rec go (i memIdx : Nat) (acc : List (Pointer × RegisterValue)) :
+  let rec go (fuel : Nat) (i memIdx : Nat) (acc : List (Pointer × RegisterValue)) :
       Except ExecError (List (Pointer × RegisterValue)) :=
-    if i ≥ evl then .ok acc.reverse
-    else match mask.getD i (.bv 1 .poison) with
-      | .bv 1 (.value b) =>
-        if b == 1#1 then
-          match ptrVal with
-          | .ptr _ (.value p) =>
-            if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
-              .error (.immediateUB "Invalid memory access with a poison pointer.")
-            else
-              let idx := if compress then memIdx else i
-              let p' := ptrAddBytes dl p (Int.ofNat idx * stride)
-              go (i + 1) (memIdx + 1) ((p', vals.getD i (poisonOf elemTy)) :: acc)
-          | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-        else go (i + 1) memIdx acc
-      | _ => .error (.immediateUB "poison mask lane in masked/vp store")
-  termination_by evl - i
-  go 0 0 []
+    match fuel with
+    | 0 => .ok acc.reverse
+    | fuel + 1 =>
+        if i ≥ evl then .ok acc.reverse
+        else match mask.getD i (.bv 1 .poison) with
+          | .bv 1 (.value b) =>
+            if b == 1#1 then
+              match ptrVal with
+              | .ptr _ (.value p) =>
+                if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
+                  .error (.immediateUB "Invalid memory access with a poison pointer.")
+                else
+                  let idx := if compress then memIdx else i
+                  let p' := ptrAddBytes dl p (Int.ofNat idx * stride)
+                  go fuel (i + 1) (memIdx + 1) ((p', vals.getD i (poisonOf elemTy)) :: acc)
+              | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+            else go fuel (i + 1) memIdx acc
+          | _ => .error (.immediateUB "poison mask lane in masked/vp store")
+  go evl 0 0 []
 
 /-- Collect active `(Pointer, RegisterValue)` writes for masked/VP scatter. -/
 private def collectScatterWrites (elemTy : LlvmType) (vals ptrs mask : List RegisterValue) (evl : Nat) :
     Except ExecError (List (Pointer × RegisterValue)) :=
-  let rec go (i : Nat) (acc : List (Pointer × RegisterValue)) :
+  let rec go (fuel : Nat) (i : Nat) (acc : List (Pointer × RegisterValue)) :
       Except ExecError (List (Pointer × RegisterValue)) :=
-    if i ≥ evl then .ok acc.reverse
-    else match mask.getD i (.bv 1 .poison) with
-      | .bv 1 (.value b) =>
-        if b == 1#1 then
-          match ptrs.getD i (.ptr 0 .poison) with
-          | .ptr _ (.value p) =>
-            go (i + 1) ((p, vals.getD i (poisonOf elemTy)) :: acc)
-          | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-        else go (i + 1) acc
-      | _ => .error (.immediateUB "poison mask lane in masked/vp scatter")
-  termination_by evl - i
-  go 0 []
+    match fuel with
+    | 0 => .ok acc.reverse
+    | fuel + 1 =>
+        if i ≥ evl then .ok acc.reverse
+        else match mask.getD i (.bv 1 .poison) with
+          | .bv 1 (.value b) =>
+            if b == 1#1 then
+              match ptrs.getD i (.ptr 0 .poison) with
+              | .ptr _ (.value p) =>
+                go fuel (i + 1) ((p, vals.getD i (poisonOf elemTy)) :: acc)
+              | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+            else go fuel (i + 1) acc
+          | _ => .error (.immediateUB "poison mask lane in masked/vp scatter")
+  go evl 0 []
 
 /-- Vector/masked/VP/matrix/histogram memory store intrinsics (oracle-independent). -/
 def evalVecMemWrite? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
@@ -476,30 +492,32 @@ def evalVecMemWrite? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryStat
           let strideOpt : Option Int := match strideVal with
             | .bv _ (.value bv) => some bv.toInt
             | _ => none
-          let rec collectStrided (i : Nat) (acc : List (Pointer × RegisterValue)) :
+          let rec collectStrided (fuel : Nat) (i : Nat) (acc : List (Pointer × RegisterValue)) :
               Except ExecError (List (Pointer × RegisterValue)) :=
-            if i ≥ evl then .ok acc.reverse
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then
-                  match ptrVal with
-                  | .ptr _ (.value p) =>
-                    if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
-                      .error (.immediateUB "Invalid memory access with a poison pointer.")
-                    else
-                      let lanePtr? : Except ExecError Pointer :=
-                        if i == 0 then .ok p
-                        else match strideOpt with
-                          | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
-                          | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.store")
-                      match lanePtr? with
-                      | .error e => .error e
-                      | .ok lp => collectStrided (i + 1) ((lp, vals.getD i (poisonOf elemTy)) :: acc)
-                  | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-                else collectStrided (i + 1) acc
-              | _ => .error (.immediateUB "poison mask lane in llvm.experimental.vp.strided.store")
-          termination_by evl - i
-          match collectStrided 0 [] with
+            match fuel with
+            | 0 => .ok acc.reverse
+            | fuel + 1 =>
+                if i ≥ evl then .ok acc.reverse
+                else match mask.getD i (.bv 1 .poison) with
+                  | .bv 1 (.value b) =>
+                    if b == 1#1 then
+                      match ptrVal with
+                      | .ptr _ (.value p) =>
+                        if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
+                          .error (.immediateUB "Invalid memory access with a poison pointer.")
+                        else
+                          let lanePtr? : Except ExecError Pointer :=
+                            if i == 0 then .ok p
+                            else match strideOpt with
+                              | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
+                              | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.store")
+                          match lanePtr? with
+                          | .error e => .error e
+                          | .ok lp => collectStrided fuel (i + 1) ((lp, vals.getD i (poisonOf elemTy)) :: acc)
+                      | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                    else collectStrided fuel (i + 1) acc
+                  | _ => .error (.immediateUB "poison mask lane in llvm.experimental.vp.strided.store")
+          match collectStrided evl 0 [] with
           | .error e => .error e
           | .ok ws => execStoreList dl cfg elemTy 1 mem ws
       | [_, _, _, _, .bv _ .poison] =>
@@ -544,18 +562,20 @@ def evalVecMemWrite? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryStat
           else if strHasPrefix name "llvm.experimental.vector.histogram.uadd.sat" then "uadd.sat"
           else if strHasPrefix name "llvm.experimental.vector.histogram.umax" then "umax"
           else "umin"
-        let rec collectPtrs (i : Nat) (acc : List Pointer) : Except ExecError (List Pointer) :=
-          if i ≥ ptrs.length then .ok acc.reverse
-          else match mask.getD i (.bv 1 .poison) with
-            | .bv 1 (.value b) =>
-              if b == 1#1 then
-                match ptrs.getD i (.ptr 0 .poison) with
-                | .ptr _ (.value p) => collectPtrs (i + 1) (p :: acc)
-                | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
-              else collectPtrs (i + 1) acc
-            | _ => .error (.immediateUB "poison mask lane in vector.histogram")
-        termination_by ptrs.length - i
-        match collectPtrs 0 [] with
+        let rec collectPtrs (fuel : Nat) (i : Nat) (acc : List Pointer) : Except ExecError (List Pointer) :=
+          match fuel with
+          | 0 => .ok acc.reverse
+          | fuel + 1 =>
+              if i ≥ ptrs.length then .ok acc.reverse
+              else match mask.getD i (.bv 1 .poison) with
+                | .bv 1 (.value b) =>
+                  if b == 1#1 then
+                    match ptrs.getD i (.ptr 0 .poison) with
+                    | .ptr _ (.value p) => collectPtrs fuel (i + 1) (p :: acc)
+                    | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
+                  else collectPtrs fuel (i + 1) acc
+                | _ => .error (.immediateUB "poison mask lane in vector.histogram")
+        match collectPtrs (ptrs.length) 0 [] with
         | .error e => .error e
         | .ok activePtrs => execHistogramLoop dl cfg op w incVal mem activePtrs
       | _ => .error (.staticError s!"{name} expects (ptrs, inc, mask)")
@@ -625,7 +645,7 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
             · split at h
               · injection h with h; split at h
                 · dsimp only at h
-                  cases hc : evalVecMemWrite?.collectPtrs _ _ _ _ with
+                  cases hc : evalVecMemWrite?.collectPtrs _ _ _ _ _ with
                   | error e => rw [hc] at h; cases h
                   | ok ps => rw [hc] at h; exact execHistogramLoop_preserves_wf hwf h
                 · cases h

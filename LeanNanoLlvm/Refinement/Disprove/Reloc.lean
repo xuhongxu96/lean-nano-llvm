@@ -2821,6 +2821,27 @@ theorem not_traceRefinedBy_of_traceNotRefinesB :
       | _ => cases eY <;> simp_all [eventNotRefinesB, TraceEvent.IsRefinedBy]
     · exact not_traceRefinedBy_of_traceNotRefinesB rX rY h inj hr.2
 
+/-- `true` on a halted configuration. -/
+def _root_.LeanNanoLlvm.Semantics.Config.isHaltedB : Config → Bool
+  | .halted _ _ => true
+  | _ => false
+
+/-- An interpreter run of the target that halts, with whatever events it emits. -/
+theorem Terminates.of_runCfgO_halted (o : OracleState) (fuel : Nat) {c : Config}
+    (hwf : Config.WellFormed c) (h : (runCfgO o fuel c).isHaltedB = true) :
+    Terminates c (runTraceO o fuel c) (runCfgO o fuel c).haltedVal! (runCfgO o fuel c).haltedMem! := by
+  have hs := runSteps_sound fuel o c hwf
+  unfold runCfgO runTraceO at *
+  revert h hs
+  generalize (runSteps fuel o c).2.1 = cf
+  intro h hs
+  cases cf <;> simp_all [Config.isHaltedB, Config.haltedVal!, Config.haltedMem!, Terminates]
+
+theorem Terminates.halted_self (v : RegisterValue) (m : MemoryState) :
+    Terminates (.halted v m) [] v m := StarStep.refl _
+
+theorem CanAbort.ub_self (msg : String) : CanAbort (.ub msg) := Or.inl ⟨[], msg, StarStep.refl _⟩
+
 /-- **Refutation by behaviours**: the target terminates with `(trY, vY)`; no run of the source (a
 certified relocated run) aborts or terminates with a refinement of it. -/
 theorem Config.IsRefinedBy.not_of_relocRunE {callerIds : List AllocId} {k0 : AllocId}

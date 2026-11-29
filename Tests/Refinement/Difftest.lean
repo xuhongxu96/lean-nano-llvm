@@ -510,4 +510,108 @@ example : ¬ ([llvm-definition|
       }
     ]) := by llvm_disprove [.vector (.int 8) [.bv 8 (.value 0#8), .bv 8 (.value 0#8)]]
 
+/-! ### Calls of external functions (`SemanticsConfig.extCalls`)
+
+A call of a declared-only function is an event, and its result comes from the environment, so a
+target must make the source's calls, in order and with refined arguments. The refutations hold in
+the default environment (every call returns zero). -/
+
+def extEnv : RefinementEnv :=
+  RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare i32 @ext(i32)]]⟩ .alive2
+
+/-- A dropped call: the values agree (zero), the events do not. -/
+example : ¬ ([llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %r = call i32 @ext(i32 %x)
+      ret i32 %r
+    }
+    ] ⊒⟨extEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      ret i32 0
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+/-- An added call (the target's run has events, the source's none). -/
+example : ¬ ([llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      ret i32 0
+    }
+    ] ⊒⟨extEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %r = call i32 @ext(i32 %x)
+      ret i32 0
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+/-- A call with a different argument (both runs have events). -/
+example : ¬ ([llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %r = call i32 @ext(i32 %x)
+      ret i32 %r
+    }
+    ] ⊒⟨extEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %y = add i32 %x, 1
+      %r = call i32 @ext(i32 %y)
+      ret i32 %r
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+/-- The same calls, different values afterwards. -/
+example : ¬ ([llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %r = call i32 @ext(i32 %x)
+      ret i32 %x
+    }
+    ] ⊒⟨extEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %r = call i32 @ext(i32 %x)
+      ret i32 %r
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+/-- A call and an allocation: the relocated run with events. -/
+example : ¬ ([llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %p = alloca i32
+      store i32 %x, ptr %p
+      %v = load i32, ptr %p
+      %r = call i32 @ext(i32 %v)
+      ret i32 %r
+    }
+    ] ⊒⟨extEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      ret i32 0
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+/-- Not refutable: the same call and value. -/
+example : True := by
+  fail_if_success
+    have : ¬ ([llvm-definition|
+      define i32 @f(i32 %x) {
+      entry:
+        %y = add i32 %x, 0
+        %r = call i32 @ext(i32 %y)
+        ret i32 %r
+      }
+      ] ⊒⟨extEnv⟩ [llvm-definition|
+      define i32 @f(i32 %x) {
+      entry:
+        %r = call i32 @ext(i32 %x)
+        ret i32 %r
+      }
+      ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+  trivial
+
 end LeanNanoLlvm.Tests.Refinement.Difftest

@@ -89,6 +89,21 @@ def byvalDeferredAttrs (attrs : List ValueAttr) : List ValueAttr :=
 
 @[simp] theorem byvalDeferredAttrs_nil : byvalDeferredAttrs [] = [] := rfl
 
+mutual
+/-- `nofpclass(mask)`: each float of the value in a class of `mask` becomes poison. Structural
+(not `List.map`), so the kernel evaluates it. -/
+def nofpclassPoison (mask : Nat) : RegisterValue → RegisterValue
+  | .float ft (.value flt) =>
+    if (flt.fpClassBit &&& mask) != 0 then .float ft .poison else .float ft (.value flt)
+  | .vector elemTy elems => .vector elemTy (nofpclassPoisonList mask elems)
+  | .struct packed fieldTys fields => .struct packed fieldTys (nofpclassPoisonList mask fields)
+  | .array elemTy elems => .array elemTy (nofpclassPoisonList mask elems)
+  | other => other
+def nofpclassPoisonList (mask : Nat) : List RegisterValue → List RegisterValue
+  | [] => []
+  | v :: vs => nofpclassPoison mask v :: nofpclassPoisonList mask vs
+end
+
 def applySingleAttrPure (dl : DataLayout) (mem : MemoryState) (ty : LlvmType)
     (val : RegisterValue) (attr : ValueAttr) : Except ExecError RegisterValue :=
   match attr with
@@ -126,15 +141,7 @@ def applySingleAttrPure (dl : DataLayout) (mem : MemoryState) (ty : LlvmType)
           if loN ≤ hiN then loN ≤ v && v < hiN else v ≥ loN || v < hiN
         if ok then .ok (.bv w (.value bv)) else .ok (.bv w .poison)
       | other => .ok other
-  | .nofpclass mask =>
-    let rec go : RegisterValue → RegisterValue
-      | .float ft (.value flt) =>
-        if (flt.fpClassBit &&& mask) != 0 then .float ft .poison else .float ft (.value flt)
-      | .vector elemTy elems => .vector elemTy (elems.map go)
-      | .struct packed fieldTys fields => .struct packed fieldTys (fields.map go)
-      | .array elemTy elems => .array elemTy (elems.map go)
-      | other => other
-    .ok (go val)
+  | .nofpclass mask => .ok (nofpclassPoison mask val)
   | .dereferenceable bytes =>
     match val with
     | .ptr _ .poison =>

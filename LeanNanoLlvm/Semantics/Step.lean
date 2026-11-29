@@ -160,7 +160,8 @@ is outside what we execute (a static error). -/
 def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
     (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
     (argVals : List RegisterValue) (callTy? : Option LlvmType := none) (mem : MemoryState := {})
-    (siteAttrs : List (List ValueAttr) := []) : Option TraceEvent × Config :=
+    (siteAttrs : List (List ValueAttr) := []) (fmf : FastMathFlags := {})
+    (retAttrs : List ValueAttr := []) : Option TraceEvent × Config :=
   match st.declarations.get? fid with
   | some d =>
     match callSignatureMismatch? retTy d.type argVals callTy? with
@@ -179,7 +180,11 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
           | .ret ty =>
             let raw := st.ext.result hist
             let v := if raw.matchesType ty then raw else RegisterValue.nullOf st.dataLayout ty
-            (ev, finishRegInstr st' frame callers rest iid v mem')
+            -- the call's fast-math flags and return attributes, with the declaration's
+            match applyRetFMFAndAttrsPure st.dataLayout mem' retTy fmf
+                (withSiteAttrs d.retAttrs retAttrs) v with
+            | .ok v' => (ev, finishRegInstr st' frame callers rest iid v' mem')
+            | .error err => (ev, Config.ofError err)
         else (none, .staticError s!"Call to undefined external function @{fid}")
   | none => (none, .staticError s!"Call to undefined external function @{fid}")
 
@@ -1291,8 +1296,8 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
       st.functions.get? fid = none →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site)
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2))).1
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2))).2
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs).1
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs).2
 
 /-- Relational small-step execution of a block terminator (indexed by `Terminator`). -/
 inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
@@ -1451,23 +1456,25 @@ private theorem foldl_writeObjectBytes_wf (ws : List (AllocId × Nat × Array Me
   | nil => intro mem h; exact h
   | cons w ws ih => intro mem h; exact ih (MemoryState.writeObjectBytes_preserves_wf h _ _ _)
 
-theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs}
+private theorem configOfError_wf (e : ExecError) : Config.WellFormed (Config.ofError e) := by
+  cases e <;> trivial
+
+theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs}
     (hwf : MemoryState.WellFormed mem) :
     Config.WellFormed
-      (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs).2 := by
+      (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs).2 := by
   unfold externalCallStep
+  dsimp only
   repeat' split
   all_goals first
     | trivial
     | exact foldl_writeObjectBytes_wf _ hwf
     | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ hwf)
+    | exact configOfError_wf _
 
 private theorem finishCallResult_wf {st frame callers rest iid retTy val mem'}
     (hwf : MemoryState.WellFormed mem') :
     Config.WellFormed (finishCallResult st frame callers rest iid retTy val mem') := hwf
-
-private theorem configOfError_wf (e : ExecError) : Config.WellFormed (Config.ofError e) := by
-  cases e <;> trivial
 
 private theorem stepJump_wf {st frame callers mem dest c'}
     (hwf : MemoryState.WellFormed mem) (h : StepJump st frame callers mem dest c') :

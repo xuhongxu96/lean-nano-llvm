@@ -488,13 +488,27 @@ private unsafe def evalEnvImpl (e : Expr) : MetaM RefinementEnv :=
 def evalEnv (_ : Expr) : MetaM RefinementEnv :=
   throwError "evalEnv requires compiled VM"
 
-/-- Replace the target configuration of `⊢ ¬ Config.IsRefinedBy ids cX (initCallConfig … tgt args)`
-by the outcome of running it with the executable interpreter, certified in the kernel
-(`runSteps_sound`): `.ub ""` if the run aborts, `.halted vY m` (for every `m`) if it returns `vY`
-without emitting events. This handles any instruction on the target side. Returns `false` (goal
-unchanged) if the run neither aborts nor halts silently with a quotable value. -/
+/-- How the target side of a refutation goal `¬ Config.IsRefinedBy ids cX cY` was certified. -/
+private inductive TargetCert
+  /-- `cY` was replaced by the behaviour of an interpreter run: `.ub _` or `.halted vY mY`. -/
+  | replaced
+  /-- The run emits events, so `cY` is kept: `hT : Terminates cY trY vY mY`, with `tr` the events
+  (for choosing what tells the sides apart). -/
+  | evented (hT cY trY vY mY : Expr) (tr : List TraceEvent)
+  | failed
+
+private def TargetCert.ok : TargetCert → Bool
+  | .failed => false
+  | _ => true
+
+/-- Certify the target side of `⊢ ¬ Config.IsRefinedBy ids cX (initCallConfig … tgt args)` by
+running it with the executable interpreter, checked in the kernel (`runSteps_sound`). The run's
+oracle is the first candidate whose run tells the sides apart. If the run aborts, or halts without
+events, the target configuration is replaced by that outcome (`.replaced`). If it halts after
+emitting events, the goal is kept and the run's termination is returned (`.evented`). This handles
+any instruction on the target side; `.failed` (goal unchanged) if the run does not stop. -/
 private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr argsExpr : Expr) :
-    TacticM Bool :=
+    TacticM TargetCert :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
@@ -507,13 +521,18 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
   let c0 := initCallConfig cfg env.dl {} env.fns env.decls tgt args
   -- the source's outcome (interpreter, default oracle): the target behaviour to certify is one it
   -- cannot match
-  let srcFinal := (runCounting cfg.maxSteps 0 default
-    (initCallConfig cfg env.dl {} env.fns env.decls src args)).1
-  let distinguishes (cf : Semantics.Config) : Bool :=
+  let srcC0 := initCallConfig cfg env.dl {} env.fns env.decls src args
+  let (srcFinal, srcUsed) := runCounting cfg.maxSteps 0 default srcC0
+  let srcTr := runEvents (srcUsed + 1) srcC0
+  -- the target run tells the sides apart: it aborts, or halts with a value or events the source's
+  -- cannot refine to
+  let distinguishes (cf : Semantics.Config) (tr : List TraceEvent) : Bool :=
     match srcFinal, cf with
     | .ub _, _ => false
     | _, .ub _ | _, .resourceError _ => true
-    | .halted vX _, .halted vY _ => notRefinesB vX vY
+    | .halted vX _, .halted vY _ => notRefinesB vX vY || traceNotRefinesB srcTr tr
+    -- a source that stops with a static error has no behaviour a halting target refines
+    | .staticError _, .halted _ _ => true
     | _, _ => false
   -- the candidate oracles for the target's choices, in order: the default, constants of the
   -- programs (every `undef` is then that constant) and their neighbours, then `searchOracle`'s
@@ -525,16 +544,18 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
     (consts.map fun c => (constOracle c, mkApp (mkConst ``constOracle) (mkNatLit c))) ++
     ((List.range searchOracleCount).drop 1).map fun i =>
       (searchOracle i, mkApp (mkConst ``searchOracle) (mkNatLit i))
-  let runWith (o : OracleState) : Semantics.Config × Nat × Bool :=
+  let runWith (o : OracleState) : Semantics.Config × Nat × List TraceEvent :=
     let (cf, used) := runCounting cfg.maxSteps 0 o c0
-    (cf, used, (runSteps (used + 1) o c0).1.isEmpty)
+    (cf, used, (runSteps (used + 1) o c0).1)
   let first := oracles.head!
   let pick := (oracles.findSome? fun (o, oE) =>
       let r := runWith o
-      if r.2.2 && distinguishes r.1 then some (oE, r) else none).getD (first.2, runWith first.1)
-  let (oE, cf, used, silent) := pick
+      if distinguishes r.1 r.2.2 then some (oE, r) else none).getD (first.2, runWith first.1)
+  let (oE, cf, used, tgtTr) := pick
+  if !distinguishes cf tgtTr then
+    dbg m!"DTSTUCK target-no-distinguishing-run"; return .failed
   let oi := oE
-  let some (_, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK target-no-goal"; return false
+  let some (_, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK target-no-goal"; return .failed
   let fuelE := mkNatLit (used + 1)
   let auxEq (lhs rhs ty : Expr) : MetaM Expr :=
     kernelTheorem (mkApp3 (mkConst ``Eq [1]) ty lhs rhs) (mkApp2 (mkConst ``Eq.refl [1]) ty rhs)
@@ -549,10 +570,23 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
       evalTactic (← `(tactic|
         refine Config.IsRefinedBy.not_of_canAbort_right
           (CanAbort.of_runCfgO $oStx $fStx (initCallConfig_empty_wf _ _ _ _ _ _) $hStx) ?_))
-      return true
+      return .replaced
     match cf with
     | .halted _ _ =>
-      if !silent then dbg m!"DTSTUCK target-emits-events"; return false
+      if !tgtTr.isEmpty then
+        -- keep `cY`: `Terminates cY (runTraceO o fuel cY) vY mY` by the interpreter run
+        let h ← auxEq (mkApp (mkConst ``Semantics.Config.isHaltedB) runCfgE) (mkConst ``Bool.true) (mkConst ``Bool)
+        let hStx ← Term.exprToSyntax h
+        let fStx := Syntax.mkNumLit (toString (used + 1))
+        let oStx ← Term.exprToSyntax oE
+        let hT ← (← getMainGoal).withContext do
+          let e ← Term.elabTermAndSynthesize (← `(Terminates.of_runCfgO_halted $oStx $fStx
+            (initCallConfig_empty_wf _ _ _ _ _ _) $hStx)) none
+          instantiateMVars e
+        dbg m!"DTSTEP tgt-evented (oracle {oi}, {tgtTr.length} events)"
+        return .evented hT cY (mkApp3 (mkConst ``runTraceO) oE fuelE cY)
+          (mkApp (mkConst ``Semantics.Config.haltedVal!) runCfgE)
+          (mkApp (mkConst ``Semantics.Config.haltedMem!) runCfgE) tgtTr
       -- the value, named by its projection (any type: no quoting)
       let vE := mkApp (mkConst ``Semantics.Config.haltedVal!) runCfgE
       let listTy := mkApp (mkConst ``List [0]) (mkConst ``TraceEvent)
@@ -571,16 +605,16 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
           (Terminates.of_runCfgO $oStx $fStx (initCallConfig_empty_wf _ _ _ _ _ _) $htrStx $hvStx) ?_))
       evalTactic (← `(tactic| intro _))
       dbg m!"DTSTEP tgt-refined"
-      return true
+      return .replaced
     | _ =>
       let k := match cf with
         | .running _ => "running" | .staticError m => s!"staticError {m}" | _ => "other"
       dbg m!"DTSTUCK target-run-ends {k} after {used} steps"
-      return false
+      return .failed
   catch e =>
     restoreState s
     dbg m!"DTSTUCK target-cert-error {e.toMessageData}"
-    return false
+    return .failed
 
 /-- Run the source with the interpreter: `.ok (n, final)` if each of its first `n` steps is
 choice-free and silent and it then stops (`final` halted or stuck), else why not. -/
@@ -768,24 +802,45 @@ private def nextInstrDesc (c : Semantics.Config) : String :=
     | [] => "empty stack"
   | _ => "stopped"
 
-/-- Classify the steps of the source run for a relocation certificate (`RelocRun`): returns the
-kinds and the final configuration, or why the run cannot be certified this way. -/
+/-- How one step of the source run is certified: by a relocation rule (a silent step), or, for a
+step that emits an event (a call of an external function), by kernel evaluation with the placement
+free, which also fixes the event (`RelocStepE.of_exec`: the step is choice-free and its event does
+not depend on the placement). -/
+private inductive RelocKind
+  | rule (r : RelocRule)
+  | event
+
+private instance : Inhabited RelocKind := ⟨.event⟩
+
+private def RelocKind.name : RelocKind → String
+  | .rule r => r.name
+  | .event => "event"
+
+/-- Classify the steps of the source run for a relocation certificate (`RelocRun`/`RelocRunE`):
+returns the kinds, the final configuration and the events, or why the run cannot be certified this
+way. -/
 private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat) :
-    Except String (Array RelocRule × Semantics.Config) := Id.run do
+    Except String (Array RelocKind × Semantics.Config × List TraceEvent) := Id.run do
   let mut c := c0
-  let mut kinds : Array RelocRule := #[]
+  let mut kinds : Array RelocKind := #[]
+  let mut tr : Array TraceEvent := #[]
   for _ in [:fuel] do
     match c with
     | .running _ =>
       let (ev, c1, _) := execStep default c
-      if ev.isSome then return .error s!"step {kinds.size} emits an event"
-      match relocRules.find? (·.applies k0 c) with
-      | some r => kinds := kinds.push r
-      | none => return .error s!"step {kinds.size} takes a choice relocation does not cover: {nextInstrDesc c}"
+      match ev with
+      | some e =>
+        if !c.nextChoiceFree then
+          return .error s!"step {kinds.size} emits an event and takes a choice: {nextInstrDesc c}"
+        kinds := kinds.push .event; tr := tr.push e
+      | none =>
+        match relocRules.find? (·.applies k0 c) with
+        | some r => kinds := kinds.push (.rule r)
+        | none => return .error s!"step {kinds.size} takes a choice relocation does not cover: {nextInstrDesc c}"
       c := c1
     | _ => break
   match c with
-  | .halted _ _ => return .ok (kinds, c)
+  | .halted _ _ => return .ok (kinds, c, tr.toList)
   | .ub _ => return .error s!"the source run aborts after {kinds.size} steps"
   | _ => return .error s!"the source run does not halt within {fuel} steps"
 
@@ -794,7 +849,8 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
 `¬ Config.IsRefinedBy ids cX cY` with `cY` the target's `.ub _` or `.halted vY m`. Every step is
 kernel-checked with the placement `β`, the bump pointer `n` and the oracle free variables. Returns
 `false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
-private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : Expr) : TacticM Bool :=
+private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : Expr)
+    (tgt : TargetCert := .replaced) : TacticM Bool :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
@@ -809,13 +865,15 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
   let startDisj := match c0 with | .running st => objsDisjB st.memory.objects | _ => true
   if !(c0.noObjsFromB k0 && startCheck k0 c0 && startDisj) then
     dbg m!"DTSTUCK reloc-initial-objects"; return false
-  let (kinds, final) ← match classifyRelocRun k0 c0 cfg.maxSteps with
+  let (kinds, final, srcTr) ← match classifyRelocRun k0 c0 cfg.maxSteps with
     | .ok r => pure r
     | .error why =>
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
       return false
   let some (vX, _) := (match final with | .halted v m => some (v, m) | _ => none) | do
     dbg m!"DTSTUCK reloc-final-not-halted"; return false
+  -- with events on either side, the certificate carries the source's events (`RelocRunE`)
+  let events := !srcTr.isEmpty || match tgt with | .evented .. => true | _ => false
   let s ← saveState
   try
     let natTy := mkConst ``Nat
@@ -837,7 +895,7 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
       withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
         mkLambdaFVars #[β, n] reflTrue
     -- `fun o β n => ⟨rfl, rfl⟩` for `(F o β n).1 = none ∧ (F o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase`
-    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) : MetaM Expr :=
+    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) (evE : Expr := noneEv) : MetaM Expr :=
       withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
         withLocalDeclD `n natTy fun n => do
           let r := F o β n
@@ -848,9 +906,9 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
               (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
           let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
             (mkApp4 (mkConst ``relocCfg) k0E β n (mkApp (mkConst ``succCfg) ck))
-          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 noneEv
+          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 evE
           let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
-          mkLambdaFVars #[o, β, n] (mkApp4 (mkConst ``And.intro) a b reflNone
+          mkLambdaFVars #[o, β, n] (mkApp4 (mkConst ``And.intro) a b (mkApp2 (mkConst ``Eq.refl [1]) evTy evE)
             (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
     -- the proof of one premise of a rule's lemma
     let premiseArg (k0E ck : Expr) : RelocPremise → MetaM Expr
@@ -869,15 +927,25 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
     for k' in [:m] do
       let k := m - 1 - k'
       let ck := cs[k]!
-      let rule := kinds[k]!
-      let mut args : Array Expr := #[k0E, ck]
-      for pr in rule.premises do
-        let arg ← premiseArg k0E ck pr
-        args := args.push arg
-      let step := mkAppN (mkConst rule.lemma) args
-      proof := mkAppN (mkConst ``RelocRun.cons) #[k0E, mkNatLit k', ck, reflTrue, step, proof]
+      let step ← match kinds[k]! with
+        | .rule rule => do
+          let mut args : Array Expr := #[k0E, ck]
+          for pr in rule.premises do
+            let arg ← premiseArg k0E ck pr
+            args := args.push arg
+          let st := mkAppN (mkConst rule.lemma) args
+          -- a silent step of a run with events
+          pure (if events then mkAppN (mkConst ``RelocStepE.of_none) #[k0E, ck, st, reflNone] else st)
+        | .event => do
+          let evE := mkApp2 (mkConst ``stepEvOf) dflt ck
+          let hex ← stepEqOf ck (fun o β n => mkApp2 (mkConst ``execStep) o
+            (mkApp4 (mkConst ``relocCfg) k0E β n ck)) evE
+          pure (mkAppN (mkConst ``RelocStepE.of_exec) #[k0E, ck, reflTrue, ← hcfOf ck, hex, reflTrue])
+      proof := mkAppN (mkConst (if events then ``RelocRunE.cons else ``RelocRun.cons))
+        #[k0E, mkNatLit k', ck, reflTrue, step, proof]
       steps := steps.push (k, step)
-    let cert ← try kernelTheorem (mkApp3 (mkConst ``RelocRun) k0E (mkNatLit m) cX) proof
+    let certTy := mkApp3 (mkConst (if events then ``RelocRunE else ``RelocRun)) k0E (mkNatLit m) cX
+    let cert ← try kernelTheorem certTy proof
       catch e => do
         if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
           -- find the first step whose certificate the kernel rejects
@@ -887,7 +955,11 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
             descs := descs.push (nextInstrDesc c)
             c := (execStep default c).2.1
           for (k, step) in steps.reverse do
-            let ty := mkApp3 (mkConst ``RelocStep) k0E cs[k]! (mkApp (mkConst ``succCfg) cs[k]!)
+            let ck := cs[k]!
+            let ty := if events then
+                mkApp4 (mkConst ``RelocStepE) k0E ck (mkApp (mkConst ``succCfg) ck)
+                  (mkApp2 (mkConst ``stepEvOf) dflt ck)
+              else mkApp3 (mkConst ``RelocStep) k0E ck (mkApp (mkConst ``succCfg) ck)
             try discard <| kernelTheorem ty step
             catch _ =>
               dbgLog m!"DTSTUCK reloc-step {k} {(kinds[k]!).name} {descs[k]!}"
@@ -913,17 +985,53 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
     -- against the goal, so the elaborator never unfolds the configurations
     let goalTy ← instantiateMVars (← getMainTarget)
     let idsE := goalTy.appArg!.getArg! 0
-    let closing ← if cYw.isAppOf ``Semantics.Config.ub then
+    let rvTy := mkConst ``RegisterValue
+    let boolTrue (lhs : Expr) : MetaM Expr :=
+      kernelTheorem (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool) lhs (mkConst ``Bool.true))
+        (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true))
+    let hfixOf : MetaM Expr := do
+      let hfix ← withLocalDeclD `β betaTy fun β => do
+        mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
+      let hfixT ← withLocalDeclD `β betaTy fun β => do
+        mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
+          (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
+      kernelTheorem hfixT hfix
+    let closing ← if events then
+        -- the target's behaviour: an abort, or termination with events `trY` and value `vY`
+        let target? : Option (Expr × Expr × Expr × Expr × Expr × List TraceEvent) ← match tgt with
+          | .evented hT cYe trY vY mY tr => pure (some (hT, cYe, trY, vY, mY, tr))
+          | _ =>
+            if cYw.isAppOf ``Semantics.Config.ub then pure none
+            else
+              let vY := cYw.getArg! 0
+              let mY := cYw.getArg! 1
+              pure (some (mkApp2 (mkConst ``Terminates.halted_self) vY mY, cYw,
+                mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent), vY, mY, []))
+        match target? with
+        | none =>
+          pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_abort)
+            #[idsE, k0E, mkNatLit m, cX, cYw, vXE, mXE, n0E, cert, hfin, hid, hv,
+              mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0)])
+        | some (hT, cYe, trYE, vYE, mYE, trY) => do
+          let hfixE ← hfixOf
+          -- what tells the sides apart: the events if they differ, else the values
+          let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
+          let a := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+            (mkApp2 (mkConst ``traceNotRefinesB) trXE trYE) (mkConst ``Bool.true)
+          let b := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+            (mkApp2 (mkConst ``notRefinesB) vXE vYE) (mkConst ``Bool.true)
+          let hne ← if traceNotRefinesB srcTr trY then
+              pure (mkApp3 (mkConst ``Or.inl) a b (← boolTrue (mkApp2 (mkConst ``traceNotRefinesB) trXE trYE)))
+            else
+              pure (mkApp3 (mkConst ``Or.inr) a b (← boolTrue (mkApp2 (mkConst ``notRefinesB) vXE vYE)))
+          pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE)
+            #[idsE, k0E, mkNatLit m, cX, cYe, vXE, vYE, mXE, mYE, trYE, n0E,
+              cert, hfin, hid, hv, hfixE, hT, hne])
+      else if cYw.isAppOf ``Semantics.Config.ub then
         pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_ub)
           #[idsE, k0E, mkNatLit m, cX, vXE, mXE, n0E, cYw.getArg! 0, cert, hfin, hid, hv])
       else do
-        let rvTy := mkConst ``RegisterValue
-        let hfix ← withLocalDeclD `β betaTy fun β => do
-          mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
-        let hfixT ← withLocalDeclD `β betaTy fun β => do
-          mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
-            (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
-        let hfixE ← kernelTheorem hfixT hfix
+        let hfixE ← hfixOf
         let vYE := cYw.getArg! 0
         let hb ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
             (mkApp2 (mkConst ``notRefinesB) vXE vYE) (mkConst ``Bool.true))
@@ -991,10 +1099,13 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
   --    (`DetRun`, for any instruction whose step takes no choice).
   let ok1 ← tryCatchRuntimeEx
     (do
-      if ← replaceTargetByExecution env srcExpr tgtExpr argsExpr then
+      match ← replaceTargetByExecution env srcExpr tgtExpr argsExpr with
+      | .failed => pure false
+      | .replaced =>
         if ← certifySourceByExecution env srcExpr argsExpr then pure true
         else certifySourceByRelocation env srcExpr argsExpr
-      else pure false)
+      -- a target with events: the source by a relocated run with events
+      | t@(.evented ..) => certifySourceByRelocation env srcExpr argsExpr t)
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK path1 {e.toMessageData}"
       pure false)
@@ -1008,7 +1119,7 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
   restoreState s0
   -- 3. The target by execution, the source with the deterministic-step lemmas.
   tryCatchRuntimeEx (do
-    if ← replaceTargetByExecution env srcExpr tgtExpr argsExpr then
+    if (← replaceTargetByExecution env srcExpr tgtExpr argsExpr) matches .replaced then
       unfoldInitConfigs
       strongConcreteSimp.set true
       try runConcreteRefutation 4096 finally strongConcreteSimp.set false

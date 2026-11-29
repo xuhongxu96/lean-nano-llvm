@@ -8,6 +8,7 @@ import Tests.Semantics.ControlFlow
 import Tests.Semantics.Traces
 import Tests.Semantics.Extended
 import Tests.Semantics.ExternalCalls
+import Tests.Semantics.KernelEval
 
 /-!
 # Semantics Tests

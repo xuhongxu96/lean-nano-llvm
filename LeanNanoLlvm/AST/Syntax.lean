@@ -601,6 +601,11 @@ private def elabNanoLlvmExpAux : Nat → Syntax → TermElabM Expr
       | "false" => mkAppM ``Exp.bool #[mkConst ``Bool.false]
       | other   => throwErrorAt id "Unknown LLVM expression keyword '{other}'"
     | `(nanollvm_exp| $n:num) => do
+      -- as in LLVM's text format, `0x<hex>` is a floating-point constant (a double's bits, see
+      -- `Parser.decodeHexFloatForType`); hexadecimal integers are written `u0x`/`s0x`
+      let lit := (n.raw.isLit? numLitKind).getD ""
+      if lit.startsWith "0x" || lit.startsWith "0X" then
+        return ← mkAppM ``Exp.floatBits #[mkNatLit n.getNat]
       let int ← mkAppM ``Int.ofNat #[mkNatLit n.getNat]
       mkAppM ``Exp.int #[int]
     | `(nanollvm_exp| -$n:num) => do

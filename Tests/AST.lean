@@ -240,4 +240,10 @@ entry:
 }
 ]
 
+
+/-- As in LLVM's text format, `0x<hex>` is a floating-point constant (the bits of a double, as the
+`.ll` parser reads it), not an integer (written `u0x`/`s0x`, or in decimal). -/
+example : [llvm-exp| 0x3800000000000000] = LeanNanoLlvm.AST.Exp.floatBits 0x3800000000000000 := rfl
+example : [llvm-exp| 56] = LeanNanoLlvm.AST.Exp.int 56 := rfl
+
 end

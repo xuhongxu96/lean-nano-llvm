@@ -20,7 +20,11 @@ each attempt is timed and fails in isolation:
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
 is ``--disable-undef-input``. A pair whose functions contain ``undef`` uses
 ``src ⊒[SemanticsConfig.withUndef] tgt`` instead (``undef`` is a nondeterministic value, as in
-Alive2); on programs without ``undef`` the two relations coincide.
+Alive2); on programs without ``undef`` the two relations coincide. A pair whose functions call
+other functions uses ``src ⊒⟨ll_env% …⟩ tgt``: the environment of both modules (their
+declarations and other definitions), where a call of a declared-only function is an external
+event whose result and memory writes come from an environment the relation quantifies over
+(``SemanticsConfig.alive2``, Alive2's model of unknown functions).
 """
 
 from __future__ import annotations
@@ -52,6 +56,35 @@ elab "ll_def% " s:str n:str : term => do
     match found with
     | some d => return toExpr d
     | none => throwError "ll_def%: no definition of @{name}"
+
+open Lean Elab Term Meta in
+/-- `ll_env% "<source module>" "<target module>" "<function>"`: the environment of a pair whose
+functions call others: the declarations and the other definitions of both modules (the source's
+first), with calls of declared-only functions external events (`SemanticsConfig.alive2`).
+Intrinsics (`llvm.*`) are left out: the semantics implements them. -/
+elab "ll_env% " s:str t:str n:str : term => do
+  let ents (txt : String) : TermElabM (List LeanNanoLlvm.AST.TopLevelEntity) :=
+    match LeanNanoLlvm.AST.Parser.parseLlvmModule txt with
+    | .error e => throwError "ll_env%: parse error: {e}"
+    | .ok pm => return pm.topLevel.entities
+  let name := n.getString
+  let keep : LeanNanoLlvm.AST.TopLevelEntity → Option (String × LeanNanoLlvm.AST.TopLevelEntity)
+    | e@(.declaration d) =>
+      let k := toString d.name
+      if k.startsWith "llvm." then none else some ("d" ++ k, e)
+    | e@(.definition d) =>
+      if d.prototype.name == .name name then none else some ("f" ++ toString d.prototype.name, e)
+    | _ => none
+  let all := ((← ents s.getString) ++ (← ents t.getString)).filterMap keep
+  let mut seen : List String := []
+  let mut out : Array LeanNanoLlvm.AST.TopLevelEntity := #[]
+  for (k, e) in all do
+    if !seen.contains k then
+      seen := k :: seen
+      out := out.push e
+  let tl : LeanNanoLlvm.AST.TopLevel := ⟨out.toList⟩
+  return mkApp3 (mkConst ``LeanNanoLlvm.Refinement.RefinementEnv.ofTopLevel) (toExpr tl)
+    (mkConst ``LeanNanoLlvm.SemanticsConfig.alive2) (mkConst ``LeanNanoLlvm.AST.DataLayout.default64LE)
 
 open LeanNanoLlvm Semantics Refinement
 '''
@@ -101,8 +134,17 @@ def witness_term(cex: list[dict[str, Any]]) -> str | None:
 _UNDEF = re.compile(r"\bundef\b")
 
 
+def calls_functions(txt: str) -> bool:
+    """Does the module call a function other than an intrinsic?"""
+    return any(not c.startswith("llvm.") for c in re.findall(r"call [^@]*@([-\w.$\"]+)\(", txt))
+
+
 def refinement_relation(src_txt: str, tgt_txt: str) -> str:
-    """``⊒``, or ``⊒[SemanticsConfig.withUndef]`` when either function mentions ``undef``."""
+    """``⊒``; ``⊒[SemanticsConfig.withUndef]`` when either function mentions ``undef``; and, when
+    either calls a function, ``⊒⟨ll_env% …⟩``: the modules' declarations and definitions, with
+    calls of declared-only functions external events (``SemanticsConfig.alive2``)."""
+    if calls_functions(src_txt) or calls_functions(tgt_txt):
+        return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"f\"⟩"
     if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
         return "⊒[SemanticsConfig.withUndef]"
     return "⊒"
@@ -183,9 +225,7 @@ def pair_is_translatable(src_mod: str, tgt_mod: str) -> list[str]:
     for t in (src_mod, tgt_mod):
         if re.search(r"^@[-\w.$\"]+ = ", t, re.M):
             reasons.append("references-globals")
-        calls = [c for c in re.findall(r"call [^@]*@([-\w.$\"]+)\(", t) if not c.startswith("llvm.")]
-        if calls:
-            reasons.append("calls-non-intrinsic")
+        # calls of other functions are in scope: the module's environment (`ll_env%`)
     return sorted(set(reasons))
 
 
