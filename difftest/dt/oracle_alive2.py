@@ -163,7 +163,8 @@ def parse_call_results(out: str) -> list[dict[str, Any]]:
         if name is None:
             res.append({"kind": "void"})
         elif name in dump:
-            res.append(parse_value(*dump[name]))
+            ty, val = dump[name]
+            res.append({**parse_value(ty, val), "type": ty})
         else:
             res.append({"kind": "raw", "text": ""})
     return res

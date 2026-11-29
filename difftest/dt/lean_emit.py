@@ -142,7 +142,12 @@ def lean_string(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\t", "\\t") + '"'
 
 
-def standalone_function(module: str, fn: str, rename: str = "f") -> str:
+# The name the function under test gets in its module: one no module uses (renaming it to `@f`
+# captured calls of a declared `@f`, case `04c21e0399ef3d40`).
+FN = "__dt_fn"
+
+
+def standalone_function(module: str, fn: str, rename: str = FN) -> str:
     """The module with `@fn` renamed to `@rename` (declarations and globals are kept, since
     the function may reference them)."""
     pat = re.compile(r"@" + re.escape(fn) + r"(?![-\w.$])")
@@ -177,7 +182,7 @@ def calls_term(results: list[dict[str, Any]]) -> str | None:
     represent, is `RegisterValue.void` (the call then returns zero). None when there are none."""
     terms = []
     for v in results:
-        ty = {"int": f"i{v.get('width')}", "float": v.get("type", "")}.get(v.get("kind", ""), "")
+        ty = v.get("type") or {"int": f"i{v.get('width')}"}.get(v.get("kind", ""), "")
         terms.append(value_term(ty, v) or "RegisterValue.void")
     while terms and terms[-1] == "RegisterValue.void":
         terms.pop()
@@ -212,7 +217,7 @@ def refinement_relation(src_txt: str, tgt_txt: str) -> str:
     calls of declared-only functions external events (``SemanticsConfig.alive2``)."""
     if (calls_functions(src_txt) or calls_functions(tgt_txt)
             or has_datalayout(src_txt) or has_datalayout(tgt_txt)):
-        return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"f\"⟩"
+        return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"{FN}\"⟩"
     if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
         return "⊒[SemanticsConfig.withUndef]"
     return "⊒"
@@ -230,8 +235,8 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
     src_txt = standalone_function(src_mod, src_fn)
     tgt_txt = standalone_function(tgt_mod, tgt_fn)
-    src = f"ll_def% {lean_string(src_txt)} \"f\""
-    tgt = f"ll_def% {lean_string(tgt_txt)} \"f\""
+    src = f"ll_def% {lean_string(src_txt)} \"{FN}\""
+    tgt = f"ll_def% {lean_string(tgt_txt)} \"{FN}\""
     rel = refinement_relation(src_txt, tgt_txt)
     if kind == "prove":
         stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_SCRIPT
