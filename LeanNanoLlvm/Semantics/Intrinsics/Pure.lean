@@ -442,8 +442,57 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
       | [.bv 1 .poison] => .error (.immediateUB "The value poison violates noundef attribute.")
       | _ => .error (.staticError "llvm.assume expects i1 argument")
   else if name == "llvm.donothing" || name == "llvm.experimental.noalias.scope.decl" ||
-          name == "llvm.inlineasm.noop" then
+          name == "llvm.inlineasm.noop" || name == "llvm.fake.use" then
+    -- `llvm.fake.use` keeps its operands alive for debugging: no effect
     some (.ok (.void, o))
+  else if strHasPrefix name "llvm.ptrmask" then
+    -- the address masked (`mask` has the pointer's index width), the provenance kept
+    let goElem (p m : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
+      match p, m with
+      | .ptr as (.value ptr), .bv _ (.value mask) =>
+        .ok (.ptr as (.value { ptr with addr := ptr.addr &&& mask.setWidth ptr.addrWidth }), o0)
+      | .ptr as _, .bv _ _ => .ok (.ptr as .poison, o0)
+      | _, _ => .error (.staticError s!"{name} expects (ptr, int)")
+    some <| match argVals with
+      | [.vector elemTy ps, .vector _ ms] =>
+        (mapList2Oracle goElem ps ms o).map fun (rs, o') => (.vector elemTy rs, o')
+      | [p, m] => goElem p m o
+      | _ => .error (.staticError s!"{name} expects 2 arguments")
+  else if strHasPrefix name "llvm.frexp" then
+    -- `x = mant * 2^exp` with `|mant|` in `[0.5, 1)`; zero gives exponent 0, and the exponent of
+    -- an infinity or NaN is unspecified (any value)
+    some <| match argVals, retTy with
+      | [v], .ret (.struct packed [fTy, eTy]) =>
+        let ew := match eTy.scalarType with | .int w => w | _ => 32
+        let goElem (e : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
+          match e with
+          | .float ft .poison => .ok (.struct false [] [.float ft .poison, .bv ew .poison], o0)
+          | .float ft (.value x) =>
+            if x.isNaN || x.isInf then
+              match o0.nextBitVec ew with
+              | (b, o1) =>
+                .ok (.struct false [] [.float ft (.value (if x.isNaN then x.makeQuiet else x)),
+                  .bv ew (.value b)], o1)
+            else if x.isZero then
+              .ok (.struct false [] [.float ft (.value x), .bv ew (.value 0)], o0)
+            else
+              let (_, sig, exp) := x.toDyadic
+              let ex : Int := (Nat.log2 sig : Int) + exp + 1
+              .ok (.struct false [] [.float ft (.value (x.ldexp .RNE (-ex))),
+                .bv ew (.value (BitVec.ofInt ew ex))], o0)
+          | other => .error (.staticError s!"Expected float in {name}, got {other}")
+        let fst : RegisterValue → RegisterValue
+          | .struct _ _ [a, _] => a | other => other
+        let snd : RegisterValue → RegisterValue
+          | .struct _ _ [_, b] => b | other => other
+        match v with
+        | .vector _ elems =>
+          (mapListOracle goElem elems o).map fun (rs, o') =>
+            (.struct packed [fTy, eTy] [.vector fTy.scalarType (rs.map fst),
+              .vector eTy.scalarType (rs.map snd)], o')
+        | _ =>
+          (goElem v o).map fun (r, o') => (.struct packed [fTy, eTy] [fst r, snd r], o')
+      | _, _ => .error (.staticError s!"{name} expects 1 float argument and a (float, int) struct result")
   else if strHasPrefix name "llvm.ssa.copy" || strHasPrefix name "llvm.expect" then
     some <| match argVals with
       | v :: _ => .ok (v, o)

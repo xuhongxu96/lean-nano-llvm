@@ -338,6 +338,21 @@ theorem initModuleExec_wf {mod cfg dl oracle mem fns decls o'}
       | error e => rw [h2] at h; cases h
       | ok p2 => rw [h2] at h; obtain ⟨m2, o2⟩ := p2; cases h; exact initModulePass2_wf hwf1 h2
 
+/-- The memory of an initialized module: its globals (with their initializers) and the addresses
+of its functions; empty if initialization fails. -/
+def moduleMem (mod : TopLevel) (cfg : SemanticsConfig := .modern)
+    (dl : DataLayout := .default64LE) : MemoryState :=
+  match initModuleExec mod cfg dl with
+  | .ok (m, _, _, _) => m
+  | .error _ => {}
+
+theorem moduleMem_wf (mod : TopLevel) (cfg : SemanticsConfig) (dl : DataLayout) :
+    (moduleMem mod cfg dl).WellFormed := by
+  unfold moduleMem
+  match h : initModuleExec mod cfg dl with
+  | .ok (_, _, _, _) => exact initModuleExec_wf h
+  | .error _ => exact MemoryState.empty_wf
+
 /-- Execute a `Definition`, returning the full `(trace, finalConfig, finalOracle)`. -/
 def runDefinitionWithTrace (defn : Definition) (args : List RegisterValue := [])
     (cfg : SemanticsConfig := .modern) (dl : DataLayout := .default64LE)

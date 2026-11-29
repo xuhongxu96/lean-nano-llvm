@@ -488,6 +488,13 @@ private unsafe def evalEnvImpl (e : Expr) : MetaM RefinementEnv :=
 def evalEnv (_ : Expr) : MetaM RefinementEnv :=
   throwError "evalEnv requires compiled VM"
 
+/-- The witness's context besides the arguments: the external environment and the initial memory,
+with an expression proving the memory well-formed. -/
+structure WitnessCtx where
+  ext : ExtEnv := {}
+  mem : MemoryState := {}
+  memWf : Expr := mkConst ``MemoryState.empty_wf
+
 /-- How the target side of a refutation goal `¬ Config.IsRefinedBy ids cX cY` was certified. -/
 private inductive TargetCert
   /-- `cY` was replaced by the behaviour of an interpreter run: `.ub _` or `.halted vY mY`. -/
@@ -507,7 +514,7 @@ oracle is the first candidate whose run tells the sides apart. If the run aborts
 events, the target configuration is replaced by that outcome (`.replaced`). If it halts after
 emitting events, the goal is kept and the run's termination is returned (`.evented`). This handles
 any instruction on the target side; `.failed` (goal unchanged) if the run does not stop. -/
-private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr argsExpr : Expr) :
+private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgtExpr argsExpr : Expr) :
     TacticM TargetCert :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
@@ -518,10 +525,10 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
-  let c0 := initCallConfig cfg env.dl {} env.fns env.decls tgt args
+  let c0 := initCallConfig cfg env.dl w.mem env.fns env.decls tgt args w.ext
   -- the source's outcome (interpreter, default oracle): the target behaviour to certify is one it
   -- cannot match
-  let srcC0 := initCallConfig cfg env.dl {} env.fns env.decls src args
+  let srcC0 := initCallConfig cfg env.dl w.mem env.fns env.decls src args w.ext
   let (srcFinal, srcUsed) := runCounting cfg.maxSteps 0 default srcC0
   let srcTr := runEvents (srcUsed + 1) srcC0
   -- the target run tells the sides apart: it aborts, or halts with a value or events the source's
@@ -553,9 +560,16 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
       if distinguishes r.1 r.2.2 then some (oE, r) else none).getD (first.2, runWith first.1)
   let (oE, cf, used, tgtTr) := pick
   if !distinguishes cf tgtTr then
-    dbg m!"DTSTUCK target-no-distinguishing-run"; return .failed
+    let kind : Semantics.Config → String
+      | .halted v _ => s!"halted {(quoteRegisterValue v).dbgToString.take 80}"
+      | .ub m => s!"ub {m.take 60}" | .staticError m => s!"static {m.take 60}"
+      | .running _ => "running" | .resourceError _ => "resource"
+    dbg m!"DTSTUCK target-no-distinguishing-run src={kind srcFinal} tgt={kind cf} srcEv={srcTr.length} tgtEv={tgtTr.length}"
+    return .failed
   let oi := oE
   let some (_, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK target-no-goal"; return .failed
+  -- the initial memory is well-formed (for `runSteps_sound`)
+  let wfStx ← Term.exprToSyntax w.memWf
   let fuelE := mkNatLit (used + 1)
   let auxEq (lhs rhs ty : Expr) : MetaM Expr :=
     kernelTheorem (mkApp3 (mkConst ``Eq [1]) ty lhs rhs) (mkApp2 (mkConst ``Eq.refl [1]) ty rhs)
@@ -569,7 +583,7 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
       let oStx ← Term.exprToSyntax oE
       evalTactic (← `(tactic|
         refine Config.IsRefinedBy.not_of_canAbort_right
-          (CanAbort.of_runCfgO $oStx $fStx (initCallConfig_empty_wf _ _ _ _ _ _) $hStx) ?_))
+          (CanAbort.of_runCfgO $oStx $fStx (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $hStx) ?_))
       return .replaced
     match cf with
     | .halted _ _ =>
@@ -581,7 +595,7 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
         let oStx ← Term.exprToSyntax oE
         let hT ← (← getMainGoal).withContext do
           let e ← Term.elabTermAndSynthesize (← `(Terminates.of_runCfgO_halted $oStx $fStx
-            (initCallConfig_empty_wf _ _ _ _ _ _) $hStx)) none
+            (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $hStx)) none
           instantiateMVars e
         dbg m!"DTSTEP tgt-evented (oracle {oi}, {tgtTr.length} events)"
         return .evented hT cY (mkApp3 (mkConst ``runTraceO) oE fuelE cY)
@@ -602,7 +616,7 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
       let oStx ← Term.exprToSyntax oE
       evalTactic (← `(tactic|
         refine Config.IsRefinedBy.not_of_terminates_right
-          (Terminates.of_runCfgO $oStx $fStx (initCallConfig_empty_wf _ _ _ _ _ _) $htrStx $hvStx) ?_))
+          (Terminates.of_runCfgO $oStx $fStx (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $htrStx $hvStx) ?_))
       evalTactic (← `(tactic| intro _))
       dbg m!"DTSTEP tgt-refined"
       return .replaced
@@ -639,7 +653,7 @@ close the goal `¬ Config.IsRefinedBy ids cX cY`, where `cY` is `.ub _` or `.hal
 `replaceTargetByExecution`). The run is checked in the kernel, with the oracle a free variable for
 the independence of each step, so every instruction is supported. Returns `false` (goal unchanged)
 if the source run takes a choice, emits an event, or does not stop. -/
-private def certifySourceByExecution (env : RefinementEnv) (srcExpr argsExpr : Expr) : TacticM Bool :=
+private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr) : TacticM Bool :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
@@ -649,7 +663,7 @@ private def certifySourceByExecution (env : RefinementEnv) (srcExpr argsExpr : E
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
-  let c0 := initCallConfig cfg env.dl {} env.fns env.decls src args
+  let c0 := initCallConfig cfg env.dl w.mem env.fns env.decls src args w.ext
   let (n, final) ← match runSourceDet c0 cfg.maxSteps with
     | .ok r => pure r
     | .error why =>
@@ -849,7 +863,7 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
 `¬ Config.IsRefinedBy ids cX cY` with `cY` the target's `.ub _` or `.halted vY m`. Every step is
 kernel-checked with the placement `β`, the bump pointer `n` and the oracle free variables. Returns
 `false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
-private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : Expr)
+private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr)
     (tgt : TargetCert := .replaced) : TacticM Bool :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
@@ -860,7 +874,7 @@ private def certifySourceByRelocation (env : RefinementEnv) (srcExpr argsExpr : 
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
-  let c0 := initCallConfig cfg env.dl {} env.fns env.decls src args
+  let c0 := initCallConfig cfg env.dl w.mem env.fns env.decls src args w.ext
   let k0 := c0.nextAllocId!
   let startDisj := match c0 with | .running st => objsDisjB st.memory.objects | _ => true
   if !(c0.noObjsFromB k0 && startCheck k0 c0 && startDisj) then
@@ -1070,11 +1084,39 @@ private def unfoldInitConfigs : TacticM Unit := do
       Bool.false_eq_true, ↓reduceIte, ite_self, List.isEmpty_nil,
       Bool.not_true, Bool.not_false, beq_self_eq_true]))
 
-/-- Prove `⊢ ¬ (src ⊒ tgt)` given an explicit `Expr` of type `List RegisterValue`. -/
-def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
+private unsafe def evalExtImpl (e : Expr) : MetaM ExtEnv :=
+  Lean.Meta.evalExpr ExtEnv (mkConst ``ExtEnv) e
+
+@[implemented_by evalExtImpl]
+private def evalExt (_ : Expr) : MetaM ExtEnv :=
+  throwError "evalExt requires compiled VM"
+
+private unsafe def evalTopLevelImpl (e : Expr) : MetaM AST.TopLevel :=
+  Lean.Meta.evalExpr AST.TopLevel (mkConst ``AST.TopLevel) e
+
+@[implemented_by evalTopLevelImpl]
+private def evalTopLevel (_ : Expr) : MetaM AST.TopLevel :=
+  throwError "evalTopLevel requires compiled VM"
+
+/-- Prove `⊢ ¬ (src ⊒ tgt)` given an explicit `Expr` of type `List RegisterValue` (the arguments),
+optionally one of type `ExtEnv` (the external functions' behaviour; default: every call returns
+zero and writes nothing) and optionally one of type `AST.TopLevel` (a module whose initialized
+memory, its globals, is the initial memory, `moduleMem`; default: empty memory). -/
+def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
+    (modExpr? : Option Expr := none) : TacticM Unit := do
   -- Unfold named `Definition` constants (if any) so `ArgValuesWellFormed` and `initCallConfig` reduce.
   let (envE, srcExpr, tgtExpr) ← extractNotDefRefines
   let env ← evalEnv envE
+  let extExpr := extExpr?.getD (mkConst ``Semantics.ExtEnv.default)
+  let ext ← evalExt extExpr
+  let (memExpr, memWf, mem) ← match modExpr? with
+    | none => pure (mkConst ``MemoryState.empty, mkConst ``MemoryState.empty_wf, ({} : MemoryState))
+    | some modE =>
+      let cfgE := mkApp (mkConst ``RefinementEnv.cfg) envE
+      let dlE := mkApp (mkConst ``RefinementEnv.dl) envE
+      pure (mkApp3 (mkConst ``moduleMem) modE cfgE dlE, mkApp3 (mkConst ``moduleMem_wf) modE cfgE dlE,
+        moduleMem (← evalTopLevel modE) env.cfg env.dl)
+  let w : WitnessCtx := { ext, mem, memWf }
   for e in #[srcExpr, tgtExpr] do
     if let some nm := e.getAppFn.constName? then
       if nm != ``AST.Definition.mk then
@@ -1082,8 +1124,12 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
         try evalTactic (← `(tactic| dsimp only [$id:ident])) catch _ => pure ()
   let witnessTerm ← Lean.PrettyPrinter.delab argsExpr
   let envStx ← Term.exprToSyntax envE
+  let extStx ← Term.exprToSyntax extExpr
+  let memStx ← Term.exprToSyntax memExpr
+  let memWfStx ← Term.exprToSyntax memWf
   evalTactic (← `(tactic|
-    refine Definition.IsRefinedByIn.not_of_witness (env := $envStx) $witnessTerm ?_ ?_))
+    refine Definition.IsRefinedByIn.not_of_witness (env := $envStx) (ext := $extStx)
+      (initMem := $memStx) $memWfStx $witnessTerm ?_ ?_))
   -- the environment's fields, so the entry configurations are concrete
   try evalTactic (← `(tactic| simp only [RefinementEnv.default] at *)) catch _ => pure ()
   -- Goal 1: ArgValuesWellFormed
@@ -1099,18 +1145,27 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
   --    (`DetRun`, for any instruction whose step takes no choice).
   let ok1 ← tryCatchRuntimeEx
     (do
-      match ← replaceTargetByExecution env srcExpr tgtExpr argsExpr with
+      match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr with
       | .failed => pure false
       | .replaced =>
-        if ← certifySourceByExecution env srcExpr argsExpr then pure true
-        else certifySourceByRelocation env srcExpr argsExpr
+        if ← certifySourceByExecution env w srcExpr argsExpr then pure true
+        else certifySourceByRelocation env w srcExpr argsExpr
       -- a target with events: the source by a relocated run with events
-      | t@(.evented ..) => certifySourceByRelocation env srcExpr argsExpr t)
+      | t@(.evented ..) => certifySourceByRelocation env w srcExpr argsExpr t)
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK path1 {e.toMessageData}"
       pure false)
   if ok1 then return
   restoreState s0
+  -- the fallbacks below have their own heartbeat budget, from where they start (certification
+  -- above runs unbounded, and its heartbeats would otherwise count against them)
+  withCurrHeartbeats do
+    -- the lemma-based stepping below does not cover runs with events (calls of external functions)
+    let silent (d : Expr) : TacticM Bool := do
+      let c := initCallConfig env.cfg env.dl w.mem env.fns env.decls (← evalDefn d) (← evalArgs argsExpr) w.ext
+      return (runEvents env.cfg.maxSteps c).isEmpty
+    if !(← silent srcExpr) || !(← silent tgtExpr) then
+      throwError "llvm_disprove: could not close refutation goal with witness {argsExpr}"
   -- 2. Step both sides with the deterministic-step lemmas (sources with choices the lemmas cover).
   let ok2 ← tryCatchRuntimeEx
     (do unfoldInitConfigs; runConcreteRefutation 256; pure (← getGoals).isEmpty)
@@ -1119,7 +1174,7 @@ def proveDisproofWithExpr (argsExpr : Expr) : TacticM Unit := do
   restoreState s0
   -- 3. The target by execution, the source with the deterministic-step lemmas.
   tryCatchRuntimeEx (do
-    if (← replaceTargetByExecution env srcExpr tgtExpr argsExpr) matches .replaced then
+    if (← replaceTargetByExecution env w srcExpr tgtExpr argsExpr) matches .replaced then
       unfoldInitConfigs
       strongConcreteSimp.set true
       try runConcreteRefutation 4096 finally strongConcreteSimp.set false

@@ -48,11 +48,34 @@ private def formatCounterexample (args : List AST.RawId) (witness : List Registe
     s!"{name} = {formatRegisterValue v}"
   String.intercalate ", " pairs
 
-/-- Disprove an unsound LLVM IR refinement `¬ (src ⊒ tgt)` using an explicit witness list. -/
-elab "llvm_disprove " "[" args:term,* "]" : tactic => do
-  let listTerm ← `([$args,*])
-  let argsExpr ← elabTerm listTerm (some (mkApp (mkConst ``List [levelZero]) (mkConst ``RegisterValue)))
-  proveDisproofWithExpr argsExpr
+/-- A part of an `llvm_disprove` witness besides the arguments. -/
+declare_syntax_cat disproveWitnessOpt
+/-- The results of the calls of external functions, in the order made. -/
+syntax "(" &"calls" " := " "[" term,* "]" ")" : disproveWitnessOpt
+/-- A module whose initialized memory is the initial memory. -/
+syntax "(" &"module" " := " term ")" : disproveWitnessOpt
+
+/-- Disprove an unsound LLVM IR refinement `¬ (src ⊒ tgt)` by a witness: the arguments, and
+optionally the results of the calls of external functions in the order they are made
+(`ExtEnv.ofResults`; default: every call returns zero) and a module whose initialized memory (its
+globals, `moduleMem`) is the initial memory (default: empty memory):
+`llvm_disprove [args] (calls := [r₁, …]) (module := m)`. -/
+syntax "llvm_disprove " "[" term,* "]" (ppSpace disproveWitnessOpt)* : tactic
+
+elab_rules : tactic
+  | `(tactic| llvm_disprove [$args,*] $opts:disproveWitnessOpt*) => do
+    let rvList := mkApp (mkConst ``List [levelZero]) (mkConst ``RegisterValue)
+    let argsExpr ← elabTerm (← `([$args,*])) (some rvList)
+    let mut extExpr? : Option Expr := none
+    let mut modExpr? : Option Expr := none
+    for o in opts do
+      match o with
+      | `(disproveWitnessOpt| (calls := [$rs,*])) =>
+        extExpr? := some (mkApp (mkConst ``ExtEnv.ofResults) (← elabTerm (← `([$rs,*])) (some rvList)))
+      | `(disproveWitnessOpt| (module := $m)) =>
+        modExpr? := some (← elabTerm m (some (mkConst ``AST.TopLevel)))
+      | _ => throwUnsupportedSyntax
+    proveDisproofWithExpr argsExpr extExpr? modExpr?
 
 /-- A setting of `llvm_disprove`'s search: `(heartbeats := N)` (thousands; deterministic) or
 `(timeout := ms)` (wall clock; a safety net, not deterministic). -/

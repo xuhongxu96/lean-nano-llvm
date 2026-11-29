@@ -134,6 +134,41 @@ def parse_output(out: str) -> dict[str, Any]:
 SECTION_SEP = "\n----------------------------------------\n"
 
 
+CALL_RE = re.compile(r"^\s*(?:(%[-\w.$]+) = )?(?:tail |musttail |notail )?call [^@]*@([-\w.$]+)\(", re.M)
+DUMP_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$]+) = (?P<val>.*)$")
+
+
+def parse_call_results(out: str) -> list[dict[str, Any]]:
+    """The results of the source function's calls of non-intrinsic functions in a counterexample,
+    in program order (the order of execution on a path without branches): Alive2 reports them
+    among the source's register values. A void call is ``{"kind": "void"}`` (it still takes a
+    place in the order); a result Alive2 does not report or we cannot read is ``{"kind": "raw"}``.
+    Empty when the source calls nothing."""
+    if "\nSource:\n" not in out or "\n=>\n" not in out:
+        return []
+    src_fn = out.split("\n=>\n", 1)[0]
+    src_fn = src_fn[src_fn.rfind("\ndefine "):] if "\ndefine " in src_fn else src_fn
+    dump: dict[str, tuple[str, str]] = {}
+    for line in out.split("\nSource:\n", 1)[1].splitlines():
+        if not line.strip() or line.startswith(("SOURCE MEMORY", "Target")):
+            break
+        m = DUMP_RE.match(line)
+        if m:
+            dump[m["name"]] = (m["ty"].strip(), m["val"].strip())
+    res = []
+    for m in CALL_RE.finditer(src_fn):
+        name, fn = m.group(1), m.group(2)
+        if fn.startswith("llvm."):
+            continue
+        if name is None:
+            res.append({"kind": "void"})
+        elif name in dump:
+            res.append(parse_value(*dump[name]))
+        else:
+            res.append({"kind": "raw", "text": ""})
+    return res
+
+
 def select_section(out: str, fn: str) -> str | None:
     """alive-tv checks every function pair it finds (a test file may define `@src`, `@src3`,
     ...), printing one section per pair. Return the section of the pair whose source function is

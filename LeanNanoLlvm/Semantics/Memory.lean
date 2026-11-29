@@ -319,6 +319,9 @@ theorem unhide_preserves_wf {mem : MemoryState} (hwf : WellFormed mem) (ids : Li
   | nil => exact hwf
   | cons _ _ => exact ⟨hwf.nextAllocId_pos, hwf.nextAddr_ge, hwf.objects_wf⟩
 
+/-- The empty memory (no objects). -/
+abbrev empty : MemoryState := {}
+
 theorem empty_wf : WellFormed ({} : MemoryState) where
   nextAllocId_pos := Nat.le_refl 1
   nextAddr_ge := Nat.le_refl 8

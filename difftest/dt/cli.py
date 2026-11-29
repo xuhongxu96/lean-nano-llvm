@@ -375,9 +375,12 @@ def cmd_run_lean(args) -> int:
                 "static_scope": lean_emit.pair_is_translatable(sm, tm)}
         a = alive.get(p["id"])
         witness = lean_emit.witness_term(a["counterexample"]) if a and a.get("counterexample") else None
+        # the counterexample's results of external calls (the environment of the refutation)
+        calls = lean_emit.calls_term(oracle_alive2.parse_call_results(a.get("output", ""))) if witness else None
         base["witness"] = witness
+        base["calls"] = calls
         name = f"case_{p['id']}_{kind.replace('-', '_')}"
-        block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name)
+        block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name, calls=calls)
         return base, block
 
     def single(base, block):

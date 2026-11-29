@@ -595,6 +595,85 @@ example : ¬ ([llvm-definition|
     }
     ]) := by llvm_disprove [.bv 32 (.value 7#32)]
 
+/-- Case `00494d183fab9b47`: the sides differ only when the two calls return different values,
+so the default environment (both zero) cannot tell them apart; Alive2's report gives the calls'
+results (`%x = 0`, `%y = 2`), the environment of the refutation. -/
+def gen4Env : RefinementEnv :=
+  RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare i4 @gen4()]]⟩ .alive2
+
+example : ¬ ([llvm-definition|
+    define i4 @f(i4 %m) {
+    entry:
+      %im = xor i4 %m, 15
+      %x = call i4 @gen4()
+      %y = call i4 @gen4()
+      %n0 = xor i4 %y, %x
+      %n1 = and i4 %n0, %im
+      %r = xor i4 %x, %n1
+      ret i4 %r
+    }
+    ] ⊒⟨gen4Env⟩ [llvm-definition|
+    define i4 @f(i4 %m) {
+    entry:
+      %im = sub i4 %m, 15
+      %x = call i4 @gen4()
+      %y = call i4 @gen4()
+      %n0 = xor i4 %y, %x
+      %n1 = and i4 %n0, %im
+      %r = xor i4 %x, %n1
+      ret i4 %r
+    }
+    ]) := by llvm_disprove [.bv 4 (.value 0#4)] (calls := [.bv 4 (.value 0#4), .bv 4 (.value 2#4)])
+
+/-- The same pair in the default environment: not refutable with this witness. -/
+example : True := by
+  fail_if_success
+    have : ¬ ([llvm-definition|
+      define i4 @f(i4 %m) {
+      entry:
+        %im = xor i4 %m, 15
+        %x = call i4 @gen4()
+        %y = call i4 @gen4()
+        %n0 = xor i4 %y, %x
+        %n1 = and i4 %n0, %im
+        %r = xor i4 %x, %n1
+        ret i4 %r
+      }
+      ] ⊒⟨gen4Env⟩ [llvm-definition|
+      define i4 @f(i4 %m) {
+      entry:
+        %im = sub i4 %m, 15
+        %x = call i4 @gen4()
+        %y = call i4 @gen4()
+        %n0 = xor i4 %y, %x
+        %n1 = and i4 %n0, %im
+        %r = xor i4 %x, %n1
+        ret i4 %r
+      }
+      ]) := by llvm_disprove [.bv 4 (.value 0#4)]
+  trivial
+
+/-! ### Globals: the witness's initial memory is the module's (`moduleMem`) -/
+
+def globalModule : AST.TopLevel := [llvm|
+  @g = constant i32 5, align 4
+]
+
+/-- On empty memory `@g` is unknown (a static error on both sides); in the module's memory it
+holds 5, which the target does not return. -/
+example : ¬ ([llvm-definition|
+    define i32 @f() {
+    entry:
+      %v = load i32, ptr @g, align 4
+      ret i32 %v
+    }
+    ] ⊒ [llvm-definition|
+    define i32 @f() {
+    entry:
+      ret i32 6
+    }
+    ]) := by llvm_disprove [] (module := globalModule)
+
 /-- Not refutable: the same call and value. -/
 example : True := by
   fail_if_success

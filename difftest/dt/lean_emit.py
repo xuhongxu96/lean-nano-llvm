@@ -50,7 +50,11 @@ elab "ll_def% " s:str n:str : term => do
   | .error e => throwError "ll_def%: parse error: {e}"
   | .ok pm =>
     let name := n.getString
-    let found := pm.topLevel.entities.findSome? fun
+    -- named types (`%pair = type {...}`) resolved, as module initialization does
+    let tl ← match pm.topLevel.resolveTypes with
+      | .ok tl => pure tl
+      | .error e => throwError "ll_def%: {e}"
+    let found := tl.entities.findSome? fun
       | .definition d => if d.prototype.name == .name name then some d else none
       | _ => none
     match found with
@@ -86,6 +90,28 @@ elab "ll_env% " s:str t:str n:str : term => do
   return mkApp3 (mkConst ``LeanNanoLlvm.Refinement.RefinementEnv.ofTopLevel) (toExpr tl)
     (mkConst ``LeanNanoLlvm.SemanticsConfig.alive2) (mkConst ``LeanNanoLlvm.AST.DataLayout.default64LE)
 
+open Lean Elab Term Meta in
+/-- `ll_mod% "<source module>" "<target module>"`: one module with the globals and functions of
+both (the source's first, by name): the initial memory of a witness (`llvm_disprove … (module :=
+…)`, its globals at their initializers). -/
+elab "ll_mod% " s:str t:str : term => do
+  let ents (txt : String) : TermElabM (List LeanNanoLlvm.AST.TopLevelEntity) :=
+    match LeanNanoLlvm.AST.Parser.parseLlvmModule txt with
+    | .error e => throwError "ll_mod%: parse error: {e}"
+    | .ok pm => return pm.topLevel.entities
+  let key : LeanNanoLlvm.AST.TopLevelEntity → String
+    | .global g => "g" ++ toString g.name
+    | .declaration d => "f" ++ toString d.name
+    | .definition d => "f" ++ toString d.prototype.name
+    | .typeDef n _ => "t" ++ toString n
+  let mut seen : List String := []
+  let mut out : Array LeanNanoLlvm.AST.TopLevelEntity := #[]
+  for e in (← ents s.getString) ++ (← ents t.getString) do
+    if !seen.contains (key e) then
+      seen := key e :: seen
+      out := out.push e
+  return toExpr (⟨out.toList⟩ : LeanNanoLlvm.AST.TopLevel)
+
 open LeanNanoLlvm Semantics Refinement
 '''
 
@@ -112,26 +138,50 @@ def standalone_function(module: str, fn: str, rename: str = "f") -> str:
     return pat.sub("@" + rename, module)
 
 
+def value_term(ty: str, val: dict[str, Any]) -> str | None:
+    """The Lean `RegisterValue` of a value Alive2 reports (`oracle_alive2.parse_value`), or None
+    when it is not an integer, a float or poison of either."""
+    m = re.fullmatch(r"i(\d+)", ty)
+    if val.get("kind") == "poison" and m:
+        return f"RegisterValue.bv {m.group(1)} PoisonOr.poison"
+    if val.get("kind") == "int":
+        return f"RegisterValue.bv {val['width']} (PoisonOr.value (BitVec.ofNat {val['width']} {val['bits']}))"
+    if val.get("kind") == "float":
+        return f"RegisterValue.float AST.FloatType.{val['type']} (PoisonOr.value {{ bits := BitVec.ofNat _ {val['bits']} }})"
+    if val.get("kind") == "poison" and ty in ("half", "bfloat", "float", "double"):
+        return f"RegisterValue.float AST.FloatType.{ty} PoisonOr.poison"
+    return None
+
+
 def witness_term(cex: list[dict[str, Any]]) -> str | None:
-    terms = []
-    for v in cex:
-        val = v.get("value", {})
-        ty = v.get("type", "")
-        m = re.fullmatch(r"i(\d+)", ty)
-        if val.get("kind") == "poison" and m:
-            terms.append(f"RegisterValue.bv {m.group(1)} PoisonOr.poison")
-        elif val.get("kind") == "int":
-            terms.append(f"RegisterValue.bv {val['width']} (PoisonOr.value (BitVec.ofNat {val['width']} {val['bits']}))")
-        elif val.get("kind") == "float":
-            terms.append(f"RegisterValue.float AST.FloatType.{val['type']} (PoisonOr.value {{ bits := BitVec.ofNat _ {val['bits']} }})")
-        elif val.get("kind") == "poison" and ty in ("half", "bfloat", "float", "double"):
-            terms.append(f"RegisterValue.float AST.FloatType.{ty} PoisonOr.poison")
-        else:
-            return None
+    terms = [value_term(v.get("type", ""), v.get("value", {})) for v in cex]
+    if any(t is None for t in terms):
+        return None
     return "[" + ", ".join(terms) + "]"
 
 
+def calls_term(results: list[dict[str, Any]]) -> str | None:
+    """`(calls := [...])` for `llvm_disprove`: the results of the source's external calls in a
+    counterexample (`oracle_alive2.parse_call_results`). A void call, or a result we cannot
+    represent, is `RegisterValue.void` (the call then returns zero). None when there are none."""
+    terms = []
+    for v in results:
+        ty = {"int": f"i{v.get('width')}", "float": v.get("type", "")}.get(v.get("kind", ""), "")
+        terms.append(value_term(ty, v) or "RegisterValue.void")
+    while terms and terms[-1] == "RegisterValue.void":
+        terms.pop()
+    return f"(calls := [{', '.join(terms)}])" if terms else None
+
+
 _UNDEF = re.compile(r"\bundef\b")
+
+
+_GLOBAL_DEF = re.compile(r"^@[-\w.$\"]+ = ", re.M)
+
+
+def references_globals(txt: str) -> bool:
+    """Does the module define a global variable?"""
+    return bool(_GLOBAL_DEF.search(txt))
 
 
 def calls_functions(txt: str) -> bool:
@@ -151,13 +201,14 @@ def refinement_relation(src_txt: str, tgt_txt: str) -> str:
 
 
 def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
-               witness: str | None = None, name: str = "case") -> str | None:
-    block = obligation_block(kind, src_mod, src_fn, tgt_mod, tgt_fn, witness, name)
+               witness: str | None = None, name: str = "case", calls: str | None = None) -> str | None:
+    block = obligation_block(kind, src_mod, src_fn, tgt_mod, tgt_fn, witness, name, calls)
     return None if block is None else PRELUDE + block
 
 
 def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
-                     witness: str | None = None, name: str = "case") -> str | None:
+                     witness: str | None = None, name: str = "case",
+                     calls: str | None = None) -> str | None:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
     src_txt = standalone_function(src_mod, src_fn)
     tgt_txt = standalone_function(tgt_mod, tgt_fn)
@@ -169,7 +220,11 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
     elif kind == "disprove-witness":
         if witness is None:
             return None
-        stmt, tac = f"¬ ({src} {rel}\n  {tgt})", f"llvm_disprove {witness}"
+        tac = f"llvm_disprove {witness}" + (f" {calls}" if calls else "")
+        if references_globals(src_txt) or references_globals(tgt_txt):
+            # the witness's initial memory: the modules' globals at their initializers
+            tac += f" (module := ll_mod% {lean_string(src_txt)} {lean_string(tgt_txt)})"
+        stmt = f"¬ ({src} {rel}\n  {tgt})"
     elif kind == "disprove-search":
         stmt, tac = f"¬ ({src} {rel}\n  {tgt})", "llvm_disprove"
     else:
@@ -222,10 +277,8 @@ def pair_is_translatable(src_mod: str, tgt_mod: str) -> list[str]:
     """Static reasons why a pair is outside the function-level refinement statement
     (reported as such, not as prover failures)."""
     reasons = []
-    for t in (src_mod, tgt_mod):
-        if re.search(r"^@[-\w.$\"]+ = ", t, re.M):
-            reasons.append("references-globals")
-        # calls of other functions are in scope: the module's environment (`ll_env%`)
+    # globals are in scope: a witness's initial memory holds them (`ll_mod%`); calls of other
+    # functions too: the modules' environment (`ll_env%`)
     return sorted(set(reasons))
 
 

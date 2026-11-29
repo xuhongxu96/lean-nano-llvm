@@ -141,17 +141,18 @@ theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
   intro h
   exact hnot (h.2 {} args {} MemoryState.empty_wf hargs)
 
-/-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by one well-formed argument list on
-empty memory. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
+/-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by a witness: a well-formed initial
+memory (the empty one, or a module's globals, `moduleMem`), an external environment and a
+well-formed argument list. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
 theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST.Definition}
-    (args : List RegisterValue)
+    {ext : ExtEnv} {initMem : MemoryState} (hwf : initMem.WellFormed) (args : List RegisterValue)
     (hargs : Semantics.Definition.ArgValuesWellFormed x args)
-    (hnot : ¬ Config.IsRefinedBy ({} : MemoryState).allocIds
-      (initCallConfig env.cfg env.dl {} env.fns env.decls x args)
-      (initCallConfig env.cfg env.dl {} env.fns env.decls y args)) :
+    (hnot : ¬ Config.IsRefinedBy initMem.allocIds
+      (initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext)
+      (initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext)) :
     ¬ Definition.IsRefinedByIn env x y := by
   intro h
-  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs)
+  exact hnot (h.2 initMem args ext hwf hargs)
 
 /-- `sdiv`/`udiv`/`srem`/`urem` division-by-zero or signed overflow immediately aborts. -/
 theorem Step.intBinaryOp_ub_canAbort {st frame callers iid op ty e1 e2 rest v1 v2 msg}
@@ -184,11 +185,24 @@ def _root_.LeanNanoLlvm.Semantics.Config.haltedVal? : Config → Option Register
   | .halted v _ => some v
   | _ => none
 
+/-- The initial configuration of a call on well-formed memory is well-formed. -/
+theorem initCallConfig_wf {mem : MemoryState} (hwf : mem.WellFormed) (cfg : SemanticsConfig)
+    (dl : DataLayout) (fns : AssocMap FunctionId AST.Definition)
+    (decls : AssocMap FunctionId AST.Declaration) (defn : AST.Definition)
+    (args : List RegisterValue) (ext : ExtEnv) :
+    Config.WellFormed (initCallConfig cfg dl mem fns decls defn args ext) := by
+  unfold initCallConfig
+  cases h : mkEntryFrameWithMem dl cfg mem defn args with
+  | ok r =>
+    obtain ⟨frame', mem'⟩ := r
+    exact mkEntryFrameWithMem_preserves_wf hwf h
+  | error e => cases e <;> trivial
+
 /-- The initial configuration of a call on empty memory is well-formed. -/
 theorem initCallConfig_empty_wf (cfg : SemanticsConfig) (dl : DataLayout)
     (fns : AssocMap FunctionId AST.Definition) (decls : AssocMap FunctionId AST.Declaration)
-    (defn : AST.Definition) (args : List RegisterValue) :
-    Config.WellFormed (initCallConfig cfg dl {} fns decls defn args) := by
+    (defn : AST.Definition) (args : List RegisterValue) (ext : ExtEnv) :
+    Config.WellFormed (initCallConfig cfg dl {} fns decls defn args ext) := by
   unfold initCallConfig
   cases h : mkEntryFrameWithMem dl cfg {} defn args with
   | ok r =>

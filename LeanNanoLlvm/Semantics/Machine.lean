@@ -181,7 +181,16 @@ structure ExtEnv : Type where
   result : List ExtCall → RegisterValue := fun _ => .void
   writes : List ExtCall → List (AllocId × Nat × Array MemByte) := fun _ => []
 
-instance : Inhabited ExtEnv := ⟨{}⟩
+/-- The default environment: every call returns zero (of its type) and writes nothing. -/
+def ExtEnv.default : ExtEnv := {}
+
+instance : Inhabited ExtEnv := ⟨ExtEnv.default⟩
+
+/-- The environment in which the `k`-th external call (in the order the calls are made) returns
+`rs[k]` (then zero, once they run out, as for a value of another type) and writes nothing: a
+counterexample's environment, from the call results it reports. -/
+def ExtEnv.ofResults (rs : List RegisterValue) : ExtEnv where
+  result h := rs.getD (h.length - 1) .void
 
 /-- Pure small-step machine state (no `OracleState` or `fuel` — purely semantic). -/
 structure MachineState : Type where
