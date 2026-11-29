@@ -674,6 +674,44 @@ example : ¬ ([llvm-definition|
     }
     ]) := by llvm_disprove [] (module := globalModule)
 
+/-! ### Sources that take choices: every run, for every oracle (`OracleRun`) -/
+
+/-- The source's `fsub` of a NaN chooses the result's payload and sign (`nanPropagate`), so its
+runs differ; every one returns a NaN, which poison does not refine. Certified with the oracle
+sequence a free variable (`Config.IsRefinedBy.not_of_oracleRun`). -/
+example : ¬ ([llvm-definition|
+    define half @f(half %x) {
+    entry:
+      %a = fsub half 0.0, %x
+      ret half %a
+    }
+    ] ⊒ [llvm-definition|
+    define half @f(half %x) {
+    entry:
+      ret half poison
+    }
+    ]) := by llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7E40))]
+
+set_option maxHeartbeats 0 in
+/-- With `nofpclass(snan)` on the return, whether a run returns poison depends on the payload
+chosen, so the free-oracle check does not decide; the certificate is rejected, not forged.
+(The failed attempts' heartbeats count against the declaration, hence no limit.) -/
+example : True := by
+  fail_if_success
+    have : ¬ ([llvm-definition|
+      define nofpclass(1) half @f(half %x) {
+      entry:
+        %a = fsub half 0.0, %x
+        ret half %a
+      }
+      ] ⊒ [llvm-definition|
+      define half @f(half %x) {
+      entry:
+        ret half poison
+      }
+      ]) := by llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7D00))]
+  trivial
+
 /-- Not refutable: the same call and value. -/
 example : True := by
   fail_if_success

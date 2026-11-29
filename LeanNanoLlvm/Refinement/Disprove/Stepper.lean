@@ -1,6 +1,7 @@
 import Lean
 import LeanNanoLlvm.Refinement.Disprove.Lemmas
 import LeanNanoLlvm.Refinement.Disprove.Reloc
+import LeanNanoLlvm.Refinement.Disprove.OracleRun
 import LeanNanoLlvm.Refinement.Disprove.Search
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
@@ -1071,6 +1072,83 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
       dbgLog m!"DTSTUCK reloc-cert-error {e.toMessageData}"
     return false
 
+/-- Certify a source whose steps take choices the oracle resolves (NaN payloads, `nsz` signs,
+denormal flushing, ...) by all of its runs at once (`OracleRun`, `Config.IsRefinedBy.not_of_oracleRun`):
+every step is choice-free in the syntactic sense, and the kernel decides the check with the
+oracle sequence a free variable. Closes `¬ Config.IsRefinedBy ids cX cY`, with `cY` the target's
+`.ub _` or `.halted vY m`, or the target's run with events (`tgt`). Returns `false` (goal
+unchanged) when a run is not choice-free, does not halt, or a decision depends on a choice. -/
+private def certifySourceByOracleRun (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr)
+    (tgt : TargetCert := .replaced) : TacticM Bool :=
+  withTheReader Core.Context (fun ctx =>
+    { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
+  let dbg (m : MessageData) : TacticM Unit := do
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m
+  let some (cX, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK orun-no-goal"; return false
+  let src ← evalDefn srcExpr
+  let args ← evalArgs argsExpr
+  let cfg := env.cfg
+  let c0 := initCallConfig cfg env.dl w.mem env.fns env.decls src args w.ext
+  -- the run's length: every step running and choice-free, then halted
+  let mut c := c0
+  let mut steps : Nat := 0
+  for _ in [:cfg.maxSteps] do
+    match c with
+    | .running _ =>
+      if !c.nextChoiceFree then dbg m!"DTSTUCK orun-step {steps} {nextInstrDesc c}"; return false
+      c := (execStep default c).2.1; steps := steps + 1
+    | _ => break
+  if !c.isHaltedB then dbg m!"DTSTUCK orun-final-not-halted"; return false
+  let cYw ← whnfR cY
+  -- the target's behaviour: an abort, or termination with events `trY` and value `vY`
+  let target? : Option (Expr × Expr × Expr × Expr × Expr) ← match tgt with
+    | .evented hT cYe trY vY mY _ => pure (some (hT, cYe, trY, vY, mY))
+    | _ =>
+      if cYw.isAppOf ``Semantics.Config.ub then pure none
+      else
+        let vY := cYw.getArg! 0
+        let mY := cYw.getArg! 1
+        pure (some (mkApp2 (mkConst ``Terminates.halted_self) vY mY, cYw,
+          mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent), vY, mY))
+  let osTy ← mkArrow (mkConst ``Nat) (mkConst ``OracleState)
+  let nE := mkNatLit steps
+  let reflTrue := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
+  -- `∀ os, F os = true`, proved by `fun os => rfl` (kernel evaluation with `os` free)
+  let forallTrue (F : Expr → Expr) : MetaM (Expr × Expr) :=
+    withLocalDeclD `os osTy fun os => do
+      let ty ← mkForallFVars #[os] (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool) (F os) (mkConst ``Bool.true))
+      let pf ← mkLambdaFVars #[os] reflTrue
+      return (ty, pf)
+  let s ← saveState
+  try
+    let goalTy ← instantiateMVars (← getMainTarget)
+    let idsE := goalTy.appArg!.getArg! 0
+    let closing ← match target? with
+      | none =>
+        let (ty, pf) ← forallTrue fun os => mkApp3 (mkConst ``oracleRunHalts) nE cX os
+        let hchk ← kernelTheorem ty pf
+        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_oracleRun_abort)
+          #[idsE, nE, cX, cYw, hchk, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0)])
+      | some (hT, cYe, trYE, vYE, mYE) =>
+        let (ty, pf) ← forallTrue fun os => mkAppN (mkConst ``oracleRunCheck) #[nE, cX, trYE, vYE, os]
+        let hchk ← kernelTheorem ty pf
+        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_oracleRun)
+          #[idsE, nE, cX, cYe, trYE, vYE, mYE, hchk, hT])
+    dbg m!"DTSTEP orun-cert-done {steps}"
+    -- abstract the local hypotheses the goal mentions, so the theorem is closed
+    let fvs := (collectFVars (collectFVars {} goalTy) closing).fvarIds
+    let lctx ← (← getMainGoal).withContext getLCtx
+    let xs := (lctx.getFVarIds.filter fvs.contains).map mkFVar
+    let pf0 ← (← getMainGoal).withContext do
+      kernelTheorem (← mkForallFVars xs goalTy) (← mkLambdaFVars xs closing)
+    (← getMainGoal).assign (mkAppN pf0 xs)
+    replaceMainGoal []
+    return true
+  catch e =>
+    restoreState s
+    dbg m!"DTSTUCK orun-cert-error {e.toMessageData}"
+    return false
+
 /-- Unfold the initial configurations in a refutation goal so the concrete stepper can see them. -/
 private def unfoldInitConfigs : TacticM Unit := do
   evalTactic (← `(tactic|
@@ -1147,11 +1225,16 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     (do
       match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr with
       | .failed => pure false
+      -- the source's certificates, most specific first: one deterministic run (`DetRun`), one run
+      -- for every placement of its objects (`RelocRun`), every run for every oracle (`OracleRun`)
       | .replaced =>
         if ← certifySourceByExecution env w srcExpr argsExpr then pure true
-        else certifySourceByRelocation env w srcExpr argsExpr
-      -- a target with events: the source by a relocated run with events
-      | t@(.evented ..) => certifySourceByRelocation env w srcExpr argsExpr t)
+        else if ← certifySourceByRelocation env w srcExpr argsExpr then pure true
+        else certifySourceByOracleRun env w srcExpr argsExpr
+      -- a target with events: the source by a relocated run with events, or every oracle run
+      | t@(.evented ..) =>
+        if ← certifySourceByRelocation env w srcExpr argsExpr t then pure true
+        else certifySourceByOracleRun env w srcExpr argsExpr t)
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK path1 {e.toMessageData}"
       pure false)
