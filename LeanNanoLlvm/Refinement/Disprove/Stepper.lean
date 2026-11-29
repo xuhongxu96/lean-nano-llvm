@@ -6,6 +6,7 @@ import LeanNanoLlvm.Refinement.Disprove.Search
 import LeanNanoLlvm.Refinement.Disprove.Avoids
 import LeanNanoLlvm.Refinement.Disprove.Options
 import LeanNanoLlvm.Refinement.Symexec
+import Std.Tactic.BVDecide
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
 
@@ -572,8 +573,8 @@ oracle is the first candidate whose run tells the sides apart. If the run aborts
 events, the target configuration is replaced by that outcome (`.replaced`). If it halts after
 emitting events, the goal is kept and the run's termination is returned (`.evented`). This handles
 any instruction on the target side; `.failed` (goal unchanged) if the run does not stop. -/
-private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgtExpr argsExpr : Expr) :
-    TacticM TargetCert :=
+private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgtExpr argsExpr : Expr)
+    (oracle? : Option (OracleState × Expr) := none) : TacticM TargetCert :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
@@ -609,11 +610,15 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
     let (cf, used) := runCounting cfg.maxSteps 0 o c0
     (cf, used, (runSteps (used + 1) o c0).1)
   let first := oracles.head!
-  let pick := (oracles.findSome? fun (o, oE) =>
-      let r := runWith o
-      if distinguishes r.1 r.2.2 then some (oE, r) else none).getD (first.2, runWith first.1)
+  let pick : Expr × Semantics.Config × Nat × List TraceEvent := match oracle? with
+    | some (o, oE) => (oE, runWith o)
+    | none => (oracles.findSome? fun (o, oE) =>
+        let r := runWith o
+        if distinguishes r.1 r.2.2 then some (oE, r) else none).getD (first.2, runWith first.1)
   let (oE, cf, used, tgtTr) := pick
-  if !distinguishes cf tgtTr then
+  -- a given oracle is not checked against the source's default run (a source with choices has
+  -- other runs, `Config.Avoids`)
+  if oracle?.isNone && !distinguishes cf tgtTr then
     let kind : Semantics.Config → String
       | .halted v _ => s!"halted {(quoteRegisterValue v).dbgToString.take 80}"
       | .ub m => s!"ub {m.take 60}" | .staticError m => s!"static {m.take 60}"
@@ -1397,9 +1402,11 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   -- 4. The target by execution, the source for every choice: `Config.Avoids` by symbolic
   -- execution (its choices become universally quantified variables). What remains is about bit
   -- vectors in those variables: closed by the standard closers, or left (`llvm_disprove.leaveGoals`).
-  let ok4 ← withCurrHeartbeats <| withTheReader Core.Context
+  let leave := llvm_disprove.leaveGoals.get (← getOptions)
+  let attempt (oracle? : Option (OracleState × Expr)) : TacticM Bool :=
+    withCurrHeartbeats <| withTheReader Core.Context
       (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats * 50 }) <| tryCatchRuntimeEx (do
-    if !((← replaceTargetByExecution env w srcExpr tgtExpr argsExpr) matches .replaced) then
+    if !((← replaceTargetByExecution env w srcExpr tgtExpr argsExpr oracle?) matches .replaced) then
       return false
     let some (cX, cY) ← getNotRefinedConfigs | return false
     let cY ← whnfR cY
@@ -1464,10 +1471,46 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     if (← getGoals).isEmpty then return true
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
       dbgLog m!"DTSTEP avoids-left {(← getGoals).length}"
-    return llvm_disprove.leaveGoals.get (← getOptions))
+    if !leave then return false
+    -- with `leaveGoals` (where `bv_decide` is accepted), decide the leaves here: a false leaf
+    -- means this target run is one the source has, and the next candidate is tried
+    for g in left do
+      setGoals [g]
+      let ok ← tryCatchRuntimeEx (do evalTactic (← `(tactic| bv_decide)); pure (← getGoals).isEmpty)
+        (fun _ => pure false)
+      if !ok then
+        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-leaf-refuted"
+        return false
+    setGoals []
+    return true)
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK avoids-error {e.toMessageData}"
       pure false)
+  -- the candidate target runs: the one that tells the sides apart under the source's default
+  -- run, then one per other outcome of the candidate oracles (`targetOracleSources`)
+  let tgtD ← evalDefn tgtExpr
+  let srcD ← evalDefn srcExpr
+  let args ← evalArgs argsExpr
+  let c0 := initCallConfig env.cfg env.dl w.mem env.fns env.decls tgtD args w.ext
+  let outcome (o : OracleState) : String :=
+    match (runCounting env.cfg.maxSteps 0 o c0).1 with
+    | .halted v _ => s!"h{(quoteRegisterValue v).dbgToString}"
+    | .ub _ => "ub"
+    | _ => "other"
+  let mut seen : List String := []
+  let mut cands : List (Option (OracleState × Expr)) := [none]
+  for (o, oE) in (targetOracleSources w.hints srcD tgtD).flatMap (·.oracles) do
+    if cands.length ≥ 12 then break
+    let k := outcome o
+    if k == "other" || seen.contains k then continue
+    seen := seen ++ [k]
+    cands := cands ++ [some (o, oE)]
+  let mut ok4 := false
+  for cand in cands do
+    restoreState s0
+    if ← attempt cand then
+      ok4 := true
+      break
   if ok4 then return
   restoreState s0
   throwError "llvm_disprove: could not close refutation goal with witness {argsExpr}"
