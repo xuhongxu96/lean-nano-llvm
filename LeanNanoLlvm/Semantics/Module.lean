@@ -353,6 +353,46 @@ theorem moduleMem_wf (mod : TopLevel) (cfg : SemanticsConfig) (dl : DataLayout) 
   | .ok (_, _, _, _) => exact initModuleExec_wf h
   | .error _ => exact MemoryState.empty_wf
 
+/-- `mem` with the object of global `@name` filled with the repeating byte pattern `pat` (from its
+first byte): a counterexample's initial contents of a global, e.g. an external one, whose initial
+contents are any. Unchanged if there is no such global or `pat` is empty. -/
+def MemoryState.fillGlobal (mem : MemoryState) (name : String) (pat : List Nat) : MemoryState :=
+  match mem.globalAddrs.get? (.name name) with
+  | some p =>
+    match p.prov with
+    | .concrete id =>
+      match mem.objects.get? id with
+      | some mo =>
+        if pat.isEmpty then mem
+        else mem.writeObjectBytes id 0 (Array.ofFn (n := mo.size) fun i =>
+          MemByte.concrete (UInt8.ofNat (pat.getD (i.val % pat.length) 0)))
+      | none => mem
+    | _ => mem
+  | none => mem
+
+/-- `MemoryState.fillGlobal` for each `(name, pattern)`. -/
+def MemoryState.fillGlobals (mem : MemoryState) : List (String × List Nat) → MemoryState
+  | [] => mem
+  | (n, pat) :: rest => (mem.fillGlobal n pat).fillGlobals rest
+
+theorem MemoryState.fillGlobal_wf {mem : MemoryState} (hwf : mem.WellFormed) (name : String)
+    (pat : List Nat) : (mem.fillGlobal name pat).WellFormed := by
+  unfold MemoryState.fillGlobal
+  split
+  · split
+    · split
+      · split
+        · exact hwf
+        · exact MemoryState.writeObjectBytes_preserves_wf hwf _ _ _
+      · exact hwf
+    · exact hwf
+  · exact hwf
+
+theorem MemoryState.fillGlobals_wf {mem : MemoryState} (hwf : mem.WellFormed) :
+    ∀ gs, (mem.fillGlobals gs).WellFormed
+  | [] => hwf
+  | (n, pat) :: rest => MemoryState.fillGlobals_wf (MemoryState.fillGlobal_wf hwf n pat) rest
+
 /-- Execute a `Definition`, returning the full `(trace, finalConfig, finalOracle)`. -/
 def runDefinitionWithTrace (defn : Definition) (args : List RegisterValue := [])
     (cfg : SemanticsConfig := .modern) (dl : DataLayout := .default64LE)

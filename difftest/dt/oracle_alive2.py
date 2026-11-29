@@ -138,6 +138,46 @@ CALL_RE = re.compile(r"^\s*(?:(%[-\w.$]+) = )?(?:tail |musttail |notail )?call [
 DUMP_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$]+) = (?P<val>.*)$")
 
 
+GLOBAL_DECL_RE = re.compile(r"^@([-\w.$]+) = .*?(\d+) bytes", re.M)
+BLOCK_RE = re.compile(r"^Block (\d+) >\s*size: (\d+)\s.*?alive: (\w+)", re.M)
+
+
+def parse_global_contents(out: str) -> list[tuple[str, list[int]]]:
+    """The initial contents of globals in a counterexample, where Alive2 reports them: for a
+    non-local block of the source's memory state whose contents are one value for every offset
+    (`*: #x<hex>`), the global it is (the module's globals in order, matched by size) and the
+    value's bytes, little-endian. Other contents (per offset, pointers) are left out."""
+    if "SOURCE MEMORY STATE" not in out:
+        return []
+    header = out.split("\n=>\n", 1)[0]
+    globals_ = [(m.group(1), int(m.group(2))) for m in GLOBAL_DECL_RE.finditer(header)]
+    mem = out.split("SOURCE MEMORY STATE", 1)[1].split("\nTarget:", 1)[0]
+    blocks = []
+    for part in re.split(r"(?=^Block \d+ >)", mem, flags=re.M):
+        m = BLOCK_RE.match(part)
+        if not m:
+            continue
+        size, alive = int(m.group(2)), m.group(3) == "true"
+        if size == 0 and not alive:
+            continue  # the null block
+        fill = re.search(r"^\*: #x([0-9a-f]+)\s*$", part, re.M)
+        blocks.append((size, fill.group(1) if fill else None))
+    res = []
+    gi = 0
+    for size, fill in blocks:
+        while gi < len(globals_) and globals_[gi][1] != size:
+            gi += 1
+        if gi == len(globals_):
+            break
+        name = globals_[gi][0]
+        gi += 1
+        if fill is None or len(fill) % 2:
+            continue
+        raw = bytes.fromhex(fill)
+        res.append((name, list(reversed(raw))))
+    return res
+
+
 def parse_call_results(out: str) -> list[dict[str, Any]]:
     """The results of the source function's calls of non-intrinsic functions in a counterexample,
     in program order (the order of execution on a path without branches): Alive2 reports them

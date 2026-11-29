@@ -54,12 +54,16 @@ declare_syntax_cat disproveWitnessOpt
 syntax "(" &"calls" " := " "[" term,* "]" ")" : disproveWitnessOpt
 /-- A module whose initialized memory is the initial memory. -/
 syntax "(" &"module" " := " term ")" : disproveWitnessOpt
+/-- Initial contents of globals: `[("g", [byte, ...]), ...]`, each object filled with its
+repeating byte pattern (`MemoryState.fillGlobals`). -/
+syntax "(" &"globals" " := " term ")" : disproveWitnessOpt
 
 /-- Disprove an unsound LLVM IR refinement `¬ (src ⊒ tgt)` by a witness: the arguments, and
 optionally the results of the calls of external functions in the order they are made
 (`ExtEnv.ofResults`; default: every call returns zero) and a module whose initialized memory (its
 globals, `moduleMem`) is the initial memory (default: empty memory):
-`llvm_disprove [args] (calls := [r₁, …]) (module := m)`. -/
+and the initial contents of globals (`(globals := [("g", [byte, …])])`, each object filled with its
+repeating byte pattern): `llvm_disprove [args] (calls := [r₁, …]) (module := m) (globals := gs)`. -/
 syntax "llvm_disprove " "[" term,* "]" (ppSpace disproveWitnessOpt)* : tactic
 
 elab_rules : tactic
@@ -68,14 +72,19 @@ elab_rules : tactic
     let argsExpr ← elabTerm (← `([$args,*])) (some rvList)
     let mut extExpr? : Option Expr := none
     let mut modExpr? : Option Expr := none
+    let mut globalsExpr? : Option Expr := none
     for o in opts do
       match o with
       | `(disproveWitnessOpt| (calls := [$rs,*])) =>
         extExpr? := some (mkApp (mkConst ``ExtEnv.ofResults) (← elabTerm (← `([$rs,*])) (some rvList)))
       | `(disproveWitnessOpt| (module := $m)) =>
         modExpr? := some (← elabTerm m (some (mkConst ``AST.TopLevel)))
+      | `(disproveWitnessOpt| (globals := $g)) =>
+        let ty := mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String)
+          (mkApp (mkConst ``List [0]) (mkConst ``Nat)))
+        globalsExpr? := some (← instantiateMVars (← elabTerm g (some ty)))
       | _ => throwUnsupportedSyntax
-    proveDisproofWithExpr argsExpr extExpr? modExpr?
+    proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr?
 
 /-- A setting of `llvm_disprove`'s search: `(heartbeats := N)` (thousands; deterministic) or
 `(timeout := ms)` (wall clock; a safety net, not deterministic). -/

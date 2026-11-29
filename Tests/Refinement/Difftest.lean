@@ -712,6 +712,31 @@ example : True := by
       ]) := by llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7D00))]
   trivial
 
+/-- `@G16 = external constant [10 x i16]` (no initializer). -/
+def externalGlobalModule : AST.TopLevel :=
+  ⟨[.global { name := .name "G16", ty := .array 10 (.int 16), isConstant := true }]⟩
+
+/-- Case `02c5aaf97308945a`: an external global's initial contents are any; Alive2's counterexample
+fills `@G16` with 74 (`i16`, so the bytes `[74, 0]` repeated), where the two comparisons differ. -/
+example : ¬ ([llvm-definition|
+    define i1 @f(i16 %X) {
+    entry:
+      %P = getelementptr inbounds [10 x i16], ptr @G16, i32 0, i16 %X
+      %Q = load i16, ptr %P, align 2
+      %R = icmp sle i16 %Q, 73
+      ret i1 %R
+    }
+    ] ⊒ [llvm-definition|
+    define i1 @f(i16 %X) {
+    entry:
+      %P = getelementptr inbounds [10 x i16], ptr @G16, i32 0, i16 %X
+      %Q = load i16, ptr %P, align 2
+      %R = icmp sle i16 %Q, 74
+      ret i1 %R
+    }
+    ]) := by
+  llvm_disprove [.bv 16 (.value 0#16)] (module := externalGlobalModule) (globals := [("G16", [74, 0])])
+
 /-- Not refutable: the same call and value. -/
 example : True := by
   fail_if_success

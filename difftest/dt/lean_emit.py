@@ -176,6 +176,15 @@ def witness_term(cex: list[dict[str, Any]]) -> str | None:
     return "[" + ", ".join(terms) + "]"
 
 
+def globals_term(contents: list[tuple[str, list[int]]]) -> str | None:
+    """`(globals := [...])` for `llvm_disprove`: a counterexample's initial contents of globals
+    (`oracle_alive2.parse_global_contents`)."""
+    if not contents:
+        return None
+    items = ", ".join(f"({lean_string(n)}, [{', '.join(map(str, bs))}])" for n, bs in contents)
+    return f"(globals := [{items}])"
+
+
 def calls_term(results: list[dict[str, Any]]) -> str | None:
     """`(calls := [...])` for `llvm_disprove`: the results of the source's external calls in a
     counterexample (`oracle_alive2.parse_call_results`). A void call, or a result we cannot
@@ -231,7 +240,7 @@ def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
 
 def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
                      witness: str | None = None, name: str = "case",
-                     calls: str | None = None) -> str | None:
+                     calls: str | None = None, globals_: str | None = None) -> str | None:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
     src_txt = standalone_function(src_mod, src_fn)
     tgt_txt = standalone_function(tgt_mod, tgt_fn)
@@ -249,6 +258,8 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
         if references_globals(src_txt) or references_globals(tgt_txt):
             # the witness's initial memory: the modules' globals at their initializers
             tac += f" (module := ll_mod% {lean_string(src_txt)} {lean_string(tgt_txt)})"
+            if globals_:
+                tac += f" {globals_}"
         stmt = f"¬ ({src} {rel}\n  {tgt})"
     elif kind == "disprove-search":
         stmt, tac = f"¬ ({src} {rel}\n  {tgt})", "llvm_disprove"

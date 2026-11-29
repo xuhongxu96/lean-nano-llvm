@@ -377,10 +377,14 @@ def cmd_run_lean(args) -> int:
         witness = lean_emit.witness_term(a["counterexample"]) if a and a.get("counterexample") else None
         # the counterexample's results of external calls (the environment of the refutation)
         calls = lean_emit.calls_term(oracle_alive2.parse_call_results(a.get("output", ""))) if witness else None
+        # and its initial contents of globals
+        gl = lean_emit.globals_term(oracle_alive2.parse_global_contents(a.get("output", ""))) if witness else None
         base["witness"] = witness
         base["calls"] = calls
+        base["globals"] = gl
         name = f"case_{p['id']}_{kind.replace('-', '_')}"
-        block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name, calls=calls)
+        block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name, calls=calls,
+                                           globals_=gl)
         return base, block
 
     def single(base, block):
