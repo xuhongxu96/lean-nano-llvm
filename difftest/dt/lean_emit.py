@@ -11,12 +11,13 @@ failure rather than hidden.
 For each pair we generate up to three independent obligations, each in its own file so that
 each attempt is timed and fails in isolation:
 
-* ``prove``: ``src ⊒ tgt`` by ``llvm_refine``.
+* ``prove``: ``src ⊒ tgt`` by ``llvm_refine <;> bv_decide``: ``bv_decide`` closes the bit-vector
+  goals ``llvm_refine`` leaves. A proof that needs it depends on ``Lean.ofReduceBool`` (the SAT
+  certificate is checked by compiled code) and is reported as ``nonstandard-axioms``, separately
+  from proofs by ``llvm_refine`` alone (``checked``).
 * ``disprove-witness``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove [w₁, …]``, where the witness is
   Alive2's counterexample (only when every input value is an integer, float or ``poison``).
 * ``disprove-search``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove`` (our own bounded witness search).
-* ``prove-bv`` (on request): ``src ⊒ tgt`` by ``llvm_refine <;> bv_decide``, reported as
-  ``nonstandard-axioms`` (``bv_decide`` trusts compiled code); for the pairs ``prove`` misses.
 
 ``src ⊒ tgt`` is ``Definition.IsRefinedByWith .modern .default64LE``: no ``undef`` and
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
@@ -39,7 +40,7 @@ from . import ir
 from .common import REPO, run, sha256
 
 PRELUDE = '''import LeanNanoLlvm.Refinement
-import Std.Tactic.BVDecide  -- the `prove-bv` obligation only
+import Std.Tactic.BVDecide  -- `bv_decide` on the goals `llvm_refine` leaves
 import LeanNanoLlvm.AST.Parser
 import LeanNanoLlvm.AST.Syntax  -- `ToExpr` instances for the AST
 
@@ -123,16 +124,12 @@ open LeanNanoLlvm Semantics Refinement
 '''
 
 OBLIGATIONS = ["prove", "disprove-witness", "disprove-search"]
-# Not run by default: `llvm_refine` with `bv_decide` on the leaves it leaves open. Its proofs depend
-# on `Lean.ofReduceBool` (the SAT certificate is checked by compiled code), so they are reported as
-# `nonstandard-axioms`, separately from `prove`. Run it on the pairs `prove` did not prove.
-PROVE_BV_SCRIPT = "llvm_refine <;> bv_decide"
 
 # The fixed proof script of the `prove` obligation: the project's own `llvm_refine`
 # (`llvm_intro`, `llvm_symexec`, `llvm_bv`, then its standard-axiom closers `grind`, `bv_omega`,
-# `ext; simp; grind` and if-splitting). Nothing is added on top, so a proof found here is a proof
-# a user of the library gets from the same one-line script.
-PROVE_SCRIPT = "llvm_refine"
+# `ext; simp; grind` and if-splitting), then `bv_decide` on what it leaves. With no goal left,
+# `bv_decide` does nothing and the proof has standard axioms only (`checked`).
+PROVE_SCRIPT = "llvm_refine <;> bv_decide"
 
 STANDARD_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 AXIOMS_RE = re.compile(r"depends on axioms: \[([^\]]*)\]")
@@ -250,8 +247,6 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
     rel = refinement_relation(src_txt, tgt_txt)
     if kind == "prove":
         stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_SCRIPT
-    elif kind == "prove-bv":
-        stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_BV_SCRIPT
     elif kind == "disprove-witness":
         if witness is None:
             return None

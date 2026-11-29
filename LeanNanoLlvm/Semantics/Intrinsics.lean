@@ -29,6 +29,24 @@ def lifetimeInaccessible (mem : MemoryState) (p : Pointer) : Bool :=
 def lifetimeInaccessibleUB (mem : MemoryState) (p : Pointer) : ExecError :=
   .immediateUB s!"Try to access an inaccessible memory object: {mem.ptrString p}."
 
+/-- Free the given objects, in order. -/
+def MemoryState.freeObjects (mem : MemoryState) : List AllocId → MemoryState
+  | [] => mem
+  | id :: rest => (mem.freeObject id).freeObjects rest
+
+theorem MemoryState.freeObjects_preserves_wf {mem : MemoryState} (hwf : MemoryState.WellFormed mem) :
+    ∀ ids, MemoryState.WellFormed (mem.freeObjects ids)
+  | [] => hwf
+  | id :: rest => MemoryState.freeObjects_preserves_wf (MemoryState.freeObject_preserves_wf hwf id) rest
+
+/-- `llvm.stackrestore` to the point a `llvm.stacksave` recorded as the allocation counter `saved`:
+the live stack objects allocated since (allocation id at least `saved`) are freed. Those are
+exactly the allocas of the current frame made after the save (earlier objects have smaller ids,
+and a callee's allocas are freed when it returns). -/
+def MemoryState.restoreStack (mem : MemoryState) (saved : Nat) : MemoryState :=
+  mem.freeObjects ((mem.objects.entries.filter fun (id, mo) =>
+    saved ≤ id && mo.allocKind == .stack && mo.state != .freed).map (·.1))
+
 /-- Non-allocating memory & pure intrinsics/libcalls (shared between `Step` and `Exec`). -/
 def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
     (name : String) (retTy : LlvmRetType) (fmf : FastMathFlags) (argVals : List RegisterValue)
@@ -46,6 +64,16 @@ def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : 
         if lifetimeInaccessible mem p then .error (lifetimeInaccessibleUB mem p)
         else .ok (.void, mem.lifetimeEnd p, o)
       | _ => .ok (.void, mem, o)
+  else if strHasPrefix name "llvm.stacksave" then
+    -- an opaque token of the stack's state: the allocation counter
+    let as := match retTy with | .ret (.ptr a) => a | _ => 0
+    let w := dl.getPointerSizeInBits as
+    some (.ok (.ptr as (.value { prov := .nullary, addrWidth := w, addr := BitVec.ofNat w mem.nextAllocId }), mem, o))
+  else if strHasPrefix name "llvm.stackrestore" then
+    some <| match argVals with
+      | [.ptr _ (.value p)] => .ok (.void, mem.restoreStack p.addr.toNat, o)
+      | [.ptr _ .poison] => .error (.immediateUB "llvm.stackrestore of a poison pointer")
+      | _ => .error (.staticError "llvm.stackrestore expects a pointer")
   else if strHasPrefix name "llvm.memcpy" then
     some <| match argVals with
       | dst :: src :: len :: _ => (execMemTransferPure mem dst src len false false).map (fun m' => (.void, m', o))
@@ -96,6 +124,16 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
         · cases h; exact MemoryState.lifetimeEnd_preserves_wf hwf _
       · cases h; exact hwf
     · rw [if_neg h2] at h
+      by_cases hs1 : strHasPrefix name "llvm.stacksave" = true
+      · rw [if_pos hs1] at h; cases h; exact hwf
+      rw [if_neg hs1] at h
+      by_cases hs2 : strHasPrefix name "llvm.stackrestore" = true
+      · rw [if_pos hs2] at h
+        split at h
+        · cases h; exact MemoryState.freeObjects_preserves_wf hwf _
+        · cases h
+        · cases h
+      rw [if_neg hs2] at h
       by_cases h3 : strHasPrefix name "llvm.memcpy" = true
       · rw [if_pos h3] at h
         match argVals, h with
@@ -189,6 +227,8 @@ theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals
   obtain ⟨hc3, h⟩ := ite_some_eq_none h; rw [if_neg hc3]
   obtain ⟨hc4, h⟩ := ite_some_eq_none h; rw [if_neg hc4]
   obtain ⟨hc5, h⟩ := ite_some_eq_none h; rw [if_neg hc5]
+  obtain ⟨hc6, h⟩ := ite_some_eq_none h; rw [if_neg hc6]
+  obtain ⟨hc7, h⟩ := ite_some_eq_none h; rw [if_neg hc7]
   cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
   | some r => simp [hvr] at h
   | none =>

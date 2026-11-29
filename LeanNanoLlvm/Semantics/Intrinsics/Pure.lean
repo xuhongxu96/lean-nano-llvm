@@ -449,9 +449,66 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
       | [.bv 1 .poison] => .error (.immediateUB "The value poison violates noundef attribute.")
       | _ => .error (.staticError "llvm.assume expects i1 argument")
   else if name == "llvm.donothing" || name == "llvm.experimental.noalias.scope.decl" ||
-          name == "llvm.inlineasm.noop" || name == "llvm.fake.use" then
-    -- `llvm.fake.use` keeps its operands alive for debugging: no effect
+          name == "llvm.inlineasm.noop" || name == "llvm.fake.use" || name == "llvm.sideeffect" ||
+          strHasPrefix name "llvm.invariant.end" then
+    -- no effect: `llvm.fake.use` keeps its operands alive for debugging, `llvm.sideeffect` only
+    -- blocks optimizations, `llvm.invariant.end` ends a promise the semantics does not track
     some (.ok (.void, o))
+  else if strHasPrefix name "llvm.annotation" || strHasPrefix name "llvm.launder.invariant.group" ||
+          strHasPrefix name "llvm.strip.invariant.group" || strHasPrefix name "llvm.threadlocal.address" then
+    -- the first argument (an annotation, a pointer with the same object and address; the
+    -- semantics has no invariant groups and one thread)
+    some <| match argVals with
+      | v :: _ => .ok (v, o)
+      | [] => .error (.staticError s!"{name} requires an argument")
+  else if strHasPrefix name "llvm.invariant.start" then
+    -- the result is an opaque descriptor, only passed to `llvm.invariant.end`
+    some (.ok (.ptr 0 (.value { prov := .nullary, addrWidth := 64, addr := 0 }), o))
+  else if strHasPrefix name "llvm.is.constant" then
+    -- whether the argument is known to be a constant: the compiler may answer either way
+    some (match o.nextBool with | (b, o') => .ok (.bv 1 (.value (BitVec.ofBool b)), o'))
+  else if strHasPrefix name "llvm.smul.fix" || strHasPrefix name "llvm.umul.fix" ||
+          strHasPrefix name "llvm.sdiv.fix" || strHasPrefix name "llvm.udiv.fix" then
+    -- fixed-point arithmetic (LangRef): the exact result `a * b / 2^scale` or `a * 2^scale / b`,
+    -- rounded up or down when it is not representable (unspecified: a choice); a result out of
+    -- range is UB (saturating forms clamp), as is a division by zero
+    let signed := strHasPrefix name "llvm.smul" || strHasPrefix name "llvm.sdiv"
+    let isDiv := strHasPrefix name "llvm.sdiv" || strHasPrefix name "llvm.udiv"
+    let sat := (name.splitOn ".fix.sat").length > 1
+    some <| match argVals with
+      | [v1, v2, .bv _ (.value scBv)] =>
+        let scale := scBv.toNat
+        let goElem (a b : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
+          match a, b with
+          | .bv w (.value x), .bv _ (.value y) =>
+            if scale > w then .error (.staticError s!"{name}: scale {scale} exceeds the width {w}")
+            else
+              let xi : Int := if signed then x.toInt else x.toNat
+              let yi : Int := if signed then y.toInt else y.toNat
+              if isDiv && yi == 0 then .error (.immediateUB s!"Division by zero in {name}")
+              else
+                -- the exact result `num / den`, with `den > 0`
+                let (num, den) : Int × Int :=
+                  if isDiv then (if yi < 0 then (-(xi * 2 ^ scale), -yi) else (xi * 2 ^ scale, yi))
+                  else (xi * yi, 2 ^ scale)
+                let lo := Int.fdiv num den
+                let exact := Int.emod num den == 0
+                let (q, o1) := if exact then (lo, o0) else
+                  match o0.nextBool with | (up, o') => (if up then lo + 1 else lo, o')
+                let minV : Int := if signed then -(2 ^ (w - 1)) else 0
+                let maxV : Int := if signed then 2 ^ (w - 1) - 1 else 2 ^ w - 1
+                if q < minV || q > maxV then
+                  if sat then .ok (.bv w (.value (BitVec.ofInt w (if q < minV then minV else maxV))), o1)
+                  else .error (.immediateUB s!"The result of {name} does not fit the fixed-point type")
+                else .ok (.bv w (.value (BitVec.ofInt w q)), o1)
+          | .bv w _, .bv _ _ => .ok (.bv w .poison, o0)
+          | _, _ => .error (.staticError s!"{name} expects integer arguments")
+        match v1, v2 with
+        | .vector elemTy es1, .vector _ es2 =>
+          (mapList2Oracle goElem es1 es2 o).map fun (rs, o') => (.vector elemTy rs, o')
+        | _, _ => goElem v1 v2 o
+      | [_, _, .bv _ .poison] => .error (.staticError s!"{name}: the scale must be a constant")
+      | _ => .error (.staticError s!"{name} expects 3 arguments")
   else if strHasPrefix name "llvm.ptrmask" then
     -- the address masked (`mask` has the pointer's index width), the provenance kept
     let goElem (p m : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=

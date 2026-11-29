@@ -158,7 +158,32 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
     (name : String) (retTy : LlvmRetType) (argVals : List RegisterValue) (o : OracleState)
     (argAttrs : List (List ValueAttr) := []) :
     Option (Except ExecError (RegisterValue × OracleState)) :=
-  if strHasPrefix name "llvm.masked.load" then
+  if strHasPrefix name "llvm.objectsize" then
+    -- LangRef: the minimum form may return any size up to the bytes left in the object from the
+    -- pointer (0 when unknown), the maximum form any size from it on (-1 when unknown): a choice
+    -- over that whole range. `null` (address space 0, "null is known") has 0 bytes; a pointer to
+    -- no object leaves the size unconstrained.
+    some <| match argVals, retTy with
+      | [.ptr _ .poison, _, _, _], .ret (.int w) => .ok (.bv w .poison, o)
+      | [.ptr as (.value p), .bv 1 (.value minB), .bv 1 (.value nullUnknown), _], .ret (.int w) =>
+        let top := 2 ^ w - 1
+        let actual? : Option Nat :=
+          if as == 0 && nullUnknown == 0#1 && p.isNull dl as then some 0
+          else match mem.resolveObject? p with
+            | some mo =>
+              let a := p.addr.toNat
+              some (if mo.baseAddr ≤ a && a ≤ mo.baseAddr + mo.size then mo.baseAddr + mo.size - a else 0)
+            | none => none
+        match o.nextBitVec w with
+        | (x, o') =>
+          let v := match actual? with
+            | some n =>
+              let n := min n top
+              if minB == 1#1 then x.toNat % (n + 1) else n + x.toNat % (top - n + 1)
+            | none => x.toNat
+          .ok (.bv w (.value (BitVec.ofNat w v)), o')
+      | _, _ => .error (.staticError "llvm.objectsize expects (ptr, i1, i1, i1) and an integer result")
+  else if strHasPrefix name "llvm.masked.load" then
     some <| match argVals, retTy with
       | [ptrVal, .vector _ mask, .vector elemTy passthru], .ret (.vector len _) =>
         if dl.typeSizeInBits elemTy % 8 != 0 then

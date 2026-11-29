@@ -228,10 +228,11 @@ Python, so the statement is about exactly the IR the oracles saw. Three obligati
 each checked by `lake env lean` (kernel-checked, standard axioms only) in its own process with a
 300 s limit:
 
-* `prove`: `src ⊒ tgt` by `llvm_refine` alone: symbolic execution (`llvm_intro`,
-  `llvm_symexec`), poison elimination to pure `BitVec` goals (`llvm_bv`), then the library's
-  standard-axiom closers (`grind`, `bv_omega`, `ext; simp; grind`, if-splitting; `bv_decide` is
-  not used because it relies on `Lean.ofReduceBool`);
+* `prove`: `src ⊒ tgt` by `llvm_refine <;> bv_decide`: symbolic execution (`llvm_intro`,
+  `llvm_symexec`), poison elimination to pure `BitVec` goals (`llvm_bv`), the library's
+  standard-axiom closers (`grind`, `bv_omega`, `ext; simp; grind`, if-splitting), then `bv_decide`
+  on the goals left. A proof that needs `bv_decide` relies on `Lean.ofReduceBool` and counts as
+  `nonstandard-axioms`, reported separately from proofs by `llvm_refine` alone (`checked`);
 * `disprove-witness`: `¬ (src ⊒ tgt)` by `llvm_disprove [w…]` with Alive2's counterexample, when
   all its inputs are integers, floats or `poison`;
 * `disprove-search`: `¬ (src ⊒ tgt)` by `llvm_disprove` (our bounded witness search).
@@ -240,8 +241,9 @@ each checked by `lake env lean` (kernel-checked, standard axioms only) in its ow
 layout. Every file ends with `#print axioms`, and an obligation counts as `checked` only if it
 depends on nothing beyond `propext`, `Classical.choice` and `Quot.sound` (otherwise
 `nonstandard-axioms`). Each obligation is `checked`, `failed`, `timeout`, `translation-error` (our parser
-rejected one side) or `error`. Pairs that call non-intrinsic functions or reference globals are
-flagged `static_scope`, since the plain `⊒` statement has no module environment.
+rejected one side) or `error`. Pairs that call functions or reference globals are checked in
+their modules' environment (`⊒⟨ll_env% …⟩`; a witness may give the calls' results and the
+globals' contents Alive2 reports).
 
 A pair's verdict is `proved`, `disproved`, `unknown` (neither), `translation-error`, or
 `inconsistent` (both proved and disproved, an alarm). Against Alive2, the classes are:
