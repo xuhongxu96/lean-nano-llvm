@@ -1661,6 +1661,123 @@ theorem evalICmp_reloc_cross {k0 : AllocId} {β : AllocId → Nat} {dl : DataLay
     · cases h
   · cases h
 
+/-- The offset of `a` from `base`, modulo `2^64`. -/
+def offMod (a : BitVec 64) (base : Nat) : Nat := (a.toNat + (2 ^ 64 - base)) % 2 ^ 64
+
+/-- `eq`/`ne` of pointers into two different objects at any offsets: their relocated addresses
+`Ni + Da` and `Nj + Db` (mod `2^64`) coincide only if `Nj - Ni ≡ Da - Db`, which no disjoint
+placement inside the address space allows unless one of the two candidate differences is feasible. -/
+def icmpFar (dl : DataLayout) (objs : AssocMap AllocId MemoryObject) (pred : ICmpPred)
+    (v1 v2 : RegisterValue) : Bool :=
+  (pred == .eq || pred == .ne) &&
+  match v1, v2 with
+  | .ptr as1 (.value ⟨.concrete i, 64, a⟩), .ptr _ (.value ⟨.concrete j, 64, b⟩) =>
+    decide (dl.getIndexSizeInBits as1 = 64) && decide (i ≠ j) && decide (a ≠ b) &&
+    match objs.get? i, objs.get? j with
+    | some mi, some mj =>
+      let r := (offMod a mi.baseAddr + (2 ^ 64 - offMod b mj.baseAddr)) % 2 ^ 64
+      decide (1 ≤ mi.baseAddr ∧ mi.baseAddr + max 1 mi.size < 2 ^ 64 ∧
+        1 ≤ mj.baseAddr ∧ mj.baseAddr + max 1 mj.size < 2 ^ 64 ∧
+        ¬ (max 1 mi.size ≤ r ∧ 1 + r + max 1 mj.size < 2 ^ 64) ∧
+        ¬ (max 1 mj.size + r ≤ 2 ^ 64 ∧ 1 + (2 ^ 64 - r) + max 1 mi.size < 2 ^ 64))
+    | _, _ => false
+  | _, _ => false
+
+theorem relocPtr_offMod {k0 : AllocId} {β : AllocId → Nat} {objs : AssocMap AllocId MemoryObject}
+    {i : AllocId} {mi : MemoryObject} {a : BitVec 64} (hg : objs.get? i = some mi)
+    (h3 : mi.baseAddr < 2 ^ 64) (h4 : newBase k0 β i mi < 2 ^ 64) :
+    (relocPtr objs k0 β ⟨.concrete i, 64, a⟩).addr.toNat =
+      (newBase k0 β i mi + offMod a mi.baseAddr) % 2 ^ 64 ∧
+    (relocPtr objs k0 β ⟨.concrete i, 64, a⟩).prov = .concrete i ∧
+    (relocPtr objs k0 β ⟨.concrete i, 64, a⟩).addrWidth = 64 := by
+  have ha := a.isLt
+  by_cases hk : k0 ≤ i
+  · have hp : relocPtr objs k0 β ⟨.concrete i, 64, a⟩ =
+        ⟨.concrete i, 64, a - BitVec.ofNat 64 mi.baseAddr + BitVec.ofNat 64 (β i)⟩ := by
+      simp [relocPtr, hk, hg]
+    rw [hp]
+    simp only [newBase, if_pos hk] at h4 ⊢
+    refine ⟨?_, by simp, by simp⟩
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h3,
+      Nat.mod_eq_of_lt h4, offMod]
+    omega
+  · have hp : relocPtr objs k0 β ⟨.concrete i, 64, a⟩ = ⟨.concrete i, 64, a⟩ := by
+      simp [relocPtr, hk]
+    rw [hp]
+    simp only [newBase, if_neg hk]
+    refine ⟨?_, by simp, by simp⟩
+    simp only [offMod]
+    omega
+
+theorem evalICmp_reloc_far {k0 : AllocId} {β : AllocId → Nat} {dl : DataLayout}
+    {objs : AssocMap AllocId MemoryObject} {pred : ICmpPred} {v1 v2 : RegisterValue}
+    (h : icmpFar dl objs pred v1 v2 = true) (hd : RelocDisj k0 β objs)
+    (hv : ∀ id mo, objs.get? id = some mo → k0 ≤ id → 1 ≤ β id ∧ β id + max 1 mo.size < 2 ^ 64) :
+    evalICmpScalarPure dl false pred (relocV objs k0 β v1) (relocV objs k0 β v2) =
+      evalICmpScalarPure dl false pred v1 v2 := by
+  unfold icmpFar at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+  obtain ⟨hp, h⟩ := h
+  have hpu : icmpPredUnsigned pred = true := by rcases hp with rfl | rfl <;> rfl
+  split at h
+  · rename_i as1 i a as2 j b
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨hidx, hij⟩, hab⟩, h⟩ := h
+    split at h
+    · rename_i mi mj hgi hgj
+      simp only [decide_eq_true_eq] at h
+      obtain ⟨hi1, hi2, hj1, hj2, hn1, hn2⟩ := h
+      -- the new bases are valid placements
+      have nb : ∀ id mo, objs.get? id = some mo → 1 ≤ mo.baseAddr → mo.baseAddr + max 1 mo.size < 2 ^ 64 →
+          1 ≤ newBase k0 β id mo ∧ newBase k0 β id mo + max 1 mo.size < 2 ^ 64 := by
+        intro id mo hg h1 h2
+        simp only [newBase]; split
+        · exact hv id mo hg (by assumption)
+        · exact ⟨h1, h2⟩
+      obtain ⟨ni1, ni2⟩ := nb i mi hgi hi1 hi2
+      obtain ⟨nj1, nj2⟩ := nb j mj hgj hj1 hj2
+      have hdn := hd i j mi mj hgi hgj hij
+      have mi1 : mi.baseAddr < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hi2
+      have mj1 : mj.baseAddr < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hj2
+      have ni3 : newBase k0 β i mi < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) ni2
+      have nj3 : newBase k0 β j mj < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) nj2
+      obtain ⟨ra, rpa, rwa⟩ := relocPtr_offMod (β := β) (a := a) hgi mi1 ni3
+      obtain ⟨rb, rpb, rwb⟩ := relocPtr_offMod (β := β) (a := b) hgj mj1 nj3
+      simp only [relocV]
+      have eta : ∀ (q : Pointer) (x : Nat) (i : AllocId), q.addr.toNat = x → q.prov = .concrete i →
+          q.addrWidth = 64 → x < 2 ^ 64 → q = ⟨.concrete i, 64, BitVec.ofNat 64 x⟩ := by
+        intro q x i h1 h2 h3 h4
+        obtain ⟨qp, qw, qa⟩ := q
+        simp only at h1 h2 h3
+        subst h2 h3
+        congr 1
+        apply BitVec.eq_of_toNat_eq
+        rw [h1, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h4]
+      rw [eta _ _ _ ra rpa rwa (Nat.mod_lt _ (by decide)), eta _ _ _ rb rpb rwb (Nat.mod_lt _ (by decide)),
+        evalICmp_ptr_toNat hpu hidx]
+      erw [evalICmp_ptr_toNat hpu hidx]
+      rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_mod, Nat.mod_mod]
+      have hda : offMod a mi.baseAddr < 2 ^ 64 := Nat.mod_lt _ (by decide)
+      have hdb : offMod b mj.baseAddr < 2 ^ 64 := Nat.mod_lt _ (by decide)
+      have hne' : (newBase k0 β i mi + offMod a mi.baseAddr) % 2 ^ 64 ≠
+          (newBase k0 β j mj + offMod b mj.baseAddr) % 2 ^ 64 := by
+        intro heq
+        have hsi : 1 ≤ max 1 mi.size := Nat.le_max_left _ _
+        have hsj : 1 ≤ max 1 mj.size := Nat.le_max_left _ _
+        generalize offMod a mi.baseAddr = Da at heq hda hn1 hn2
+        generalize offMod b mj.baseAddr = Db at heq hdb hn1 hn2
+        generalize newBase k0 β i mi = Ni at heq ni1 ni2 hdn
+        generalize newBase k0 β j mj = Nj at heq nj1 nj2 hdn
+        generalize max 1 mi.size = Si at ni2 hdn hn1 hn2 hsi
+        generalize max 1 mj.size = Sj at nj2 hdn hn1 hn2 hsj
+        omega
+      have hne : a.toNat ≠ b.toNat := fun h => hab (BitVec.eq_of_toNat_eq h)
+      have e1 := beq_false_of_ne hne'
+      have e2 : (a.toNat == b.toNat) = false := beq_false_of_ne hne
+      rcases hp with rfl | rfl <;> simp only [cmpNat, bne, e1, e2]
+    · cases h
+  · cases h
+
 /-! ## Section 6: Certificates by Reflection
 
 Each step kind has a checker, evaluated by the kernel on the interpreter's (concrete)
@@ -2312,7 +2429,8 @@ def icmpCheck (k0 : AllocId) (c : Config) : Bool :=
         match evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 default with
         | .ok (v1, v2, _, _) =>
           (icmpSafe k0 st.dataLayout st.memory.objects pred v1 v2 ||
-            icmpCross st.dataLayout st.memory.objects pred v1 v2) &&
+            icmpCross st.dataLayout st.memory.objects pred v1 v2 ||
+            icmpFar st.dataLayout st.memory.objects pred v1 v2) &&
           (st.memory.objects.entries.all fun e =>
             decide (1 <<< st.dataLayout.getAddressSizeInBits e.2.addrSpace ≤ 2 ^ 64))
         | .error _ => false
@@ -2382,6 +2500,13 @@ theorem icmpCross_ptrs {dl objs pred v1 v2} (h : icmpCross dl objs pred v1 v2 = 
   · exact ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩⟩
   · simp at h
 
+theorem icmpFar_ptrs {dl objs pred v1 v2} (h : icmpFar dl objs pred v1 v2 = true) :
+    (∃ as p, v1 = .ptr as p) ∧ (∃ as p, v2 = .ptr as p) := by
+  unfold icmpFar at h
+  split at h
+  · exact ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩⟩
+  · simp at h
+
 theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c = true)
     (hops : ∀ o β n, icmpOpsR k0 β n o c = icmpOpsE k0 β n o c)
     (hK : ∀ o β n, (icmpKR k0 β n o c).1 = none ∧
@@ -2410,9 +2535,10 @@ theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c 
             (by simpa [relocFrame] using hcode) (hops o β n)]
           congr 1
           have hptrs : (∃ as p, v1 = .ptr as p) ∧ (∃ as p, v2 = .ptr as p) := by
-            rcases hsafe with h | h
+            rcases hsafe with (h | h) | h
             · exact icmpSafe_ptrs h
             · exact icmpCross_ptrs h
+            · exact icmpFar_ptrs h
           obtain ⟨⟨as1, p1, rfl⟩, ⟨as2, p2, rfl⟩⟩ := hptrs
           simp only [relocV_ptr, liftBinaryPure]
           rw [← relocV_ptr, ← relocV_ptr]
@@ -2423,9 +2549,14 @@ theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c 
             have hm := Nat.le_max_right 1 mo.size
             simp only at hv1 hv2 hv3 hb
             exact ⟨hv3, by omega⟩
-          rcases hsafe with h | h
+          rcases hsafe with (h | h) | h
           · exact evalICmp_reloc h hvb
           · exact evalICmp_reloc_cross h hv.2 hvb
+          · exact evalICmp_reloc_far h hv.2 (fun id mo hg hk => by
+              obtain ⟨hv1, hv2, hv3⟩ := hv.1 (id, mo) (AssocMap.mem_entries_of_get? _ hg) hk
+              have hb := hbits (id, mo) (AssocMap.mem_entries_of_get? _ hg)
+              simp only at hv1 hv2 hv3 hb
+              exact ⟨hv3, by omega⟩)
         · cases h
       · cases h
     · cases h
