@@ -483,7 +483,9 @@ by the outcome of running it with the executable interpreter, certified in the k
 without emitting events. This handles any instruction on the target side. Returns `false` (goal
 unchanged) if the run neither aborts nor halts silently with a quotable value. -/
 private def replaceTargetByExecution (tgtExpr argsExpr : Expr) : TacticM Bool :=
-  withTheReader Core.Context (fun ctx => { ctx with maxRecDepth := max ctx.maxRecDepth 100000 }) do
+  withTheReader Core.Context (fun ctx =>
+    -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
+    { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
   let tgt ← evalDefn tgtExpr
   let args ← evalArgs argsExpr
   let cfg : SemanticsConfig := .modern
@@ -570,7 +572,9 @@ close the goal `¬ Config.IsRefinedBy ids cX cY`, where `cY` is `.ub _` or `.hal
 the independence of each step, so every instruction is supported. Returns `false` (goal unchanged)
 if the source run takes a choice, emits an event, or does not stop. -/
 private def certifySourceByExecution (srcExpr argsExpr : Expr) : TacticM Bool :=
-  withTheReader Core.Context (fun ctx => { ctx with maxRecDepth := max ctx.maxRecDepth 100000 }) do
+  withTheReader Core.Context (fun ctx =>
+    -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
+    { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
   let some (cX, cY) ← getNotRefinedConfigs | do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK source-no-goal"
       return false
@@ -713,21 +717,27 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
 kernel-checked with the placement `β`, the bump pointer `n` and the oracle free variables. Returns
 `false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
 private def certifySourceByRelocation (srcExpr argsExpr : Expr) : TacticM Bool :=
-  withTheReader Core.Context (fun ctx => { ctx with maxRecDepth := max ctx.maxRecDepth 100000 }) do
-  let some (cX, cY) ← getNotRefinedConfigs | return false
+  withTheReader Core.Context (fun ctx =>
+    -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
+    { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
+  let dbg (m : MessageData) : TacticM Unit := do
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m
+  let some (cX, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK reloc-no-goal"; return false
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg : SemanticsConfig := .modern
   let c0 := initCallConfig cfg .default64LE {} ∅ ∅ src args
   let k0 := c0.nextAllocId!
-  let n0 := c0.nextAddr!
-  if !(c0.noObjsFromB k0) then return false
+  let startDisj := match c0 with | .running st => objsDisjB st.memory.objects | _ => true
+  if !(c0.noObjsFromB k0 && startCheck k0 c0 && startDisj) then
+    dbg m!"DTSTUCK reloc-initial-objects"; return false
   let (kinds, final) ← match classifyRelocRun k0 c0 cfg.maxSteps with
     | .ok r => pure r
     | .error why =>
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
       return false
-  let some (vX, _) := (match final with | .halted v m => some (v, m) | _ => none) | return false
+  let some (vX, _) := (match final with | .halted v m => some (v, m) | _ => none) | do
+    dbg m!"DTSTUCK reloc-final-not-halted"; return false
   let s ← saveState
   try
     let natTy := mkConst ``Nat
@@ -834,31 +844,47 @@ private def certifySourceByRelocation (srcExpr argsExpr : Expr) : TacticM Bool :
     let mXE := mkApp (mkConst ``Semantics.Config.haltedMem!) finE
     let haltE := mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
     let hfin ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) cfgTy finE haltE) (mkApp2 (mkConst ``Eq.refl [1]) cfgTy haltE)
+    dbg m!"DTSTEP reloc-hfin"
     let zeroβ ← withLocalDeclD `i (mkConst ``AllocId) fun i => mkLambdaFVars #[i] (mkNatLit 0)
-    let idE := mkApp4 (mkConst ``relocCfg) k0E zeroβ (mkNatLit n0) cX
-    let hid ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) cfgTy idE cX) (mkApp2 (mkConst ``Eq.refl [1]) cfgTy cX)
-    let hv := mkAppN (mkConst ``Semantics.Config.relocValid_of_noObjs) #[k0E, zeroβ, cX, reflTrue]
+    let n0E := mkApp (mkConst ``Semantics.Config.nextAddr!) cX
+    let hid := mkAppN (mkConst ``relocCfg_self_of_check) #[k0E, zeroβ, cX, reflTrue]
+    let hv := mkAppN (mkConst ``Semantics.Config.relocValid_of_noObjs) #[k0E, zeroβ, cX, reflTrue, reflTrue]
+    dbg m!"DTSTEP reloc-hid"
     let cYw ← whnfR cY
-    let stx (e : Expr) : TacticM Term := Term.exprToSyntax e
-    let (certS, hfinS, hidS, hvS) := (← stx cert, ← stx hfin, ← stx hid, ← stx hv)
-    if cYw.isAppOf ``Semantics.Config.ub then
-      evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_relocRun_ub $certS $hfinS $hidS $hvS))
-    else
-      let rvTy := mkConst ``RegisterValue
-      let hfix ← withLocalDeclD `β betaTy fun β => do
-        mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
-      let hfixT ← withLocalDeclD `β betaTy fun β => do
-        mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
-          (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
-      let hfixE ← kernelTheorem hfixT hfix
-      let vYE := cYw.getArg! 0
-      let hb ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
-          (mkApp2 (mkConst ``scalarRefinesB) vXE vYE) (mkConst ``Bool.false))
-        (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.false))
-      let hne := mkApp3 (mkConst ``not_isRefinedBy_of_scalarRefinesB) vXE vYE hb
-      let (hfixS, hneS) := (← stx hfixE, ← stx hne)
-      evalTactic (← `(tactic|
-        exact Config.IsRefinedBy.not_of_relocRun_halted $certS $hfinS $hidS $hvS $hfixS $hneS))
+    dbg m!"DTSTEP reloc-cY"
+    -- the closing term, with every argument explicit and the goal's own terms: kernel-checked
+    -- against the goal, so the elaborator never unfolds the configurations
+    let goalTy ← instantiateMVars (← getMainTarget)
+    let idsE := goalTy.appArg!.getArg! 0
+    let closing ← if cYw.isAppOf ``Semantics.Config.ub then
+        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_ub)
+          #[idsE, k0E, mkNatLit m, cX, vXE, mXE, n0E, cYw.getArg! 0, cert, hfin, hid, hv])
+      else do
+        let rvTy := mkConst ``RegisterValue
+        let hfix ← withLocalDeclD `β betaTy fun β => do
+          mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
+        let hfixT ← withLocalDeclD `β betaTy fun β => do
+          mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
+            (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
+        let hfixE ← kernelTheorem hfixT hfix
+        let vYE := cYw.getArg! 0
+        let hb ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+            (mkApp2 (mkConst ``scalarRefinesB) vXE vYE) (mkConst ``Bool.false))
+          (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.false))
+        let hne := mkApp3 (mkConst ``not_isRefinedBy_of_scalarRefinesB) vXE vYE hb
+        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_halted)
+          #[idsE, k0E, mkNatLit m, cX, vXE, vYE, mXE, cYw.getArg! 1, n0E,
+            cert, hfin, hid, hv, hfixE, hne])
+    dbg m!"DTSTEP reloc-closing"
+    -- abstract the local hypotheses the goal mentions, so the theorem is closed
+    let fvs := (collectFVars (collectFVars {} goalTy) closing).fvarIds
+    let lctx ← (← getMainGoal).withContext getLCtx
+    let xs := (lctx.getFVarIds.filter fvs.contains).map mkFVar
+    let pf0 ← (← getMainGoal).withContext do
+      kernelTheorem (← mkForallFVars xs goalTy) (← mkLambdaFVars xs closing)
+    let pf := mkAppN pf0 xs
+    (← getMainGoal).assign pf
+    replaceMainGoal []
     return (← getGoals).isEmpty
   catch e =>
     restoreState s

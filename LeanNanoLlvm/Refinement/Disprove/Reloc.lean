@@ -90,9 +90,19 @@ def RelocValid (k0 : AllocId) (β : AllocId → Nat) (dl : DataLayout)
     β e.1 + max 1 e.2.size < 1 <<< dl.getAddressSizeInBits e.2.addrSpace ∧
     1 ≤ β e.1
 
-/-- `RelocValid` for a configuration (no condition once it has stopped). -/
+/-- An object's base address after relocation. -/
+def newBase (k0 : AllocId) (β : AllocId → Nat) (id : AllocId) (mo : MemoryObject) : Nat :=
+  if k0 ≤ id then β id else mo.baseAddr
+
+/-- The objects stay pairwise disjoint after relocation (as `AllocSpec` placed them). -/
+def RelocDisj (k0 : AllocId) (β : AllocId → Nat) (objs : AssocMap AllocId MemoryObject) : Prop :=
+  ∀ i j mi mj, objs.get? i = some mi → objs.get? j = some mj → i ≠ j →
+    newBase k0 β i mi + max 1 mi.size ≤ newBase k0 β j mj ∨
+    newBase k0 β j mj + max 1 mj.size ≤ newBase k0 β i mi
+
+/-- `RelocValid` and `RelocDisj` for a configuration (no condition once it has stopped). -/
 def _root_.LeanNanoLlvm.Semantics.Config.relocValid (k0 : AllocId) (β : AllocId → Nat) : Config → Prop
-  | .running st => RelocValid k0 β st.dataLayout st.memory.objects
+  | .running st => RelocValid k0 β st.dataLayout st.memory.objects ∧ RelocDisj k0 β st.memory.objects
   | _ => True
 
 /-- The address-relevant shape of an object table. -/
@@ -126,10 +136,36 @@ def _root_.LeanNanoLlvm.Semantics.Config.noObjsFromB (k0 : AllocId) : Config →
   | .running st => st.memory.objects.entries.all fun e => decide (e.1 < k0)
   | _ => true
 
+/-- The objects of a table are pairwise disjoint (decidable, for the start of a run). -/
+def objsDisjB (objs : AssocMap AllocId MemoryObject) : Bool :=
+  objs.entries.all fun e1 => objs.entries.all fun e2 =>
+    match objs.get? e1.1, objs.get? e2.1 with
+    | some m1, some m2 => decide (e1.1 = e2.1) ||
+        decide (m1.baseAddr + max 1 m1.size ≤ m2.baseAddr ∨ m2.baseAddr + max 1 m2.size ≤ m1.baseAddr)
+    | _, _ => true
+
+theorem RelocDisj.of_none {k0 β} {objs : AssocMap AllocId MemoryObject}
+    (h : (objs.entries.all fun e => decide (e.1 < k0)) = true) (hd : objsDisjB objs = true) :
+    RelocDisj k0 β objs := by
+  intro i j mi mj hi hj hne
+  have hei := AssocMap.mem_entries_of_get? _ hi
+  have hej := AssocMap.mem_entries_of_get? _ hj
+  have ki := List.all_eq_true.mp h _ hei
+  have kj := List.all_eq_true.mp h _ hej
+  simp only [decide_eq_true_eq] at ki kj
+  have := List.all_eq_true.mp (List.all_eq_true.mp hd _ hei) _ hej
+  simp only [hi, hj, Bool.or_eq_true, decide_eq_true_eq] at this
+  simp only [newBase, if_neg (Nat.not_le.mpr ki), if_neg (Nat.not_le.mpr kj)]
+  rcases this with h | h
+  · exact absurd h hne
+  · exact h
+
 theorem _root_.LeanNanoLlvm.Semantics.Config.relocValid_of_noObjs {k0 β} {c : Config}
-    (h : c.noObjsFromB k0 = true) : c.relocValid k0 β := by
+    (h : c.noObjsFromB k0 = true)
+    (hd : (match c with | .running st => objsDisjB st.memory.objects | _ => true) = true) :
+    c.relocValid k0 β := by
   cases c with
-  | running st => exact RelocValid.of_none h
+  | running st => exact ⟨RelocValid.of_none h, RelocDisj.of_none h hd⟩
   | _ => trivial
 
 /-! ## Section 2: Certified Relocated Runs -/
@@ -273,9 +309,39 @@ def geometryKept (c d : Config) : Bool :=
   match c, d with
   | .running s, .running s' =>
     decide (s'.dataLayout = s.dataLayout) &&
-      (objGeometry s'.memory.objects).all (fun g => (objGeometry s.memory.objects).contains g)
+      (objGeometry s'.memory.objects).all (fun g => (objGeometry s.memory.objects).contains g) &&
+      (s'.memory.objects.entries.all fun e =>
+        match s'.memory.objects.get? e.1, s.memory.objects.get? e.1 with
+        | some a, some b => decide (a.baseAddr = b.baseAddr ∧ a.size = b.size)
+        | none, _ => true
+        | some _, none => false)
   | _, .running _ => false
   | _, _ => true
+
+theorem RelocDisj.of_kept {k0 β} {objs objs' : AssocMap AllocId MemoryObject}
+    (hk : (objs'.entries.all fun e =>
+        match objs'.get? e.1, objs.get? e.1 with
+        | some a, some b => decide (a.baseAddr = b.baseAddr ∧ a.size = b.size)
+        | none, _ => true
+        | some _, none => false) = true)
+    (h : RelocDisj k0 β objs) : RelocDisj k0 β objs' := by
+  have back : ∀ i mi, objs'.get? i = some mi → ∃ mo, objs.get? i = some mo ∧
+      mi.baseAddr = mo.baseAddr ∧ mi.size = mo.size := by
+    intro i mi hi
+    have := List.all_eq_true.mp hk _ (AssocMap.mem_entries_of_get? _ hi)
+    simp only [hi] at this
+    cases ho : objs.get? i with
+    | none => simp [ho] at this
+    | some mo =>
+      simp only [ho, decide_eq_true_eq] at this
+      exact ⟨mo, rfl, this.1, this.2⟩
+  intro i j mi mj hi hj hne
+  obtain ⟨a, ha, hab, has⟩ := back i mi hi
+  obtain ⟨b, hb, hbb, hbs⟩ := back j mj hj
+  have := h i j a b ha hb hne
+  simp only [newBase] at this ⊢
+  rw [hab, has, hbb, hbs]
+  exact this
 
 theorem _root_.LeanNanoLlvm.Semantics.Config.relocValid_of_geometryKept {k0 β} {c d : Config} (h : geometryKept c d = true)
     (hv : c.relocValid k0 β) : d.relocValid k0 β := by
@@ -283,9 +349,11 @@ theorem _root_.LeanNanoLlvm.Semantics.Config.relocValid_of_geometryKept {k0 β} 
   | running s' =>
     cases c with
     | running s =>
-      simp only [geometryKept, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-        List.contains_iff_mem] at h
-      exact RelocValid.of_geometry h.1 h.2 hv
+      simp only [geometryKept, Bool.and_eq_true] at h
+      obtain ⟨⟨h1, h2⟩, h3⟩ := h
+      simp only [decide_eq_true_eq] at h1
+      simp only [List.all_eq_true, List.contains_iff_mem] at h2
+      exact ⟨RelocValid.of_geometry h1 h2 hv.1, RelocDisj.of_kept h3 hv.2⟩
     | _ => simp [geometryKept] at h
   | _ => trivial
 
@@ -734,16 +802,54 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
       refine ⟨rfl, placeAt β obj.allocId obj'.baseAddr, mem''.nextAddr, ?_, ?_⟩
       · -- the extended placement is valid
         rw [hsh.mem'_eq]
-        intro e he hke
-        rcases AssocMap.mem_insert_entries _ _ _ e he with rfl | ⟨hne, hold⟩
-        · have h1 := hspec.addr_aligned
-          have h2 := hspec.addr_in_space
-          have h3 := hspec.addr_pos
-          simp only [placeAt, if_true, hsh.align_eq, hsh.size_eq, hsh.as_eq]
-          exact ⟨by rw [Nat.max_eq_right (Nat.le_max_left 1 _)]; exact h1, h2, h3⟩
-        · have := hv e hold hke
-          simp only [placeAt, if_neg hne]
-          exact this
+        refine ⟨?_, ?_⟩
+        · intro e he hke
+          rcases AssocMap.mem_insert_entries _ _ _ e he with rfl | ⟨hne, hold⟩
+          · have h1 := hspec.addr_aligned
+            have h2 := hspec.addr_in_space
+            have h3 := hspec.addr_pos
+            simp only [placeAt, if_true, hsh.align_eq, hsh.size_eq, hsh.as_eq]
+            exact ⟨by rw [Nat.max_eq_right (Nat.le_max_left 1 _)]; exact h1, h2, h3⟩
+          · have := hv.1 e hold hke
+            simp only [placeAt, if_neg hne]
+            exact this
+        · -- the new object is disjoint from every object (`AllocSpec.disjoint`), the others are
+          have hnb : ∀ j mj, j ≠ obj.allocId →
+              newBase k0 (placeAt β obj.allocId obj'.baseAddr) j mj = newBase k0 β j mj := by
+            intro j mj hj; simp [newBase, placeAt, hj]
+          have hnew : newBase k0 (placeAt β obj.allocId obj'.baseAddr) obj.allocId obj = obj'.baseAddr := by
+            simp [newBase, placeAt, hk]
+          have hdis : ∀ j mj, mem.objects.get? j = some mj →
+              obj'.baseAddr + max 1 obj.size ≤ newBase k0 β j mj ∨
+              newBase k0 β j mj + max 1 mj.size ≤ obj'.baseAddr := by
+            intro j mj hj
+            have := hspec.disjoint j { mj with baseAddr := newBase k0 β j mj } (by
+              simp only [relocMem, relocObjs, AssocMap.get?_mapVals, hj, Option.map_some]
+              simp only [newBase]; split <;> rfl)
+            simp only at this
+            simpa [hsh.size_eq] using this
+          intro i j mi mj hi hj hne
+          simp only [MachineState.withFramesAndMemory, AssocMap.get?_insert] at hi hj
+          by_cases hio : obj.allocId = i
+          · subst hio
+            simp only [beq_self_eq_true, if_true, Option.some.injEq] at hi
+            subst hi
+            have hjo : (obj.allocId == j) = false := beq_false_of_ne hne
+            simp only [hjo, Bool.false_eq_true, if_false] at hj
+            rw [hnew, hnb j mj (Ne.symm hne)]
+            exact hdis j mj hj
+          · have hio' : (obj.allocId == i) = false := beq_false_of_ne hio
+            simp only [hio', Bool.false_eq_true, if_false] at hi
+            by_cases hjo : obj.allocId = j
+            · subst hjo
+              simp only [beq_self_eq_true, if_true, Option.some.injEq] at hj
+              subst hj
+              rw [hnew, hnb i mi (Ne.symm hio)]
+              exact (hdis i mi hi).symm
+            · have hjo' : (obj.allocId == j) = false := beq_false_of_ne hjo
+              simp only [hjo', Bool.false_eq_true, if_false] at hj
+              rw [hnb i mi (Ne.symm hio), hnb j mj (Ne.symm hjo)]
+              exact hv.2 i j mi mj hi hj hne
       · -- the successor is the relocated interpreter successor
         simp only [finishRegInstr, relocCfg, MachineState.withFramesAndMemory, Config.erase,
           List.map_cons, Config.running.injEq, MachineState.mk.injEq]
@@ -1029,14 +1135,14 @@ theorem RelocStep.of_access {k0 : AllocId} {st : MachineState}
       (execStep o (.running (relocSt k0 β n st))).2.1.erase =
         (execStep default (.running (relocSt k0 β n st))).2.1.erase := by
     intro o
-    obtain ⟨a1, a2⟩ := hex o β n hne hv
-    obtain ⟨b1, b2⟩ := hex default β n hne hv
+    obtain ⟨a1, a2⟩ := hex o β n hne hv.1
+    obtain ⟨b1, b2⟩ := hex default β n hne hv.1
     rw [relocCfg_running] at a1 a2 b1 b2
     exact ⟨a1.trans b1.symm, a2.trans b2.symm⟩
   have hcf' := hcf β n
   rw [relocCfg_running] at hcf'
   obtain ⟨h1, h2⟩ := Step.det_of_exec hcf' hind hs
-  obtain ⟨b1, b2⟩ := hex default β n hne hv
+  obtain ⟨b1, b2⟩ := hex default β n hne hv.1
   rw [relocCfg_running] at b1 b2
   exact ⟨h1.trans b1, β, n, Config.relocValid_of_geometryKept hgeo hv, h2.trans b2⟩
 
@@ -1464,6 +1570,96 @@ theorem evalICmp_reloc {k0 : AllocId} {β : AllocId → Nat} {dl : DataLayout}
       congr 1; exact cmpNat_shift hp ⟨by omega, by omega, by omega⟩
   · cases h
 
+
+/-- `eq`/`ne` of pointers into two different objects (moved or not): never equal on any placement
+if both are strictly inside their objects or both one past their ends (disjoint objects can share
+neither an inner address nor an end). -/
+def icmpCross (dl : DataLayout) (objs : AssocMap AllocId MemoryObject) (pred : ICmpPred)
+    (v1 v2 : RegisterValue) : Bool :=
+  (pred == .eq || pred == .ne) &&
+  match v1, v2 with
+  | .ptr as1 (.value ⟨.concrete i, 64, a⟩), .ptr _ (.value ⟨.concrete j, 64, b⟩) =>
+    decide (dl.getIndexSizeInBits as1 = 64) && decide (i ≠ j) &&
+    match objs.get? i, objs.get? j with
+    | some mi, some mj =>
+      decide (mi.baseAddr ≤ a.toNat ∧ a.toNat ≤ mi.baseAddr + mi.size ∧ mi.baseAddr + mi.size < 2 ^ 64 ∧
+        mj.baseAddr ≤ b.toNat ∧ b.toNat ≤ mj.baseAddr + mj.size ∧ mj.baseAddr + mj.size < 2 ^ 64 ∧
+        (mi.baseAddr + max 1 mi.size ≤ mj.baseAddr ∨ mj.baseAddr + max 1 mj.size ≤ mi.baseAddr) ∧
+        ((a.toNat - mi.baseAddr < max 1 mi.size ∧ b.toNat - mj.baseAddr < max 1 mj.size) ∨
+         (a.toNat - mi.baseAddr = mi.size ∧ b.toNat - mj.baseAddr = mj.size ∧ 1 ≤ mi.size ∧ 1 ≤ mj.size)))
+    | _, _ => false
+  | _, _ => false
+
+/-- A pointer into an object of the table, moved or not, is at the object's new base plus its
+offset. -/
+theorem relocPtr_newBase {k0 : AllocId} {β : AllocId → Nat} {objs : AssocMap AllocId MemoryObject}
+    {i : AllocId} {mi : MemoryObject} {a : BitVec 64} (hg : objs.get? i = some mi)
+    (h1 : mi.baseAddr ≤ a.toNat) (h2 : newBase k0 β i mi + (a.toNat - mi.baseAddr) < 2 ^ 64)
+    (h3 : mi.baseAddr < 2 ^ 64) (h4 : newBase k0 β i mi < 2 ^ 64) :
+    relocPtr objs k0 β ⟨.concrete i, 64, a⟩ =
+      ⟨.concrete i, 64, BitVec.ofNat 64 (newBase k0 β i mi + (a.toNat - mi.baseAddr))⟩ := by
+  simp only [relocPtr]
+  by_cases hk : k0 ≤ i
+  · simp only [hk, if_true, hg]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp only [newBase, if_pos hk] at h2 h4 ⊢
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h3,
+      Nat.mod_eq_of_lt h4, Nat.mod_eq_of_lt h2]
+    omega
+  · simp only [hk, if_false]
+    congr 1
+    apply BitVec.eq_of_toNat_eq
+    simp only [newBase, if_neg hk] at h2 ⊢
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt h2]
+    omega
+
+theorem evalICmp_reloc_cross {k0 : AllocId} {β : AllocId → Nat} {dl : DataLayout}
+    {objs : AssocMap AllocId MemoryObject} {pred : ICmpPred} {v1 v2 : RegisterValue}
+    (h : icmpCross dl objs pred v1 v2 = true) (hd : RelocDisj k0 β objs)
+    (hv : ∀ id mo, objs.get? id = some mo → k0 ≤ id → 1 ≤ β id ∧ β id + mo.size < 2 ^ 64) :
+    evalICmpScalarPure dl false pred (relocV objs k0 β v1) (relocV objs k0 β v2) =
+      evalICmpScalarPure dl false pred v1 v2 := by
+  unfold icmpCross at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+  obtain ⟨hp, h⟩ := h
+  have hpu : icmpPredUnsigned pred = true := by rcases hp with rfl | rfl <;> rfl
+  split at h
+  · rename_i as1 i a as2 j b
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨hidx, hij⟩, h⟩ := h
+    split at h
+    · rename_i mi mj hgi hgj
+      simp only [decide_eq_true_eq] at h
+      obtain ⟨ha1, ha2, ha3, hb1, hb2, hb3, hdis, hpos⟩ := h
+      -- the new bases fit
+      have nb : ∀ id mo, objs.get? id = some mo → mo.baseAddr + mo.size < 2 ^ 64 →
+          newBase k0 β id mo + mo.size < 2 ^ 64 := by
+        intro id mo hg hs
+        simp only [newBase]; split
+        · exact (hv id mo hg (by assumption)).2
+        · exact hs
+      have ni := nb i mi hgi ha3
+      have nj := nb j mj hgj hb3
+      simp only [relocV]
+      rw [relocPtr_newBase hgi ha1 (by omega) (by omega) (by omega),
+        relocPtr_newBase hgj hb1 (by omega) (by omega) (by omega),
+        evalICmp_ptr_toNat hpu hidx]
+      erw [evalICmp_ptr_toNat hpu hidx]
+      have hlt1 : newBase k0 β i mi + (a.toNat - mi.baseAddr) < 2 ^ 64 := by omega
+      have hlt2 : newBase k0 β j mj + (b.toNat - mj.baseAddr) < 2 ^ 64 := by omega
+      rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt1, Nat.mod_eq_of_lt hlt2]
+      have hdn := hd i j mi mj hgi hgj hij
+      -- neither the original nor the relocated addresses coincide
+      have hne' : newBase k0 β i mi + (a.toNat - mi.baseAddr) ≠ newBase k0 β j mj + (b.toNat - mj.baseAddr) := by
+        omega
+      have hne : a.toNat ≠ b.toNat := by omega
+      have e1 : (newBase k0 β i mi + (a.toNat - mi.baseAddr) == newBase k0 β j mj + (b.toNat - mj.baseAddr)) = false :=
+        beq_false_of_ne hne'
+      have e2 : (a.toNat == b.toNat) = false := beq_false_of_ne hne
+      rcases hp with rfl | rfl <;> simp only [cmpNat, bne, e1, e2]
+    · cases h
+  · cases h
 
 /-! ## Section 6: Certificates by Reflection
 
@@ -2048,7 +2244,7 @@ theorem RelocStep.gep_of_check {k0 : AllocId} {c : Config} (h : gepCheck k0 c = 
               simp only [gepKR, hfr, hcode, hreg, hiv] at hK
               simp only [gepIdxR, gepIdxE, hfr, hcode, hiv] at hidxR
               refine RelocStep.of_eq _ rfl (fun o β n hv => ?_) hK hcf hgeo
-              obtain ⟨hv1, hv2, _⟩ := hv (id, mo) (AssocMap.mem_entries_of_get? _ hget) hk
+              obtain ⟨hv1, hv2, _⟩ := hv.1 (id, mo) (AssocMap.mem_entries_of_get? _ hget) hk
               have hβs : β id + mo.size < 2 ^ 64 := by
                 have := Nat.le_max_right 1 mo.size
                 simp only at hv1 hv2
@@ -2115,7 +2311,8 @@ def icmpCheck (k0 : AllocId) (c : Config) : Bool :=
       | (_, .icmp false pred ty e1 e2) :: _ =>
         match evalOps2 st.dataLayout st.config frame.registers st.memory ty e1 e2 default with
         | .ok (v1, v2, _, _) =>
-          icmpSafe k0 st.dataLayout st.memory.objects pred v1 v2 &&
+          (icmpSafe k0 st.dataLayout st.memory.objects pred v1 v2 ||
+            icmpCross st.dataLayout st.memory.objects pred v1 v2) &&
           (st.memory.objects.entries.all fun e =>
             decide (1 <<< st.dataLayout.getAddressSizeInBits e.2.addrSpace ≤ 2 ^ 64))
         | .error _ => false
@@ -2178,6 +2375,13 @@ theorem icmpSafe_ptrs {k0 dl objs pred v1 v2} (h : icmpSafe k0 dl objs pred v1 v
   · exact ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩⟩
   · simp at h
 
+theorem icmpCross_ptrs {dl objs pred v1 v2} (h : icmpCross dl objs pred v1 v2 = true) :
+    (∃ as p, v1 = .ptr as p) ∧ (∃ as p, v2 = .ptr as p) := by
+  unfold icmpCross at h
+  split at h
+  · exact ⟨⟨_, _, rfl⟩, ⟨_, _, rfl⟩⟩
+  · simp at h
+
 theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c = true)
     (hops : ∀ o β n, icmpOpsR k0 β n o c = icmpOpsE k0 β n o c)
     (hK : ∀ o β n, (icmpKR k0 β n o c).1 = none ∧
@@ -2194,7 +2398,7 @@ theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c 
       · rename_i iid pred ty e1 e2 rest hcode
         split at h
         · rename_i v1 v2 m2v o2v hev
-          simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+          simp only [Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true, decide_eq_true_eq] at h
           obtain ⟨hsafe, hbits⟩ := h
           simp only [icmpKR, hfr, hcode, hev] at hK
           simp only [icmpOpsR, icmpOpsE, hfr, hcode, hev] at hops
@@ -2205,19 +2409,89 @@ theorem RelocStep.icmp_of_check {k0 : AllocId} {c : Config} (h : icmpCheck k0 c 
             (callers := callers.map (relocFrame st.memory.objects k0 β)) (by simp [relocSt, hfr])
             (by simpa [relocFrame] using hcode) (hops o β n)]
           congr 1
-          obtain ⟨⟨as1, p1, rfl⟩, ⟨as2, p2, rfl⟩⟩ := icmpSafe_ptrs hsafe
+          have hptrs : (∃ as p, v1 = .ptr as p) ∧ (∃ as p, v2 = .ptr as p) := by
+            rcases hsafe with h | h
+            · exact icmpSafe_ptrs h
+            · exact icmpCross_ptrs h
+          obtain ⟨⟨as1, p1, rfl⟩, ⟨as2, p2, rfl⟩⟩ := hptrs
           simp only [relocV_ptr, liftBinaryPure]
           rw [← relocV_ptr, ← relocV_ptr]
-          exact evalICmp_reloc hsafe (fun id mo hg hk => by
-            obtain ⟨hv1, hv2, hv3⟩ := hv (id, mo) (AssocMap.mem_entries_of_get? _ hg) hk
+          have hvb : ∀ id mo, st.memory.objects.get? id = some mo → k0 ≤ id →
+              1 ≤ β id ∧ β id + mo.size < 2 ^ 64 := fun id mo hg hk => by
+            obtain ⟨hv1, hv2, hv3⟩ := hv.1 (id, mo) (AssocMap.mem_entries_of_get? _ hg) hk
             have hb := hbits (id, mo) (AssocMap.mem_entries_of_get? _ hg)
             have hm := Nat.le_max_right 1 mo.size
             simp only at hv1 hv2 hv3 hb
-            exact ⟨hv3, by omega⟩)
+            exact ⟨hv3, by omega⟩
+          rcases hsafe with h | h
+          · exact evalICmp_reloc h hvb
+          · exact evalICmp_reloc_cross h hv.2 hvb
         · cases h
       · cases h
     · cases h
   · cases h
+
+mutual
+theorem relocV_id {objs : AssocMap AllocId MemoryObject} {k0 : AllocId} {β : AllocId → Nat} :
+    ∀ v, ptrIdsBelow k0 v = true → relocV objs k0 β v = v
+  | .ptr as (.value p), h => by
+    simp only [ptrIdsBelow] at h
+    simp only [relocV]
+    congr 2
+    unfold relocPtr
+    split
+    · rename_i id hp
+      rw [hp] at h
+      simp only [decide_eq_true_eq] at h
+      rw [if_neg (Nat.not_le.mpr h)]
+    · rfl
+  | .ptr _ .poison, _ => rfl
+  | .bv _ _, _ => rfl
+  | .byte _ _, _ => rfl
+  | .float _ _, _ => rfl
+  | .void, _ => rfl
+  | .vector t es, h => by
+    simp only [relocV]; rw [relocVs_id es (by simpa only [ptrIdsBelow] using h)]
+  | .array t es, h => by
+    simp only [relocV]; rw [relocVs_id es (by simpa only [ptrIdsBelow] using h)]
+  | .struct pk ts es, h => by
+    simp only [relocV]; rw [relocVs_id es (by simpa only [ptrIdsBelow] using h)]
+theorem relocVs_id {objs : AssocMap AllocId MemoryObject} {k0 : AllocId} {β : AllocId → Nat} :
+    ∀ vs, ptrIdsBelowL k0 vs = true → relocVs objs k0 β vs = vs
+  | [], _ => rfl
+  | v :: vs, h => by
+    simp only [ptrIdsBelowL, Bool.and_eq_true] at h
+    simp only [relocVs]
+    rw [relocV_id v h.1, relocVs_id vs h.2]
+end
+
+theorem mapVals_id {α β : Type} (m : AssocMap α β) : m.mapVals (fun _ v => v) = m := by
+  simp [AssocMap.mapVals]
+
+/-- A configuration without relocatable objects or pointers to them is its own relocation (with
+its own bump pointer): the start of a certified run. -/
+theorem relocCfg_self {k0 : AllocId} {β : AllocId → Nat} {st : MachineState}
+    (hobj : (st.memory.objects.entries.all fun e => decide (e.1 < k0)) = true)
+    (hptr : framesPtrIdsBelow k0 st.frames = true) :
+    relocCfg k0 β st.memory.nextAddr (.running st) = .running st := by
+  simp only [relocCfg, Config.running.injEq]
+  have ho : relocObjs k0 β st.memory.objects = st.memory.objects := by
+    unfold relocObjs
+    rw [AssocMap.mapVals_congr _ _ (fun _ v => v) (fun e he => by
+      have := List.all_eq_true.mp hobj e he
+      simp only [decide_eq_true_eq] at this
+      simp only [if_neg (Nat.not_le.mpr this)])]
+    exact mapVals_id _
+  have hf : st.frames.map (relocFrame st.memory.objects k0 β) = st.frames := by
+    conv => rhs; rw [← List.map_id st.frames]
+    apply List.map_congr_left
+    intro f hf
+    have hregs := List.all_eq_true.mp hptr f hf
+    simp only [relocFrame, id]
+    rw [AssocMap.mapVals_congr f.registers (fun _ v => relocV st.memory.objects k0 β v) (fun _ v => v)
+      (fun e he => relocV_id e.2 (List.all_eq_true.mp hregs e he)), mapVals_id]
+  rw [hf]
+  simp only [relocMem, ho]
 
 /-- The final memory of a halted configuration (for stating a certificate's final configuration
 without quoting the memory). -/
@@ -2234,5 +2508,19 @@ def _root_.LeanNanoLlvm.Semantics.Config.nextAddr! : Config → Nat
 def _root_.LeanNanoLlvm.Semantics.Config.nextAllocId! : Config → AllocId
   | .running st => st.memory.nextAllocId
   | _ => 0
+
+/-- Decidable form of the premises of `relocCfg_self`. -/
+def startCheck (k0 : AllocId) : Config → Bool
+  | .running st => (st.memory.objects.entries.all fun e => decide (e.1 < k0)) &&
+      framesPtrIdsBelow k0 st.frames
+  | _ => false
+
+theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config}
+    (h : startCheck k0 c = true) : relocCfg k0 β c.nextAddr! c = c := by
+  cases c with
+  | running st =>
+    simp only [startCheck, Bool.and_eq_true] at h
+    exact relocCfg_self h.1 h.2
+  | _ => simp [startCheck] at h
 
 end LeanNanoLlvm.Refinement
