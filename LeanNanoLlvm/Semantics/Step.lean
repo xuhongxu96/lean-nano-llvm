@@ -1603,6 +1603,10 @@ def CanStaticError (c : Config) : Prop :=
 def CanAbort (c : Config) : Prop :=
   CanUB c ∨ CanResourceError c
 
+/-- `AbortsAfter c tr`: `c` aborts (Immediate UB or a resource error) after emitting exactly `tr`. -/
+def AbortsAfter (c : Config) (tr : List TraceEvent) : Prop :=
+  (∃ msg, StarStep c tr (.ub msg)) ∨ (∃ err, StarStep c tr (.resourceError err))
+
 /-- `Terminates c tr retVal finalMem`: `c` halts normally emitting `tr`, returning `retVal`, ending in `finalMem`. -/
 def Terminates (c : Config) (tr : List TraceEvent) (retVal : RegisterValue) (finalMem : MemoryState) : Prop :=
   StarStep c tr (.halted retVal finalMem)

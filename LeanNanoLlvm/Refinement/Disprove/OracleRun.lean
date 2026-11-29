@@ -143,22 +143,23 @@ theorem Config.IsRefinedBy.not_of_oracleRun {callerIds : List AllocId} {n : Nat}
       rw [hr] at this
       left; cases x <;> simp_all [Config.isRunningB]
     · exact Or.inr ⟨os, hr⟩
-  rintro (hab | ⟨_, hterm, _⟩)
-  · rcases hab with ⟨tr, msg, hs⟩ | ⟨tr, e, hs⟩
+  have hnoab : ¬ CanAbort cX := by
+    rintro (⟨tr, msg, hs⟩ | ⟨tr, e, hs⟩)
     · rcases hend tr _ hs with ⟨st, h⟩ | ⟨os, hr⟩
       · cases h
       · have := hchk os; simp [oracleRunCheck, hr] at this
     · rcases hend tr _ hs with ⟨st, h⟩ | ⟨os, hr⟩
       · cases h
       · have := hchk os; simp [oracleRunCheck, hr] at this
-  · obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hterm trY vY mY hT
-    rcases hend trX _ htX with ⟨st, h⟩ | ⟨os, hr⟩
-    · cases h
-    · have := hchk os
-      simp only [oracleRunCheck, hr, Bool.and_eq_true, Bool.or_eq_true] at this
-      rcases this.2 with h | h
-      · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
-      · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
+  intro hrf
+  obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hrf.term_of_noAbort hnoab hT
+  rcases hend trX _ htX with ⟨st, h⟩ | ⟨os, hr⟩
+  · cases h
+  · have := hchk os
+    simp only [oracleRunCheck, hr, Bool.and_eq_true, Bool.or_eq_true] at this
+    rcases this.2 with h | h
+    · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
+    · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
 
 /-- The check against an aborting target: every run of the source halts. -/
 def oracleRunHalts (n : Nat) (c : Config) (os : Nat → OracleState) : Bool :=
@@ -188,14 +189,15 @@ theorem Config.IsRefinedBy.not_of_oracleRun_abort {callerIds : List AllocId} {n 
             cases c <;> simp_all [Config.isRunningB]
           simpa [runOs] using ih _ _ hrest
       have := hfin j cX os (hchk os); rw [hr] at this; exact this
-  rintro (hab | ⟨hno, _, _⟩)
-  · rcases hab with ⟨tr, msg, hs⟩ | ⟨tr, e, hs⟩
+  have hnoab : ¬ CanAbort cX := by
+    rintro (⟨tr, msg, hs⟩ | ⟨tr, e, hs⟩)
     · rcases hend tr _ hs with ⟨st, h⟩ | h
       · cases h
       · simp [Config.isHaltedB] at h
     · rcases hend tr _ hs with ⟨st, h⟩ | h
       · cases h
       · simp [Config.isHaltedB] at h
-  · exact hno hY
+  intro hrf
+  exact hrf.noAbort_right hnoab hY
 
 end LeanNanoLlvm.Refinement

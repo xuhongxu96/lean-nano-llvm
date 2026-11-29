@@ -282,12 +282,11 @@ theorem Config.IsRefinedBy.not_of_relocRun_halted {callerIds : List AllocId} {k0
     ¬ Config.IsRefinedBy callerIds cX (.halted vY mY) := by
   obtain ⟨hab, hterm⟩ := RelocRun.outcomes hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab hterm
-  rintro (h | ⟨_, hT, _⟩)
-  · exact hab h
-  · obtain ⟨trX, retX, memX, inj, _, htX, _, hret, _⟩ := hT [] vY mY (StarStep.refl _)
-    obtain ⟨_, β', _, rfl, _⟩ := hterm trX retX memX htX
-    rw [hfix] at hret
-    exact hne inj hret
+  intro hr
+  obtain ⟨trX, retX, memX, inj, _, htX, _, hret, _⟩ := hr.term_of_noAbort hab (StarStep.refl _)
+  obtain ⟨_, β', _, rfl, _⟩ := hterm trX retX memX htX
+  rw [hfix] at hret
+  exact hne inj hret
 
 /-- **Refutation against a source certified by a relocated run** that halts, for an aborting
 target: the source can never abort. -/
@@ -298,9 +297,8 @@ theorem Config.IsRefinedBy.not_of_relocRun_ub {callerIds : List AllocId} {k0 : A
     ¬ Config.IsRefinedBy callerIds cX (.ub msg) := by
   obtain ⟨hab, _⟩ := RelocRun.outcomes hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab
-  rintro (h | ⟨hno, _, _⟩)
-  · exact hab h
-  · exact hno (Or.inl ⟨[], msg, StarStep.refl _⟩)
+  intro hr
+  exact hr.noAbort_right hab (Or.inl ⟨[], msg, StarStep.refl _⟩)
 
 /-! ## Section 3: Steps Certified by Kernel Evaluation -/
 
@@ -2855,14 +2853,13 @@ theorem Config.IsRefinedBy.not_of_relocRunE {callerIds : List AllocId} {k0 : All
     ¬ Config.IsRefinedBy callerIds cX cY := by
   obtain ⟨hab, hterm⟩ := RelocRunE.outcomes hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab hterm
-  rintro (h | ⟨_, hT', _⟩)
-  · exact hab h
-  · obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hT' trY vY mY hT
-    obtain ⟨rfl, β', rfl⟩ := hterm trX retX memX htX
-    rw [hfix] at hret
-    rcases hne with h | h
-    · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
-    · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
+  intro hr
+  obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hr.term_of_noAbort hab hT
+  obtain ⟨rfl, β', rfl⟩ := hterm trX retX memX htX
+  rw [hfix] at hret
+  rcases hne with h | h
+  · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
+  · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
 
 /-- An aborting target against a source certified by a relocated run (with events) that halts. -/
 theorem Config.IsRefinedBy.not_of_relocRunE_abort {callerIds : List AllocId} {k0 : AllocId}
@@ -2873,8 +2870,101 @@ theorem Config.IsRefinedBy.not_of_relocRunE_abort {callerIds : List AllocId} {k0
     ¬ Config.IsRefinedBy callerIds cX cY := by
   obtain ⟨hab, _⟩ := RelocRunE.outcomes hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab
-  rintro (h | ⟨hno, _, _⟩)
-  · exact hab h
-  · exact hno hY
+  intro hr
+  exact hr.noAbort_right hab hY
+
+/-! ## Section 8: Sources That Abort After Events
+
+A source whose certified run (with events) ends in UB aborts after exactly its events, on every
+relocation, and never terminates. Such a source is refined only by targets whose behaviours start
+with a refinement of those events (an abort is UB only from where it happens); a target run that
+does not is a refutation (`Config.IsRefinedBy.not_of_relocRunE_aborts`). -/
+
+/-- `true` only if `tX` refines no prefix of `tY` (decided by evaluation): `tY` is shorter, or its
+first `tX.length` events are not refined by `tX`. -/
+def tracePrefixNotB (tX tY : List TraceEvent) : Bool :=
+  tY.length < tX.length || traceNotRefinesB tX (tY.take tX.length)
+
+theorem Trace.IsRefinedBy.length_eq {inj : MemoryInjection} :
+    ∀ {a b : List TraceEvent}, Trace.IsRefinedBy inj a b → a.length = b.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, h => by simp [Trace.IsRefinedBy.length_eq h.2]
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+theorem not_prefix_of_tracePrefixNotB {tX p q : List TraceEvent} (h : tracePrefixNotB tX (p ++ q) = true)
+    (inj : MemoryInjection) : ¬ Trace.IsRefinedBy inj tX p := by
+  intro hr
+  have hl := Trace.IsRefinedBy.length_eq hr
+  simp only [tracePrefixNotB, Bool.or_eq_true, decide_eq_true_eq, List.length_append] at h
+  rcases h with h | h
+  · omega
+  · have : (p ++ q).take tX.length = p := by rw [hl]; simp
+    rw [this] at h
+    exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj hr
+
+/-- Every run of a valid relocation of a certified run ending in UB is running, or has aborted
+after the run's events; none terminates. -/
+theorem RelocRunE.outcomes_ub {k0 : AllocId} {N : Nat} {c : Config} {msg : String}
+    (hrun : RelocRunE k0 N c) (hfin : finalRun N c = .ub msg)
+    (β : AllocId → Nat) (n : Nat) (hv : c.relocValid k0 β) :
+    (∀ t, AbortsAfter (relocCfg k0 β n c) t → t = traceOf N c) ∧
+    ∀ tr ret mem, ¬ Terminates (relocCfg k0 β n c) tr ret mem := by
+  have hfinR : (finalRun N c).isRunningB = false := by rw [hfin]; rfl
+  -- where a run can end
+  have hend : ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
+      (∃ st, x = .running st) ∨ (tr = traceOf N c ∧ x.erase = (Config.ub msg).erase) := by
+    intro tr x hs
+    obtain ⟨j, hj, htr, β', n', hx⟩ := RelocRunE.reach N c hrun hfinR β n hv tr x hs
+    rcases Nat.lt_or_eq_of_le hj with hlt | rfl
+    · have hr := RelocRunE.running_before N c hrun j hlt
+      obtain ⟨st, hst⟩ : ∃ st, finalRun j c = .running st := by
+        cases h : finalRun j c <;> simp_all [Config.isRunningB]
+      rw [hst] at hx
+      exact Or.inl ⟨_, Config.eq_of_erase_running hx⟩
+    · rw [hfin] at hx
+      exact Or.inr ⟨htr, by simpa [relocCfg] using hx⟩
+  refine ⟨?_, ?_⟩
+  · rintro t (⟨m, hs⟩ | ⟨e, hs⟩)
+    · rcases hend t _ hs with ⟨st, h⟩ | ⟨htr, _⟩
+      · cases h
+      · exact htr
+    · rcases hend t _ hs with ⟨st, h⟩ | ⟨_, he⟩
+      · cases h
+      · simp [Config.erase] at he
+  · intro tr ret mem hs
+    rcases hend tr _ hs with ⟨st, h⟩ | ⟨_, he⟩
+    · cases h
+    · simp [Config.erase] at he
+
+theorem tgtBehaviour_terminates {cY : Config} {trY : List TraceEvent} {vY : RegisterValue}
+    {mY : MemoryState} (h : Terminates cY trY vY mY) :
+    (∃ vY mY, Terminates cY trY vY mY) ∨ AbortsAfter cY trY := Or.inl ⟨vY, mY, h⟩
+
+theorem tgtBehaviour_aborts {cY : Config} {trY : List TraceEvent} (h : AbortsAfter cY trY) :
+    (∃ vY mY, Terminates cY trY vY mY) ∨ AbortsAfter cY trY := Or.inr h
+
+/-- **Refutation of a source that aborts after events**: every run of the source aborts after its
+events `traceOf N cX` and none terminates; the target terminates or aborts after events `trY`
+that do not start with a refinement of them, so the target's behaviour is no source behaviour and
+follows no abort of the source. -/
+theorem Config.IsRefinedBy.not_of_relocRunE_aborts {callerIds : List AllocId} {k0 : AllocId}
+    {N : Nat} {cX cY : Config} {msg : String} {trY : List TraceEvent} {n0 : Nat}
+    (hrun : RelocRunE k0 N cX) (hfin : finalRun N cX = .ub msg)
+    (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
+    (hY : (∃ vY mY, Terminates cY trY vY mY) ∨ AbortsAfter cY trY)
+    (hne : tracePrefixNotB (traceOf N cX) trY = true) :
+    ¬ Config.IsRefinedBy callerIds cX cY := by
+  obtain ⟨hab, hterm⟩ := RelocRunE.outcomes_ub hrun hfin (fun _ => 0) n0 hv
+  rw [hid] at hab hterm
+  have hnotAB : ¬ Config.AbortsBefore callerIds cX trY := by
+    rintro ⟨trX, p, q, inj, rfl, _, habX, hr⟩
+    rw [hab trX habX] at hr
+    exact not_prefix_of_tracePrefixNotB hne inj hr
+  intro hr
+  rcases hY with ⟨vY, mY, hT⟩ | habY
+  · rcases hr.2.1 trY vY mY hT with ⟨trX, retX, memX, _, _, htX, _⟩ | habX
+    · exact hterm trX retX memX htX
+    · exact hnotAB habX
+  · exact hnotAB (hr.1 trY habY)
 
 end LeanNanoLlvm.Refinement

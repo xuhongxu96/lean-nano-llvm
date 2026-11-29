@@ -80,6 +80,45 @@ theorem Diverges.step_inv {c} (hd : Diverges c) : ∃ ev c', Step c ev c' ∧ Di
   have hs0 : Step c (evf 0) (f 1) := h0 ▸ hstep 0
   exact ⟨evf 0, f 1, hs0, ⟨fun n => f (n + 1), fun n => evf (n + 1), rfl, fun n => hstep (n + 1)⟩⟩
 
+theorem AbortsAfter.canAbort {c tr} (h : AbortsAfter c tr) : CanAbort c := by
+  rcases h with ⟨msg, h⟩ | ⟨err, h⟩
+  · exact Or.inl ⟨tr, msg, h⟩
+  · exact Or.inr ⟨tr, err, h⟩
+
+theorem CanAbort.exists_abortsAfter {c} (h : CanAbort c) : ∃ tr, AbortsAfter c tr := by
+  rcases h with ⟨tr, msg, h⟩ | ⟨tr, err, h⟩
+  · exact ⟨tr, Or.inl ⟨msg, h⟩⟩
+  · exact ⟨tr, Or.inr ⟨err, h⟩⟩
+
+theorem AbortsAfter.of_starStep {c1 t1 c2 t2} (hstar : StarStep c1 t1 c2) (h : AbortsAfter c2 t2) :
+    AbortsAfter c1 (t1 ++ t2) := by
+  rcases h with ⟨msg, h⟩ | ⟨err, h⟩
+  · exact Or.inl ⟨msg, StarStep.trans hstar h⟩
+  · exact Or.inr ⟨err, StarStep.trans hstar h⟩
+
+theorem AbortsAfter.of_step {c1 ev c2 t} (hs : Step c1 ev c2) (h : AbortsAfter c2 t) :
+    AbortsAfter c1 (ev.toList ++ t) := by
+  rcases h with ⟨msg, h⟩ | ⟨err, h⟩
+  · exact Or.inl ⟨msg, StarStep.step hs h⟩
+  · exact Or.inr ⟨err, StarStep.step hs h⟩
+
+theorem AbortsAfter.ub (msg : String) : AbortsAfter (.ub msg) [] := Or.inl ⟨msg, StarStep.refl _⟩
+
+theorem AbortsAfter.resourceError (err : ExecError) : AbortsAfter (.resourceError err) [] :=
+  Or.inr ⟨err, StarStep.refl _⟩
+
+/-- An abort of a running configuration starts with a step. -/
+theorem AbortsAfter.running_inv {st t} (h : AbortsAfter (.running st) t) :
+    ∃ ev c' t', Step (.running st) ev c' ∧ AbortsAfter c' t' ∧ t = ev.toList ++ t' := by
+  rcases h with ⟨msg, h⟩ | ⟨err, h⟩
+  · cases h with
+    | step hs hrest => exact ⟨_, _, _, hs, Or.inl ⟨msg, hrest⟩, rfl⟩
+  · cases h with
+    | step hs hrest => exact ⟨_, _, _, hs, Or.inr ⟨err, hrest⟩, rfl⟩
+
+theorem not_abortsAfter_halted {v mem t} : ¬ AbortsAfter (.halted v mem) t :=
+  fun h => not_canAbort_halted h.canAbort
+
 theorem CanAbort.of_starStep {c1 tr c2} (hstar : StarStep c1 tr c2) (ha : CanAbort c2) :
     CanAbort c1 := by
   rcases ha with ⟨tr', msg, h⟩ | ⟨tr', err, h⟩
@@ -722,8 +761,8 @@ theorem Step.condBr_poison_canAbort {st frame callers tid condExp tDest fDest}
     (hterm : frame.terminator = (tid, .condBr condExp tDest fDest))
     (hcond : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory .i1 condExp =
       some (.ok (.bv 1 .poison))) :
-    CanAbort (.running st) :=
-  Or.inl ⟨[], "Branch on poison condition",
+    AbortsAfter (.running st) [] :=
+  Or.inl ⟨"Branch on poison condition",
     StarStep.single (Step.term hf hc hterm (StepTerm.condBr_poison (EvalExp.leaf_ok hcond)))⟩
 
 /-- Deterministic single-step characterization of `switch` when its selector is a concrete bitvector. -/
@@ -771,8 +810,8 @@ theorem Step.switch_poison_canAbort {st frame callers tid ty condExp defDest cas
     (hterm : frame.terminator = (tid, .switch ty condExp defDest cases))
     (hcond : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory ty condExp =
       some (.ok (.bv w .poison))) :
-    CanAbort (.running st) :=
-  Or.inl ⟨[], "Switch on poison condition",
+    AbortsAfter (.running st) [] :=
+  Or.inl ⟨"Switch on poison condition",
     StarStep.single (Step.term hf hc hterm (StepTerm.switch_poison (EvalExp.leaf_ok hcond)))⟩
 
 end LeanNanoLlvm.Semantics

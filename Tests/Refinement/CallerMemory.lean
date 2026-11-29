@@ -55,8 +55,8 @@ theorem dead_store_elim_caller_mem_i8 :
           rfl (Or.inl rfl) rfl rfl rfl rfl rfl]
     cases pv using PoisonOr.casesOn' with
     | poison =>
-      left; left
-      refine ⟨[], "Invalid memory access with a poison pointer.", StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
+      apply Config.IsRefinedBy.of_canAbort; left
+      refine ⟨"Invalid memory access with a poison pointer.", StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
       apply Step.instr rfl rfl
       exact StepInstr.store_ptr_poison
         (EvalExp.leaf_ok (by simp [evalPureLeafExp?]; rfl))
@@ -65,8 +65,8 @@ theorem dead_store_elim_caller_mem_i8 :
       cases hver : initMem.verifyMemAccess ptr 1 1 true with
       | error err =>
         obtain ⟨msg, rfl⟩ := MemoryState.verifyMemAccess_error_is_ub hver
-        left; left
-        refine ⟨[], msg, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
+        apply Config.IsRefinedBy.of_canAbort; left
+        refine ⟨msg, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
         refine Step.instr rfl rfl ?_
         exact StepInstr.store_mem_err (err := .immediateUB msg)
           (EvalExp.leaf_ok (by simp [evalPureLeafExp?]; rfl))
@@ -181,41 +181,41 @@ theorem bogus_store_to_caller_mem_not_refines_nop :
     rw [Step.retVoid_top_iff rfl rfl rfl rfl]
     simp only [freeAllocaList]
   have hX := det_step_to_halted hXstep
-  rcases hinst with habortX | ⟨_, hterm, _⟩
-  · exact hX.1 habortX
-  · have hver : callerMem1.verifyMemAccess ptr1 1 1 true = .ok (callerObj1, 0) := by
-      unfold MemoryState.verifyMemAccess
-      simp [callerMem1, callerObj1, ptr1, MemoryState.resolveObject?, AssocMap.get?_insert]
-    let memY := callerMem1.writeObjectBytes 1 0
-      (valueToBytes .default64LE .modern (.bv 8 (.value (BitVec.ofInt 8 42))) (.int 8))
-    obtain ⟨trX, retX, memX, inj, _, hTermX, _, _, hmemRef⟩ :=
-      hterm [] .void memY
+  have hterm := fun trY vY mY (hT : Terminates _ trY vY mY) =>
+    Config.IsRefinedBy.term_of_noAbort hX.1 hinst hT
+  have hver : callerMem1.verifyMemAccess ptr1 1 1 true = .ok (callerObj1, 0) := by
+    unfold MemoryState.verifyMemAccess
+    simp [callerMem1, callerObj1, ptr1, MemoryState.resolveObject?, AssocMap.get?_insert]
+  let memY := callerMem1.writeObjectBytes 1 0
+    (valueToBytes .default64LE .modern (.bv 8 (.value (BitVec.ofInt 8 42))) (.int 8))
+  obtain ⟨trX, retX, memX, inj, _, hTermX, _, _, hmemRef⟩ :=
+    hterm [] .void memY
+      (StarStep.step (ev := none)
+        (Step.instr rfl rfl
+          (StepInstr.store_ok
+            (EvalExp.leaf_ok (by simp [evalPureLeafExp?]; rfl))
+            (EvalExp.leaf_ok (by llvm_step; exact ⟨rfl, rfl⟩))
+            (by simpa [typeStoreSize_i8] using hver)))
         (StarStep.step (ev := none)
-          (Step.instr rfl rfl
-            (StepInstr.store_ok
-              (EvalExp.leaf_ok (by simp [evalPureLeafExp?]; rfl))
-              (EvalExp.leaf_ok (by llvm_step; exact ⟨rfl, rfl⟩))
-              (by simpa [typeStoreSize_i8] using hver)))
-          (StarStep.step (ev := none)
-            (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl rfl)))
-            (StarStep.refl _)))
-    obtain ⟨rfl, rfl, hmemEq⟩ := hX.2.2 _ _ _ hTermX
-    rw [hmemEq] at hmemRef
-    have hid1 : (1 : AllocId) ∈ callerMem1.allocIds := by decide +kernel
-    have hobj := hmemRef 1 hid1
-    let obj42 : MemoryObject :=
-      { callerObj1 with bytes := valueToBytes .default64LE .modern (.bv 8 (.value (BitVec.ofInt 8 42))) (.int 8) }
-    have hgetY : memY.objects.get? 1 = some obj42 := by decide +kernel
-    have hgetX : callerMem1.objects.get? 1 = some callerObj1 := rfl
-    rw [hgetY, hgetX] at hobj
-    obtain ⟨_, _, hbytes⟩ := hobj
-    have hbyte0 := hbytes (by decide) 0 (by decide)
-    have hbit1 := hbyte0 1 (by decide)
-    have hbitY : (obj42.bytes.getD 0 MemByte.poison).getBit 1 = MemBit.concrete true none := by
-      decide +kernel
-    have hbitX : (callerObj1.bytes.getD 0 MemByte.poison).getBit 1 = MemBit.concrete false none := by
-      decide +kernel
-    rw [hbitY, hbitX] at hbit1
-    exact Bool.noConfusion hbit1.1
+          (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl rfl)))
+          (StarStep.refl _)))
+  obtain ⟨rfl, rfl, hmemEq⟩ := hX.2.2 _ _ _ hTermX
+  rw [hmemEq] at hmemRef
+  have hid1 : (1 : AllocId) ∈ callerMem1.allocIds := by decide +kernel
+  have hobj := hmemRef 1 hid1
+  let obj42 : MemoryObject :=
+    { callerObj1 with bytes := valueToBytes .default64LE .modern (.bv 8 (.value (BitVec.ofInt 8 42))) (.int 8) }
+  have hgetY : memY.objects.get? 1 = some obj42 := by decide +kernel
+  have hgetX : callerMem1.objects.get? 1 = some callerObj1 := rfl
+  rw [hgetY, hgetX] at hobj
+  obtain ⟨_, _, hbytes⟩ := hobj
+  have hbyte0 := hbytes (by decide) 0 (by decide)
+  have hbit1 := hbyte0 1 (by decide)
+  have hbitY : (obj42.bytes.getD 0 MemByte.poison).getBit 1 = MemBit.concrete true none := by
+    decide +kernel
+  have hbitX : (callerObj1.bytes.getD 0 MemByte.poison).getBit 1 = MemBit.concrete false none := by
+    decide +kernel
+  rw [hbitY, hbitX] at hbit1
+  exact Bool.noConfusion hbit1.1
 
 end LeanNanoLlvm.Refinement

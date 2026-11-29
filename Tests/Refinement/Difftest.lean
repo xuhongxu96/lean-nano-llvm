@@ -737,6 +737,62 @@ example : ¬ ([llvm-definition|
     ]) := by
   llvm_disprove [.bv 16 (.value 0#16)] (module := externalGlobalModule) (globals := [("G16", [74, 0])])
 
+/-! ### M1: an abort is UB only from where it happens
+
+The events a source emits before its UB are observable (an unknown function may not return), so a
+target must emit a refinement of them first. -/
+
+def extVoidEnv : RefinementEnv :=
+  RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare void @ext(i32)]]⟩ .alive2
+
+/-- The source calls `@ext` and then has UB; a target that skips the call is not a refinement
+(it was, before: a source that can abort was refined by every target). -/
+example : ¬ ([llvm-definition|
+    define void @f(i32 %x) {
+    entry:
+      call void @ext(i32 %x)
+      unreachable
+    }
+    ] ⊒⟨extVoidEnv⟩ [llvm-definition|
+    define void @f(i32 %x) {
+    entry:
+      ret void
+    }
+    ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+
+set_option maxHeartbeats 0 in
+/-- A target that makes the call first and only then does anything else refines it. -/
+example : True := by
+  fail_if_success
+    have : ¬ ([llvm-definition|
+      define void @f(i32 %x) {
+      entry:
+        call void @ext(i32 %x)
+        unreachable
+      }
+      ] ⊒⟨extVoidEnv⟩ [llvm-definition|
+      define void @f(i32 %x) {
+      entry:
+        call void @ext(i32 %x)
+        ret void
+      }
+      ]) := by llvm_disprove [.bv 32 (.value 7#32)]
+  trivial
+
+/-- A source with UB before any event is refined by every target, also one that makes calls. -/
+example : [llvm-definition|
+    define void @f(i32 %x) {
+    entry:
+      unreachable
+    }
+    ] ⊒⟨extVoidEnv⟩ [llvm-definition|
+    define void @f(i32 %x) {
+    entry:
+      call void @ext(i32 %x)
+      ret void
+    }
+    ] := by llvm_refine
+
 /-- Not refutable: the same call and value. -/
 example : True := by
   fail_if_success

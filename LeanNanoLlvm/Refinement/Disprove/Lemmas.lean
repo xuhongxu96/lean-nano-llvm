@@ -40,18 +40,18 @@ theorem Config.IsRefinedBy.det_step_left {callerIds : List AllocId}
     (hdetX : ∀ ev c', Step (.running stX) ev c' ↔ ev = none ∧ c' = cX')
     (h : Config.IsRefinedBy callerIds (.running stX) cY) :
     Config.IsRefinedBy callerIds cX' cY := by
-  rcases h with habort | ⟨hnoY, hterm, hdiv⟩
-  · rw [CanAbort.of_det_step hdetX] at habort
-    exact Or.inl habort
-  · refine Or.inr ⟨hnoY, ?_, ?_⟩
-    · intro trY retY memY htY
-      obtain ⟨trX, retX, memX, inj, hid, htermX, htr, hret, hmem⟩ := hterm trY retY memY htY
-      rw [terminates_of_det_step_none hdetX] at htermX
-      exact ⟨trX, retX, memX, inj, hid, htermX, htr, hret, hmem⟩
-    · intro hdY
-      have hdX := hdiv hdY
-      rw [Diverges.of_det_step hdetX] at hdX
-      exact hdX
+  refine Config.IsRefinedBy.of_left_transfer (fun t ht => Or.inl (AbortsAfter.of_det_step hdetX ht))
+    (fun t r m ht => (terminates_of_det_step_none hdetX).mp ht) ?_ ?_ h
+  · intro t ht
+    obtain ⟨ev, c', t', hs, hd, rfl⟩ := ht.running_inv
+    obtain ⟨rfl, rfl⟩ := (hdetX _ _).mp hs
+    simpa using hd
+  · intro T hT
+    obtain ⟨ev, c', hs, hcase⟩ := hT.step_inv
+    obtain ⟨rfl, rfl⟩ := (hdetX _ _).mp hs
+    rcases hcase with ⟨_, h'⟩ | ⟨h', _⟩
+    · exact h'
+    · cases h'
 
 /-- Contrapositive form of `det_step_left` for refutation goals `⊢ ¬ Config.IsRefinedBy ...`. -/
 theorem Config.IsRefinedBy.not_of_det_step_left {callerIds : List AllocId}
@@ -66,15 +66,14 @@ theorem Config.IsRefinedBy.step_right {callerIds : List AllocId} {cX cY cY' : Co
     (hsY : Step cY none cY')
     (h : Config.IsRefinedBy callerIds cX cY) :
     Config.IsRefinedBy callerIds cX cY' := by
-  rcases h with habort | ⟨hnoY, hterm, hdiv⟩
-  · exact Or.inl habort
-  · refine Or.inr ⟨?_, ?_, ?_⟩
-    · intro habY'
-      exact hnoY (CanAbort.of_starStep (StarStep.single hsY) habY')
-    · intro trY retY memY htY'
-      exact hterm trY retY memY (StarStep.step (ev := none) hsY htY')
-    · intro hdY'
-      exact hdiv (Diverges.of_step hsY hdY')
+  obtain ⟨hab, hterm, hdiv, hre⟩ := h
+  refine ⟨fun t ht => by simpa using hab _ (AbortsAfter.of_step hsY ht), ?_, ?_, ?_⟩
+  · intro trY retY memY htY'
+    exact hterm trY retY memY (StarStep.step (ev := none) hsY htY')
+  · intro t ht
+    simpa using hdiv _ (DivergesAfter.of_step hsY ht)
+  · intro T hT
+    exact hre T (Reacts.of_step_silent hsY hT)
 
 /-- Contrapositive form of `step_right` for refutation goals `⊢ ¬ Config.IsRefinedBy ...`. -/
 theorem Config.IsRefinedBy.not_of_step_right {callerIds : List AllocId} {cX cY cY' : Config}
@@ -88,9 +87,9 @@ theorem Config.IsRefinedBy.not_of_halted_left_canAbort_right {callerIds : List A
     {vX : RegisterValue} {mX : MemoryState} {cY : Config}
     (habY : CanAbort cY) :
     ¬ Config.IsRefinedBy callerIds (.halted vX mX) cY := by
-  rintro (habX | ⟨hnoY, _, _⟩)
-  · exact CanAbort.not_halted habX
-  · exact hnoY habY
+  rintro ⟨hab, _, _⟩
+  obtain ⟨t, ht⟩ := habY.exists_abortsAfter
+  exact CanAbort.not_halted (hab t ht).canAbort
 
 /-- A halted source configuration cannot be refined by an immediate UB target configuration. -/
 theorem Config.IsRefinedBy.not_of_halted_ub {callerIds : List AllocId}
@@ -103,12 +102,12 @@ theorem Config.IsRefinedBy.halted_halted_ret {callerIds : List AllocId}
     {vX vY : RegisterValue} {mX mY : MemoryState}
     (h : Config.IsRefinedBy callerIds (.halted vX mX) (.halted vY mY)) :
     ∃ inj, RegisterValue.IsRefinedBy inj vX vY := by
-  rcases h with habX | ⟨_, hterm, _⟩
-  · exact False.elim (CanAbort.not_halted habX)
-  · obtain ⟨trX, retX, memX, inj, _, htermX, _, hret, _⟩ := hterm [] vY mY (StarStep.refl _)
-    rw [Terminates.halted_iff] at htermX
+  obtain ⟨_, hterm, _⟩ := h
+  rcases hterm [] vY mY (StarStep.refl _) with ⟨trX, retX, memX, inj, _, htermX, _, hret, _⟩ | habX
+  · rw [Terminates.halted_iff] at htermX
     obtain ⟨_, rfl, _⟩ := htermX
     exact ⟨inj, hret⟩
+  · exact False.elim (CanAbort.not_halted habX.canAbort)
 
 /-- Halted-vs-halted bitvector refinement failure. -/
 theorem Config.IsRefinedBy.not_of_halted_bv {callerIds : List AllocId}
@@ -239,14 +238,29 @@ theorem Terminates.of_runSteps (fuel : Nat) (o : OracleState) {c : Config} {v : 
     exact ⟨m, hs⟩
   | _ => simp [Config.haltedVal?] at h
 
-/-- If the target can abort, refuting against it is refuting against an immediate-UB target:
-both are refined exactly when the source can abort. -/
+/-- A source refined by an immediate-UB target is one that aborts before emitting anything. -/
+theorem Config.IsRefinedBy.ub_iff {callerIds : List AllocId} {cX : Config} {msg : String} :
+    Config.IsRefinedBy callerIds cX (.ub msg) ↔ AbortsAfter cX [] := by
+  constructor
+  · rintro ⟨hab, _, _⟩
+    obtain ⟨trX, p, q, inj, hpq, _, habX, hr⟩ := hab [] (AbortsAfter.ub msg)
+    obtain ⟨rfl, rfl⟩ := List.append_eq_nil_iff.mp hpq.symm
+    cases trX with
+    | nil => exact habX
+    | cons _ _ => exact False.elim hr
+  · exact Config.IsRefinedBy.of_canAbort
+
+/-- If the target can abort before emitting anything, refuting against it is refuting against an
+immediate-UB target: both are refined exactly when the source aborts before emitting anything. -/
 theorem Config.IsRefinedBy.not_of_canAbort_right {callerIds : List AllocId} {cX cY : Config}
-    (habY : CanAbort cY) (h : ¬ Config.IsRefinedBy callerIds cX (.ub "")) :
+    (habY : AbortsAfter cY []) (h : ¬ Config.IsRefinedBy callerIds cX (.ub "")) :
     ¬ Config.IsRefinedBy callerIds cX cY := by
-  rintro (habX | ⟨hnoY, _, _⟩)
-  · exact h (Or.inl habX)
-  · exact hnoY habY
+  rintro ⟨hab, _, _⟩
+  obtain ⟨trX, p, q, inj, hpq, _, habX, hr⟩ := hab [] habY
+  obtain ⟨rfl, rfl⟩ := List.append_eq_nil_iff.mp hpq.symm
+  cases trX with
+  | nil => exact h (Config.IsRefinedBy.of_canAbort habX)
+  | cons _ _ => exact hr
 
 /-- If the target can terminate with `vY` (no events), refuting against it reduces to refuting
 against a target that has halted with `vY`, whatever its memory. -/
@@ -255,17 +269,13 @@ theorem Config.IsRefinedBy.not_of_terminates_right {callerIds : List AllocId} {c
     (h : ∀ m, ¬ Config.IsRefinedBy callerIds cX (.halted vY m)) :
     ¬ Config.IsRefinedBy callerIds cX cY := by
   obtain ⟨mY, hT⟩ := hT
-  rintro (habX | ⟨_, hterm, _⟩)
-  · exact h mY (Or.inl habX)
-  · refine h mY (Or.inr ⟨CanAbort.not_halted, ?_, ?_⟩)
-    · intro trY retY memY ht
-      rw [Terminates.halted_iff] at ht
-      obtain ⟨rfl, rfl, rfl⟩ := ht
-      exact hterm _ _ _ hT
-    · rintro ⟨f, ev, h0, hs⟩
-      have h1 := hs 0
-      rw [h0] at h1
-      cases h1
+  rintro ⟨_, hterm, _⟩
+  refine h mY (Config.IsRefinedBy.of_no_diverge not_diverges_halted
+    (fun t ht => absurd ht.canAbort CanAbort.not_halted) ?_)
+  intro trY retY memY ht
+  rw [Terminates.halted_iff] at ht
+  obtain ⟨rfl, rfl, rfl⟩ := ht
+  exact hterm _ _ _ hT
 
 
 /-! ## Section 3: Deterministic Intrinsic Calls on the Source Side -/
@@ -589,72 +599,81 @@ theorem Config.stuck_of_erase_res {c : Config} {e}
     (h : c.erase = (Config.resourceError e).erase) : ∀ st, c ≠ .running st := by
   cases c <;> simp_all [Config.erase]
 
+/-- An abort of a configuration equal to `c0` up to error messages is one of `c0`, or `c0` has
+aborted already. -/
+theorem AbortsAfter.of_erase {c c0 : Config} {t : List TraceEvent} (he : c.erase = c0.erase)
+    (h : AbortsAfter c t) : AbortsAfter c0 t ∨ AbortsAfter c0 [] := by
+  cases c0 with
+  | running s0 => rw [Config.eq_of_erase_running he] at h; exact Or.inl h
+  | halted v m => rw [Config.eq_of_erase_halted he] at h; exact absurd h not_abortsAfter_halted
+  | ub m => exact Or.inr (AbortsAfter.ub m)
+  | resourceError e => exact Or.inr (AbortsAfter.resourceError e)
+  | staticError m =>
+    rcases h with ⟨_, h⟩ | ⟨_, h⟩
+    · obtain ⟨_, rfl⟩ := StarStep.eq_of_stuck h (Config.stuck_of_erase_static he); simp [Config.erase] at he
+    · obtain ⟨_, rfl⟩ := StarStep.eq_of_stuck h (Config.stuck_of_erase_static he); simp [Config.erase] at he
+
+theorem Terminates.of_erase {c c0 : Config} {t : List TraceEvent} {r : RegisterValue} {m : MemoryState}
+    (he : c.erase = c0.erase) (h : Terminates c t r m) : Terminates c0 t r m := by
+  cases c0 with
+  | running s0 => rw [Config.eq_of_erase_running he] at h; exact h
+  | halted v m' => rw [Config.eq_of_erase_halted he] at h; exact h
+  | ub m0 =>
+    obtain ⟨_, h⟩ := StarStep.eq_of_stuck h (Config.stuck_of_erase_ub he); subst h; simp_all [Config.erase]
+  | staticError m0 =>
+    obtain ⟨_, h⟩ := StarStep.eq_of_stuck h (Config.stuck_of_erase_static he); subst h; simp_all [Config.erase]
+  | resourceError e0 =>
+    obtain ⟨_, h⟩ := StarStep.eq_of_stuck h (Config.stuck_of_erase_res he); subst h; simp_all [Config.erase]
+
+/-- If every step of the source leads, without an event, to `c0` (up to error messages), the
+source is refined by what `c0` is refined by. -/
+theorem DivergesAfter.of_erase {c c0 : Config} {t : List TraceEvent} (he : c.erase = c0.erase)
+    (h : DivergesAfter c t) : DivergesAfter c0 t := by
+  cases c0 with
+  | running s0 => rw [Config.eq_of_erase_running he] at h; exact h
+  | halted v m => rw [Config.eq_of_erase_halted he] at h; exact absurd h.diverges not_diverges_halted
+  | _ => cases c <;> simp [Config.erase] at he <;>
+      first
+      | exact absurd h.diverges not_diverges_ub
+      | exact absurd h.diverges not_diverges_staticError
+      | exact absurd h.diverges not_diverges_resourceError
+
+theorem Reacts.of_erase {c c0 : Config} {T : Nat → TraceEvent} (he : c.erase = c0.erase)
+    (h : Reacts c T) : Reacts c0 T := by
+  cases c0 with
+  | running s0 => rw [Config.eq_of_erase_running he] at h; exact h
+  | halted v m => rw [Config.eq_of_erase_halted he] at h; exact absurd h.diverges not_diverges_halted
+  | _ => cases c <;> simp [Config.erase] at he <;>
+      first
+      | exact absurd h.diverges not_diverges_ub
+      | exact absurd h.diverges not_diverges_staticError
+      | exact absurd h.diverges not_diverges_resourceError
+
 /-- If every step of the source leads, without an event, to `c0` (up to error messages), the
 source is refined by what `c0` is refined by. -/
 theorem Config.IsRefinedBy.of_succ_left {callerIds : List AllocId} {st : MachineState} {c0 cY : Config}
     (hdet : ∀ ev c', Step (.running st) ev c' → ev = none ∧ c'.erase = c0.erase)
     (h : Config.IsRefinedBy callerIds (.running st) cY) : Config.IsRefinedBy callerIds c0 cY := by
-  rcases h with habX | ⟨hnoY, hterm, hdiv⟩
-  · left
-    rcases habX with ⟨tr, msg, hs⟩ | ⟨tr, err, hs⟩
-    · cases hs with
-      | step h1 hrest =>
-        obtain ⟨_, he⟩ := hdet _ _ h1
-        cases c0 with
-        | running s0 => rw [Config.eq_of_erase_running he] at hrest; exact Or.inl ⟨_, _, hrest⟩
-        | halted v m =>
-          rw [Config.eq_of_erase_halted he] at hrest
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (fun _ h => by cases h); cases h
-        | ub m0 => exact Or.inl ⟨[], m0, StarStep.refl _⟩
-        | staticError m0 =>
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (Config.stuck_of_erase_static he)
-          subst h; simp [Config.erase] at he
-        | resourceError e0 => exact Or.inr ⟨[], e0, StarStep.refl _⟩
-    · cases hs with
-      | step h1 hrest =>
-        obtain ⟨_, he⟩ := hdet _ _ h1
-        cases c0 with
-        | running s0 => rw [Config.eq_of_erase_running he] at hrest; exact Or.inr ⟨_, _, hrest⟩
-        | halted v m =>
-          rw [Config.eq_of_erase_halted he] at hrest
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (fun _ h => by cases h); cases h
-        | ub m0 => exact Or.inl ⟨[], m0, StarStep.refl _⟩
-        | staticError m0 =>
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (Config.stuck_of_erase_static he)
-          subst h; simp_all [Config.erase]
-        | resourceError e0 => exact Or.inr ⟨[], e0, StarStep.refl _⟩
-  · refine Or.inr ⟨hnoY, ?_, ?_⟩
-    · intro trY retY memY htY
-      obtain ⟨trX, retX, memX, inj, hid, htX, htr, hret, hmem⟩ := hterm trY retY memY htY
-      cases htX with
-      | step h1 hrest =>
-        obtain ⟨rfl, he⟩ := hdet _ _ h1
-        simp only [Option.toList, List.nil_append] at htr
-        cases c0 with
-        | running s0 =>
-          rw [Config.eq_of_erase_running he] at hrest
-          exact ⟨_, retX, memX, inj, hid, hrest, htr, hret, hmem⟩
-        | halted v m =>
-          rw [Config.eq_of_erase_halted he] at hrest
-          exact ⟨_, retX, memX, inj, hid, hrest, htr, hret, hmem⟩
-        | ub m0 =>
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (Config.stuck_of_erase_ub he)
-          subst h; simp_all [Config.erase]
-        | staticError m0 =>
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (Config.stuck_of_erase_static he)
-          subst h; simp_all [Config.erase]
-        | resourceError e0 =>
-          obtain ⟨_, h⟩ := StarStep.eq_of_stuck hrest (Config.stuck_of_erase_res he)
-          subst h; simp_all [Config.erase]
-    · intro hdY
-      obtain ⟨ev, c', hs, hd'⟩ := Diverges.step_inv (hdiv hdY)
-      obtain ⟨_, he⟩ := hdet _ _ hs
-      obtain ⟨f, evs, h0, hsteps⟩ := hd'
-      obtain ⟨s', hs'⟩ := Step.running_of (h0 ▸ hsteps 0)
-      subst hs'
-      cases c0 with
-      | running s0 => rw [← Config.eq_of_erase_running he]; exact ⟨f, evs, h0, hsteps⟩
-      | _ => simp_all [Config.erase]
+  refine Config.IsRefinedBy.of_left_transfer ?_ ?_ ?_ ?_ h
+  · intro t ht
+    obtain ⟨ev, c', t', hs, hab', rfl⟩ := ht.running_inv
+    obtain ⟨rfl, he⟩ := hdet _ _ hs
+    simpa using AbortsAfter.of_erase he hab'
+  · intro t r m ht
+    cases ht with
+    | step h1 hrest =>
+      obtain ⟨rfl, he⟩ := hdet _ _ h1
+      simpa using Terminates.of_erase he hrest
+  · intro t ht
+    obtain ⟨ev, c', t', hs, hd, rfl⟩ := ht.running_inv
+    obtain ⟨rfl, he⟩ := hdet _ _ hs
+    simpa using DivergesAfter.of_erase he hd
+  · intro T hT
+    obtain ⟨ev, c', hs, hcase⟩ := hT.step_inv
+    obtain ⟨rfl, he⟩ := hdet _ _ hs
+    rcases hcase with ⟨_, h'⟩ | ⟨h', _⟩
+    · exact Reacts.of_erase he h'
+    · cases h'
 
 
 def _root_.LeanNanoLlvm.Semantics.Config.isRunningB : Config → Bool
@@ -696,10 +715,10 @@ theorem Config.IsRefinedBy.not_of_static_ub {callerIds : List AllocId} {c : Conf
     (h : c.isStaticB = true) : ¬ Config.IsRefinedBy callerIds c (.ub msg) := by
   cases c with
   | staticError m =>
-    rintro ((⟨tr, m', hs⟩ | ⟨tr, e, hs⟩) | ⟨hno, _, _⟩)
+    rw [Config.IsRefinedBy.ub_iff]
+    rintro (⟨m', hs⟩ | ⟨e, hs⟩)
     · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
     · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
-    · exact hno (Or.inl ⟨[], msg, StarStep.refl _⟩)
   | _ => simp [Config.isStaticB] at h
 
 /-- A halted source returning `vX` does not refine a target halted with `vY` if no injection
@@ -722,11 +741,12 @@ theorem Config.IsRefinedBy.not_of_static_halted {callerIds : List AllocId} {c : 
     ¬ Config.IsRefinedBy callerIds c (.halted vY m) := by
   cases c with
   | staticError msg =>
-    rintro ((⟨tr, m', hs⟩ | ⟨tr, e, hs⟩) | ⟨_, hterm, _⟩)
-    · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
-    · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
-    · obtain ⟨trX, retX, memX, _, _, htX, _⟩ := hterm [] vY m (StarStep.refl _)
-      obtain ⟨_, h⟩ := StarStep.eq_of_stuck htX (fun _ h => by cases h); cases h
+    rintro ⟨_, hterm, _⟩
+    rcases hterm [] vY m (StarStep.refl _) with ⟨trX, retX, memX, _, _, htX, _⟩ | habX
+    · obtain ⟨_, h⟩ := StarStep.eq_of_stuck htX (fun _ h => by cases h); cases h
+    · obtain ⟨_, _, _, _, _, _, (⟨_, hs⟩ | ⟨_, hs⟩), _⟩ := habX
+      · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
+      · obtain ⟨_, h⟩ := StarStep.eq_of_stuck hs (fun _ h => by cases h); cases h
   | _ => simp [Config.isStaticB] at h
 
 
@@ -816,10 +836,44 @@ def runTraceO (o : OracleState) (fuel : Nat) (c : Config) : List TraceEvent := (
 theorem CanAbort.of_runCfgO (o : OracleState) (fuel : Nat) {c : Config} (hwf : Config.WellFormed c)
     (h : (runCfgO o fuel c).isAbortB = true) : CanAbort c := CanAbort.of_runSteps fuel o hwf h
 
+/-- An interpreter run that aborts: an abort after the run's events. -/
+theorem AbortsAfter.of_runCfgO (o : OracleState) (fuel : Nat) {c : Config}
+    (hwf : Config.WellFormed c) (h : (runCfgO o fuel c).isAbortB = true) :
+    AbortsAfter c (runTraceO o fuel c) := by
+  have hs := runSteps_sound fuel o c hwf
+  unfold runCfgO runTraceO at *
+  revert h hs
+  generalize (runSteps fuel o c).2.1 = cf
+  intro h hs
+  cases cf with
+  | ub msg => exact Or.inl ⟨msg, hs⟩
+  | resourceError err => exact Or.inr ⟨err, hs⟩
+  | _ => simp [Config.isAbortB] at h
+
+/-- An interpreter run that aborts without emitting events is a silent abort. -/
+theorem AbortsAfter.of_runCfgO_nil (o : OracleState) (fuel : Nat) {c : Config}
+    (hwf : Config.WellFormed c) (htr : runTraceO o fuel c = [])
+    (h : (runCfgO o fuel c).isAbortB = true) : AbortsAfter c [] := by
+  have hs := runSteps_sound fuel o c hwf
+  unfold runCfgO runTraceO at *
+  rw [htr] at hs
+  revert h hs
+  generalize (runSteps fuel o c).2.1 = cf
+  intro h hs
+  cases cf with
+  | ub msg => exact Or.inl ⟨msg, hs⟩
+  | resourceError err => exact Or.inr ⟨err, hs⟩
+  | _ => simp [Config.isAbortB] at h
+
 theorem Terminates.of_runCfgO (o : OracleState) (fuel : Nat) {c : Config} {v : RegisterValue}
     (hwf : Config.WellFormed c) (htr : runTraceO o fuel c = [])
     (h : (runCfgO o fuel c).haltedVal? = some v) :
     ∃ m, Terminates c [] v m := Terminates.of_runSteps fuel o hwf htr h
+
+/-- The message of an immediate-UB configuration (for naming it in a certificate). -/
+def _root_.LeanNanoLlvm.Semantics.Config.ubMsg! : Config → String
+  | .ub m => m
+  | _ => ""
 
 /-- The returned value of a halted configuration (for naming it in a certificate without quoting). -/
 def _root_.LeanNanoLlvm.Semantics.Config.haltedVal! : Config → RegisterValue

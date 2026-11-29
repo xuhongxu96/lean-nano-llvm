@@ -144,10 +144,11 @@ theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
   | cons _ _ =>
     llvm_wf [undefAddDefGeneric] at hargs
   | nil =>
-    right
     have hstep1 := step_mul_undef_2_inv (ext := ext) w initMem
-    refine ⟨?_, ?_, ?_⟩
-    · rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
+    refine Config.IsRefinedBy.of_no_diverge' ?_ ?_ ?_
+    · intro t ht
+      refine absurd ht.canAbort ?_
+      rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
       · cases hstar with
         | step hs hrest =>
           obtain ⟨rfl, b, rfl⟩ := hstep1 _ _ hs
@@ -178,7 +179,7 @@ theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
                   (EvalExp.leaf_ok (by llvm_step; rfl))
                   (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]) rfl)))
               (StarStep.refl _))
-        exact ⟨[], .bv w (.value (b * BitVec.ofInt w 2)), initMem, .id,
+        exact Or.inl ⟨[], .bv w (.value (b * BitVec.ofInt w 2)), initMem, .id,
           MemoryInjection.id_idOn _, hTermX, trivial,
           RegisterValue.IsRefinedBy.refl _, MemoryState.IsRefinedBy.refl _ _⟩
     · intro hdiv
@@ -192,8 +193,8 @@ theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) 
   have hstep1 := step_mul_undef_2_inv (ext := {}) w {}
   have hinst := hbeh {} [] {} MemoryState.empty_wf
     (by llvm_wf [undefMul2DefGeneric])
-  rcases hinst with habortX | ⟨_, hterm, _⟩
-  · rcases habortX with ⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩
+  have hnoab : ¬ CanAbort (initCallConfig .withUndef .default64LE {} ∅ ∅ (undefMul2DefGeneric w) []) := by
+    rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
     · cases hstar with
       | step hs hrest =>
         obtain ⟨rfl, b, rfl⟩ := hstep1 _ _ hs
@@ -202,27 +203,27 @@ theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) 
       | step hs hrest =>
         obtain ⟨rfl, b, rfl⟩ := hstep1 _ _ hs
         exact (det_step_to_halted (step_mul_undef_2_ret w {} b)).1 (Or.inr ⟨_, err, hrest⟩)
-  · have hTermY : Terminates (initCallConfig .withUndef .default64LE {} ∅ ∅ (undefAddDefGeneric w) [])
-        [] (.bv w (.value (1#w))) {} := by
-      rw [initCallConfig_0 .withUndef .default64LE {} (undefAddDefGeneric w) rfl rfl rfl rfl]
-      refine StarStep.step (ev := none)
-        (Step.instr rfl rfl (StepInstr.intBinaryOp_ok
-          (EvalExp.undef_ok rfl (UndefValRel.int w (1#w) (by intro h; cases h)))
-          (EvalExp.undef_ok rfl (UndefValRel.int w (0#w) (by intro h; cases h)))
-          (by llvm_simp; rfl)))
-        (StarStep.step (ev := none)
-          (Step.term rfl rfl rfl
-            (StepTerm.ret_ok rfl
-              (EvalExp.leaf_ok (by llvm_step; rfl))
-              (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]) rfl)))
-          (StarStep.refl _))
-    obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hterm [] _ {} hTermY
-    cases hTermX with
-    | step hs hrest =>
-      obtain ⟨rfl, b, rfl⟩ := hstep1 _ _ hs
-      obtain ⟨rfl, rfl, rfl⟩ := (det_step_to_halted (step_mul_undef_2_ret w {} b)).2.2 _ _ _ hrest
-      simp [RegisterValue.IsRefinedBy] at hvalRef
-      exact bitvec_mul_two_ne_one_generic hpos b (by simpa using hvalRef)
+  have hTermY : Terminates (initCallConfig .withUndef .default64LE {} ∅ ∅ (undefAddDefGeneric w) [])
+      [] (.bv w (.value (1#w))) {} := by
+    rw [initCallConfig_0 .withUndef .default64LE {} (undefAddDefGeneric w) rfl rfl rfl rfl]
+    refine StarStep.step (ev := none)
+      (Step.instr rfl rfl (StepInstr.intBinaryOp_ok
+        (EvalExp.undef_ok rfl (UndefValRel.int w (1#w) (by intro h; cases h)))
+        (EvalExp.undef_ok rfl (UndefValRel.int w (0#w) (by intro h; cases h)))
+        (by llvm_simp; rfl)))
+      (StarStep.step (ev := none)
+        (Step.term rfl rfl rfl
+          (StepTerm.ret_ok rfl
+            (EvalExp.leaf_ok (by llvm_step; rfl))
+            (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]) rfl)))
+        (StarStep.refl _))
+  obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hinst.term_of_noAbort hnoab hTermY
+  cases hTermX with
+  | step hs hrest =>
+    obtain ⟨rfl, b, rfl⟩ := hstep1 _ _ hs
+    obtain ⟨rfl, rfl, rfl⟩ := (det_step_to_halted (step_mul_undef_2_ret w {} b)).2.2 _ _ _ hrest
+    simp [RegisterValue.IsRefinedBy] at hvalRef
+    exact bitvec_mul_two_ne_one_generic hpos b (by simpa using hvalRef)
 
 theorem undef_add_is_refined_by_undef_mul2 :
     undefAddDef ⊒[SemanticsConfig.withUndef] undefMul2Def :=

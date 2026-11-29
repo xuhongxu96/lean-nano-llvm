@@ -52,13 +52,11 @@ theorem zero_is_not_refined_by_poison : ¬ (zeroDef ⊒ poisonDef) := by
   have hinst := hbeh {} [] {} MemoryState.empty_wf
     (by llvm_wf [zeroDef])
   have hZ := det_step_to_halted (zeroDef_det .modern {})
-  rcases hinst with habort | ⟨_, hterm, _⟩
-  · exact hZ.1 habort
-  · have hP : Terminates (initCallConfig .modern .default64LE {} ∅ ∅ poisonDef [])
-        [] (.bv 8 .poison) {} :=
-      StarStep.step ((poisonDef_det .modern {} {} _ _).mpr ⟨rfl, rfl⟩) (StarStep.refl _)
-    obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hterm [] _ {} hP
-    obtain ⟨rfl, rfl, rfl⟩ := hZ.2.2 _ _ _ hTermX
-    simp [RegisterValue.IsRefinedBy] at hvalRef
+  have hP : Terminates (initCallConfig .modern .default64LE {} ∅ ∅ poisonDef [])
+      [] (.bv 8 .poison) {} :=
+    StarStep.step ((poisonDef_det .modern {} {} _ _).mpr ⟨rfl, rfl⟩) (StarStep.refl _)
+  obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hinst.term_of_noAbort hZ.1 hP
+  obtain ⟨rfl, rfl, rfl⟩ := hZ.2.2 _ _ _ hTermX
+  simp [RegisterValue.IsRefinedBy] at hvalRef
 
 end LeanNanoLlvm.Refinement

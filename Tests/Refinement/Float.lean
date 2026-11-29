@@ -104,7 +104,6 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
     rcases hargs with ⟨rfl, rfl⟩
     rename_i va vb
     have hba : (AST.Identifier.local_id (.name "b") == AST.Identifier.local_id (.name "a")) = false := rfl
-    right
     have hstep1 : ∀ ev c',
         Step (initCallConfig .modern .default64LE initMem ∅ ∅ faddDef [.float .float va, .float .float vb] ext) ev c' →
         ev = none ∧ ∃ (o : OracleState) (rt rs : FloatW .float) (o2 : OracleState),
@@ -187,8 +186,10 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
       rw [Step.ret_top_leaf_iff rfl rfl rfl rfl
         (v := .float .float rt) (by llvm_step)]
       rfl
-    refine ⟨?_, ?_, ?_⟩
-    · rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
+    refine Config.IsRefinedBy.of_no_diverge' ?_ ?_ ?_
+    · intro t ht
+      refine absurd ht.canAbort ?_
+      rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
       · cases hstar with
         | step hs hrest =>
           obtain ⟨rfl, _, rt, _, _, _, _, rfl⟩ := hstep1 _ _ hs
@@ -218,7 +219,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
                   (EvalExp.leaf_ok (by llvm_step; rfl))
                   (StepRet.top_ok rfl (by llvm_step [faddNnanDef]) rfl)))
               (StarStep.refl _))
-        exact ⟨[], .float .float rs, initMem, .id,
+        exact Or.inl ⟨[], .float .float rs, initMem, .id,
           MemoryInjection.id_idOn _, hTermX,
           trivial, href, MemoryState.IsRefinedBy.refl _ _⟩
     · intro hdiv

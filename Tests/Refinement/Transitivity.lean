@@ -30,7 +30,6 @@ theorem undef_mul2_refines_poison_via_trans :
     cases args with
     | cons _ _ => llvm_wf [poisonDef] at hargs
     | nil =>
-      right
       have hstep1 : ∀ ev c',
           Step (initCallConfig .withUndef .default64LE initMem ∅ ∅ undefAddDef8 [] ext) ev c' →
           ev = none ∧ ∃ b1 b2 : BitVec 8,
@@ -92,8 +91,10 @@ theorem undef_mul2_refines_poison_via_trans :
               (v := .bv 8 (.value (b1 + b2))) (by llvm_step)]
         simp only [freeAllocaList, applyRetFMFAndAttrsPure, undefAddDef8]
         rfl
-      refine ⟨?_, ?_, ?_⟩
-      · rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
+      refine Config.IsRefinedBy.of_no_diverge' ?_ ?_ ?_
+      · intro t ht
+        refine absurd ht.canAbort ?_
+        rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
         · cases hstar with
           | step hs hrest =>
             obtain ⟨rfl, b1, b2, rfl⟩ := hstep1 _ _ hs
@@ -111,7 +112,7 @@ theorem undef_mul2_refines_poison_via_trans :
           have hP : Terminates (initCallConfig .withUndef .default64LE initMem ∅ ∅ poisonDef [] ext)
               [] (.bv 8 .poison) initMem :=
             StarStep.step (ev := none) ((poisonDef_det .withUndef initMem ext _ _).mpr ⟨rfl, rfl⟩) (StarStep.refl _)
-          exact ⟨[], .bv 8 .poison, initMem, .id,
+          exact Or.inl ⟨[], .bv 8 .poison, initMem, .id,
             MemoryInjection.id_idOn _, hP,
             trivial, rfl, MemoryState.IsRefinedBy.refl _ _⟩
       · intro hdiv

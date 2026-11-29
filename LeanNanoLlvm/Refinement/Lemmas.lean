@@ -82,7 +82,7 @@ theorem Config.IsRefinedBy.of_unreachable_left {callerIds : List AllocId}
     (hterm : frame.terminator = (tid, .unreachable)) :
     Config.IsRefinedBy callerIds (.running st) cY :=
   Config.IsRefinedBy.of_canAbort
-    (Or.inl ⟨[], "Reached unreachable instruction",
+    (Or.inl ⟨"Reached unreachable instruction",
       StarStep.single (Step.term hf hc hterm StepTerm.unreachable_ub)⟩)
 
 theorem Step.br_det {st frame callers tid dest nextBlk phis body ups}

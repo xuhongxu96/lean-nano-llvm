@@ -120,6 +120,21 @@ theorem Trace.IsRefinedBy.trans {f g : MemoryInjection} :
   | [], _ :: _, _, h12, _ | _ :: _, [], _, h12, _ => False.elim h12
   | [], [], _ :: _, _, h23 | _ :: _, _ :: _, [], _, h23 => False.elim h23
 
+/-- A refinement of a concatenation splits into refinements of its parts. -/
+theorem Trace.IsRefinedBy.split_left {inj : MemoryInjection} :
+    ∀ {a b c : List TraceEvent}, Trace.IsRefinedBy inj (a ++ b) c →
+      ∃ c1 c2, c = c1 ++ c2 ∧ Trace.IsRefinedBy inj a c1 ∧ Trace.IsRefinedBy inj b c2
+  | [], _, c, h => ⟨[], c, rfl, trivial, h⟩
+  | _ :: _, _, [], h => False.elim h
+  | _ :: a, b, e :: c, h => by
+    obtain ⟨c1, c2, rfl, h1, h2⟩ := Trace.IsRefinedBy.split_left (a := a) (b := b) (c := c) h.2
+    exact ⟨e :: c1, c2, rfl, ⟨h.1, h1⟩, h2⟩
+
+theorem Trace.IsRefinedBy.nil_left {inj : MemoryInjection} :
+    ∀ {c : List TraceEvent}, Trace.IsRefinedBy inj [] c → c = []
+  | [], _ => rfl
+  | _ :: _, h => False.elim h
+
 /-! ### Explicit Small-Step Call Frame & Abstract Machine State -/
 
 /-- Return continuation recorded in a caller's frame when awaiting a callee return. -/

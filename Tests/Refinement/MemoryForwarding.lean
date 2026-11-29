@@ -194,10 +194,10 @@ theorem ret_x_refines_alloca_store_load_i8 :
     rw [initCallConfig_1 .modern .default64LE initMem allocaStoreLoadI8Def rfl (Or.inl rfl) rfl rfl rfl rfl]
     cases halloc : initMem.allocate .default64LE .modern 1 1 "p" 0 .uninitialized .stack false with
     | error err =>
-      left
+      apply Config.IsRefinedBy.of_canAbort
       rcases MemoryState.allocate_error_cases halloc with ⟨rfl, hoom⟩ | ⟨msg, rfl, hsz⟩
       · right
-        refine ⟨[], .outOfMemory, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
+        refine ⟨.outOfMemory, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
         exact Step.instr rfl rfl
           (StepInstr.alloca_oom (count := 1) ⟨rfl, rfl⟩ (by simpa [typeAllocSize_i8] using hoom))
       · exact absurd hsz (by decide +kernel)
@@ -290,10 +290,10 @@ theorem dead_alloca_store_elim_i8 :
     rw [initCallConfig_1 .modern .default64LE initMem deadAllocaStoreI8Def rfl (Or.inl rfl) rfl rfl rfl rfl]
     cases halloc : initMem.allocate .default64LE .modern 1 1 "p" 0 .uninitialized .stack false with
     | error err =>
-      left
+      apply Config.IsRefinedBy.of_canAbort
       rcases MemoryState.allocate_error_cases halloc with ⟨rfl, hoom⟩ | ⟨msg, rfl, hsz⟩
       · right
-        refine ⟨[], .outOfMemory, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
+        refine ⟨.outOfMemory, StarStep.step (ev := none) ?_ (StarStep.refl _)⟩
         exact Step.instr rfl rfl
           (StepInstr.alloca_oom (count := 1) ⟨rfl, rfl⟩ (by simpa [typeAllocSize_i8] using hoom))
       · exact absurd hsz (by decide +kernel)

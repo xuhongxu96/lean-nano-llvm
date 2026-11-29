@@ -506,6 +506,10 @@ private inductive TargetCert
   /-- The run emits events, so `cY` is kept: `hT : Terminates cY trY vY mY`, with `tr` the events
   (for choosing what tells the sides apart). -/
   | evented (hT cY trY vY mY : Expr) (tr : List TraceEvent)
+  /-- The run aborts after emitting events, so `cY` is kept (`hY : CanAbort cY`): refuted only by
+  a source that cannot abort at all (an abort of the source after a prefix of the events would be
+  refined by it). -/
+  | abortsEvented (hY cY hAb trY : Expr) (tr : List TraceEvent)
   | failed
 
 private def TargetCert.ok : TargetCert → Bool
@@ -580,6 +584,10 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
   -- cannot refine to
   let distinguishes (cf : Semantics.Config) (tr : List TraceEvent) : Bool :=
     match srcFinal, cf with
+    -- a source that aborts after events: told apart by a target run whose events do not start
+    -- with a refinement of them (an abort before any event is refined by every target)
+    | .ub _, .halted _ _ | .ub _, .ub _ | .ub _, .resourceError _ =>
+      !srcTr.isEmpty && tracePrefixNotB srcTr tr
     | .ub _, _ => false
     | _, .ub _ | _, .resourceError _ => true
     | .halted vX _, .halted vY _ => notRefinesB vX vY || traceNotRefinesB srcTr tr
@@ -618,10 +626,27 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
       let hStx ← Term.exprToSyntax h
       let fStx := Syntax.mkNumLit (toString (used + 1))
       let oStx ← Term.exprToSyntax oE
-      evalTactic (← `(tactic|
-        refine Config.IsRefinedBy.not_of_canAbort_right
-          (CanAbort.of_runCfgO $oStx $fStx (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $hStx) ?_))
-      return .replaced
+      if tgtTr.isEmpty then
+        -- a silent abort: the target is replaced by `.ub ""`
+        let htr ← auxEq (mkApp3 (mkConst ``runTraceO) oE fuelE cY)
+          (mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent))
+          (mkApp (mkConst ``List [0]) (mkConst ``TraceEvent))
+        let htrStx ← Term.exprToSyntax htr
+        evalTactic (← `(tactic|
+          refine Config.IsRefinedBy.not_of_canAbort_right
+            (AbortsAfter.of_runCfgO_nil $oStx $fStx (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $htrStx $hStx) ?_))
+        return .replaced
+      -- an abort after events: kept, for a source that cannot abort
+      let hY ← (← getMainGoal).withContext do
+        let e ← Term.elabTermAndSynthesize (← `(CanAbort.of_runCfgO $oStx $fStx
+          (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $hStx)) none
+        instantiateMVars e
+      dbg m!"DTSTEP tgt-aborts-after-events ({tgtTr.length} events)"
+      let hAb ← (← getMainGoal).withContext do
+        let e ← Term.elabTermAndSynthesize (← `(AbortsAfter.of_runCfgO $oStx $fStx
+          (initCallConfig_wf $wfStx _ _ _ _ _ _ _) $hStx)) none
+        instantiateMVars e
+      return .abortsEvented hY cY hAb (mkApp3 (mkConst ``runTraceO) oE fuelE cY) tgtTr
     match cf with
     | .halted _ _ =>
       if !tgtTr.isEmpty then
@@ -891,8 +916,7 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
       c := c1
     | _ => break
   match c with
-  | .halted _ _ => return .ok (kinds, c, tr.toList)
-  | .ub _ => return .error s!"the source run aborts after {kinds.size} steps"
+  | .halted _ _ | .ub _ => return .ok (kinds, c, tr.toList)
   | _ => return .error s!"the source run does not halt within {fuel} steps"
 
 /-- Certify a source that allocates, for every placement of its objects (`RelocRun`,
@@ -921,10 +945,12 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
     | .error why =>
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
       return false
-  let some (vX, _) := (match final with | .halted v m => some (v, m) | _ => none) | do
+  -- the source halts, or aborts after events (an abort before any is refined by every target)
+  let srcAborts := final matches .ub _
+  if !(final.isHaltedB || (srcAborts && !srcTr.isEmpty)) then
     dbg m!"DTSTUCK reloc-final-not-halted"; return false
   -- with events on either side, the certificate carries the source's events (`RelocRunE`)
-  let events := !srcTr.isEmpty || match tgt with | .evented .. => true | _ => false
+  let events := !srcTr.isEmpty || match tgt with | .evented .. | .abortsEvented .. => true | _ => false
   let s ← saveState
   try
     let natTy := mkConst ``Nat
@@ -1019,10 +1045,11 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP reloc-cert-done {m}"
     -- the final configuration, the identity relocation of the start, and the final value
     let finE := mkApp2 (mkConst ``finalRun) (mkNatLit m) cX
-    let _ := vX
     let vXE := mkApp (mkConst ``Semantics.Config.haltedVal!) finE
     let mXE := mkApp (mkConst ``Semantics.Config.haltedMem!) finE
-    let haltE := mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
+    let msgXE := mkApp (mkConst ``Semantics.Config.ubMsg!) finE
+    let haltE := if srcAborts then mkApp (mkConst ``Semantics.Config.ub) msgXE
+      else mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
     let hfin ← kernelTheorem (mkApp3 (mkConst ``Eq [1]) cfgTy finE haltE) (mkApp2 (mkConst ``Eq.refl [1]) cfgTy haltE)
     dbg m!"DTSTEP reloc-hfin"
     let zeroβ ← withLocalDeclD `i (mkConst ``AllocId) fun i => mkLambdaFVars #[i] (mkNatLit 0)
@@ -1047,10 +1074,36 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
         mkForallFVars #[β] (mkApp3 (mkConst ``Eq [1]) rvTy
           (mkAppN (mkConst ``relocV) #[mkApp (mkConst ``MemoryState.objects) mXE, k0E, β, vXE]) vXE)
       kernelTheorem hfixT hfix
-    let closing ← if events then
+    let closing ← if srcAborts then
+        -- the source aborts after its events: the target's behaviour must not start with a
+        -- refinement of them
+        let (hY, cYe, trYE, trY) ← match tgt with
+          | .evented hT cYe trY vY mY tr =>
+            pure (mkAppN (mkConst ``tgtBehaviour_terminates) #[cYe, trY, vY, mY, hT], cYe, trY, tr)
+          | .abortsEvented _ cYe hAb trY tr =>
+            pure (mkAppN (mkConst ``tgtBehaviour_aborts) #[cYe, trY, hAb], cYe, trY, tr)
+          | _ =>
+            let nilE := mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent)
+            if cYw.isAppOf ``Semantics.Config.ub then
+              pure (mkAppN (mkConst ``tgtBehaviour_aborts)
+                #[cYw, nilE, mkApp (mkConst ``AbortsAfter.ub) (cYw.getArg! 0)], cYw, nilE, [])
+            else
+              pure (mkAppN (mkConst ``tgtBehaviour_terminates)
+                #[cYw, nilE, cYw.getArg! 0, cYw.getArg! 1,
+                  mkApp2 (mkConst ``Terminates.halted_self) (cYw.getArg! 0) (cYw.getArg! 1)], cYw, nilE, [])
+        if !tracePrefixNotB srcTr trY then throwError "the target's events start with the source's"
+        let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
+        let hne ← boolTrue (mkApp2 (mkConst ``tracePrefixNotB) trXE trYE)
+        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_aborts)
+          #[idsE, k0E, mkNatLit m, cX, cYe, msgXE, trYE, n0E, cert, hfin, hid, hv, hY, hne])
+      else if events then
         -- the target's behaviour: an abort, or termination with events `trY` and value `vY`
+        let abortY : Expr × Expr := match tgt with
+          | .abortsEvented hY cYe .. => (cYe, hY)
+          | _ => (cYw, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0))
         let target? : Option (Expr × Expr × Expr × Expr × Expr × List TraceEvent) ← match tgt with
           | .evented hT cYe trY vY mY tr => pure (some (hT, cYe, trY, vY, mY, tr))
+          | .abortsEvented .. => pure none
           | _ =>
             if cYw.isAppOf ``Semantics.Config.ub then pure none
             else
@@ -1061,8 +1114,7 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
         match target? with
         | none =>
           pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_abort)
-            #[idsE, k0E, mkNatLit m, cX, cYw, vXE, mXE, n0E, cert, hfin, hid, hv,
-              mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0)])
+            #[idsE, k0E, mkNatLit m, cX, abortY.1, vXE, mXE, n0E, cert, hfin, hid, hv, abortY.2])
         | some (hT, cYe, trYE, vYE, mYE, trY) => do
           let hfixE ← hfixOf
           -- what tells the sides apart: the events if they differ, else the values
@@ -1137,8 +1189,12 @@ private def certifySourceByOracleRun (env : RefinementEnv) (w : WitnessCtx) (src
   if !c.isHaltedB then dbg m!"DTSTUCK orun-final-not-halted"; return false
   let cYw ← whnfR cY
   -- the target's behaviour: an abort, or termination with events `trY` and value `vY`
+  let abortY : Expr × Expr := match tgt with
+    | .abortsEvented hY cYe .. => (cYe, hY)
+    | _ => (cYw, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0))
   let target? : Option (Expr × Expr × Expr × Expr × Expr) ← match tgt with
     | .evented hT cYe trY vY mY _ => pure (some (hT, cYe, trY, vY, mY))
+    | .abortsEvented .. => pure none
     | _ =>
       if cYw.isAppOf ``Semantics.Config.ub then pure none
       else
@@ -1164,7 +1220,7 @@ private def certifySourceByOracleRun (env : RefinementEnv) (w : WitnessCtx) (src
         let (ty, pf) ← forallTrue fun os => mkApp3 (mkConst ``oracleRunHalts) nE cX os
         let hchk ← kernelTheorem ty pf
         pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_oracleRun_abort)
-          #[idsE, nE, cX, cYw, hchk, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0)])
+          #[idsE, nE, cX, abortY.1, hchk, abortY.2])
       | some (hT, cYe, trYE, vYE, mYE) =>
         let (ty, pf) ← forallTrue fun os => mkAppN (mkConst ``oracleRunCheck) #[nE, cX, trYE, vYE, os]
         let hchk ← kernelTheorem ty pf
@@ -1285,7 +1341,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
         else if ← certifySourceByRelocation env w srcExpr argsExpr then pure true
         else certifySourceByOracleRun env w srcExpr argsExpr
       -- a target with events: the source by a relocated run with events, or every oracle run
-      | t@(.evented ..) =>
+      | t@(.evented ..) | t@(.abortsEvented ..) =>
         if ← certifySourceByRelocation env w srcExpr argsExpr t then pure true
         else certifySourceByOracleRun env w srcExpr argsExpr t)
     (fun e => do
