@@ -57,7 +57,8 @@ private def collectTermInts : AST.Terminator → List Int
     collectExpInts v ++ cases.foldl (fun acc (n, _) => n :: acc) []
   | _ => []
 
-private def collectDefInts (d : AST.Definition) : List Int :=
+/-- The integer constants of a definition (candidate values for inputs and for choices). -/
+def collectDefInts (d : AST.Definition) : List Int :=
   d.blocks.foldl (fun acc blk =>
     let acc1 := blk.code.foldl (fun a (_, ins) => a ++ collectInstrInts ins) acc
     acc1 ++ collectTermInts blk.terminator.2) []

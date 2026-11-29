@@ -939,7 +939,10 @@ def searchOracle : Nat → OracleState
   | 2 => { oracle := NondetOracle.const (2 ^ 64 - 1) }
   | i + 3 => { oracle := fun n => (6364136223846793005 * (n + 7919 * (i + 1)) + 1442695040888963407) % 2 ^ 64 }
 
+/-- An oracle answering `c` to every draw: every `undef` (≤ 64 bits) is `c` modulo its width. -/
+def constOracle (c : Nat) : OracleState := { oracle := NondetOracle.const c }
+
 /-- How many of the `searchOracle` candidates a refutation tries. -/
-def searchOracleCount : Nat := 8
+def searchOracleCount : Nat := 64
 
 end LeanNanoLlvm.Refinement

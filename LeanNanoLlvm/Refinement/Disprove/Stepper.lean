@@ -1,6 +1,7 @@
 import Lean
 import LeanNanoLlvm.Refinement.Disprove.Lemmas
 import LeanNanoLlvm.Refinement.Disprove.Reloc
+import LeanNanoLlvm.Refinement.Disprove.Search
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
 
@@ -514,16 +515,27 @@ private def replaceTargetByExecution (env : RefinementEnv) (srcExpr tgtExpr args
     | _, .ub _ | _, .resourceError _ => true
     | .halted vX _, .halted vY _ => notRefinesB vX vY
     | _, _ => false
-  let runWith (i : Nat) : Semantics.Config × Nat × Bool :=
-    let (cf, used) := runCounting cfg.maxSteps 0 (searchOracle i) c0
-    (cf, used, (runSteps (used + 1) (searchOracle i) c0).1.isEmpty)
-  let candidates := (List.range searchOracleCount).map fun i => (i, runWith i)
-  let pick := (candidates.find? fun (_, cf, _, silent) => silent && distinguishes cf).getD
-    ((candidates.head?).getD (0, runWith 0))
-  let (oi, cf, used, silent) := pick
+  -- the candidate oracles for the target's choices, in order: the default, constants of the
+  -- programs (every `undef` is then that constant) and their neighbours, then `searchOracle`'s
+  -- streams
+  let consts : List Nat := ((collectDefInts tgt ++ collectDefInts src).flatMap fun n =>
+      [n, n + 1, n - 1, -n]).map (fun n => (n % 2 ^ 64).toNat) |>.eraseDups
+  let oracles : List (OracleState × Expr) :=
+    (searchOracle 0, mkApp (mkConst ``searchOracle) (mkNatLit 0)) ::
+    (consts.map fun c => (constOracle c, mkApp (mkConst ``constOracle) (mkNatLit c))) ++
+    ((List.range searchOracleCount).drop 1).map fun i =>
+      (searchOracle i, mkApp (mkConst ``searchOracle) (mkNatLit i))
+  let runWith (o : OracleState) : Semantics.Config × Nat × Bool :=
+    let (cf, used) := runCounting cfg.maxSteps 0 o c0
+    (cf, used, (runSteps (used + 1) o c0).1.isEmpty)
+  let first := oracles.head!
+  let pick := (oracles.findSome? fun (o, oE) =>
+      let r := runWith o
+      if r.2.2 && distinguishes r.1 then some (oE, r) else none).getD (first.2, runWith first.1)
+  let (oE, cf, used, silent) := pick
+  let oi := oE
   let some (_, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK target-no-goal"; return false
   let fuelE := mkNatLit (used + 1)
-  let oE := mkApp (mkConst ``searchOracle) (mkNatLit oi)
   let auxEq (lhs rhs ty : Expr) : MetaM Expr :=
     kernelTheorem (mkApp3 (mkConst ``Eq [1]) ty lhs rhs) (mkApp2 (mkConst ``Eq.refl [1]) ty rhs)
   let runCfgE := mkApp3 (mkConst ``runCfgO) oE fuelE cY
