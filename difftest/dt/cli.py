@@ -383,8 +383,9 @@ def cmd_run_lean(args) -> int:
         base["calls"] = calls
         base["globals"] = gl
         name = f"case_{p['id']}_{kind.replace('-', '_')}"
+        hints = oracle_alive2.parse_target_values(a.get("output", "")) if witness else None
         block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name, calls=calls,
-                                           globals_=gl)
+                                           globals_=gl, hints=hints)
         return base, block
 
     def single(base, block):

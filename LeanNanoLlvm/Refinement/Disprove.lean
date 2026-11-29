@@ -57,6 +57,9 @@ syntax "(" &"module" " := " term ")" : disproveWitnessOpt
 /-- Initial contents of globals: `[("g", [byte, ...]), ...]`, each object filled with its
 repeating byte pattern (`MemoryState.fillGlobals`). -/
 syntax "(" &"globals" " := " term ")" : disproveWitnessOpt
+/-- Values to try first for the target's choices (`undef`, NaN payloads, ...): e.g. the target's
+values in the counterexample. A heuristic only: the run they give is checked like any other. -/
+syntax "(" &"hints" " := " "[" num,* "]" ")" : disproveWitnessOpt
 
 /-- Disprove an unsound LLVM IR refinement `¬ (src ⊒ tgt)` by a witness: the arguments, and
 optionally the results of the calls of external functions in the order they are made
@@ -73,6 +76,7 @@ elab_rules : tactic
     let mut extExpr? : Option Expr := none
     let mut modExpr? : Option Expr := none
     let mut globalsExpr? : Option Expr := none
+    let mut hints : List Nat := []
     for o in opts do
       match o with
       | `(disproveWitnessOpt| (calls := [$rs,*])) =>
@@ -83,8 +87,10 @@ elab_rules : tactic
         let ty := mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String)
           (mkApp (mkConst ``List [0]) (mkConst ``Nat)))
         globalsExpr? := some (← instantiateMVars (← elabTerm g (some ty)))
+      | `(disproveWitnessOpt| (hints := [$ns,*])) =>
+        hints := ns.getElems.toList.map (·.getNat)
       | _ => throwUnsupportedSyntax
-    proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr?
+    proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr? hints
 
 /-- A setting of `llvm_disprove`'s search: `(heartbeats := N)` (thousands; deterministic) or
 `(timeout := ms)` (wall clock; a safety net, not deterministic). -/

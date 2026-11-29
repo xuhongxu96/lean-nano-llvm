@@ -495,6 +495,9 @@ structure WitnessCtx where
   ext : ExtEnv := {}
   mem : MemoryState := {}
   memWf : Expr := mkConst ``MemoryState.empty_wf
+  /-- Values to try for the target's choices first (e.g. the target's values in the
+  counterexample a witness comes from). -/
+  hints : List Nat := []
 
 /-- How the target side of a refutation goal `¬ Config.IsRefinedBy ids cX cY` was certified. -/
 private inductive TargetCert
@@ -508,6 +511,47 @@ private inductive TargetCert
 private def TargetCert.ok : TargetCert → Bool
   | .failed => false
   | _ => true
+
+/-! ### Candidate oracles for the target's choices
+
+Any run of the target is one of its behaviours (`runSteps_sound`), so the oracle of the run to
+certify is only a heuristic choice: the first candidate whose run tells the sides apart is used,
+and its run is checked by the kernel like any other. The sources of candidates, in order: -/
+
+/-- A named source of candidate oracles. -/
+private structure OracleSource where
+  name : String
+  oracles : List (OracleState × Expr)
+
+/-- Every draw is `c` (an `undef` of any width is then `c`, truncated). -/
+private def constOracles (cs : List Nat) : List (OracleState × Expr) :=
+  cs.eraseDups.map fun c => (constOracle c, mkApp (mkConst ``constOracle) (mkNatLit c))
+
+/-- Integer edges and special floats (bit patterns), see `targetOracleSources`. -/
+private def specialValues : List Nat :=
+  ([8, 16, 32, 64].flatMap fun w => [2 ^ (w - 1), 2 ^ (w - 1) - 1, 2 ^ w - 1]) ++
+  ([(5, 10), (8, 23), (11, 52)].flatMap fun (e, m) =>
+    let sign := 2 ^ (e + m)
+    let inf := (2 ^ e - 1) * 2 ^ m
+    [sign, inf, sign + inf, inf + 2 ^ (m - 1), inf - 1, 1])
+
+private def targetOracleSources (hints : List Nat) (src tgt : AST.Definition) : List OracleSource := [
+  -- 1. the interpreter's default (every draw 0)
+  { name := "default", oracles := [(searchOracle 0, mkApp (mkConst ``searchOracle) (mkNatLit 0))] },
+  -- 2. the witness's hints: values the counterexample reports for the target
+  { name := "hints", oracles := constOracles (hints.map (· % 2 ^ 64)) },
+  -- 3. constants of the programs and their neighbours
+  { name := "constants", oracles := constOracles
+      (((collectDefInts tgt ++ collectDefInts src).flatMap fun n =>
+        [n, n + 1, n - 1, -n]).map (fun n => (n % 2 ^ 64).toNat)) },
+  -- 4. special values: the edges of integers (minimum, maximum, all ones) of the usual widths and
+  -- the special floats (signed zeros and infinities, a quiet NaN, the largest finite and the
+  -- smallest subnormal) of half, float and double
+  { name := "special values", oracles := constOracles specialValues },
+  -- 5. pseudo-random streams (`searchOracle`)
+  { name := "streams", oracles := ((List.range searchOracleCount).drop 1).map fun i =>
+      (searchOracle i, mkApp (mkConst ``searchOracle) (mkNatLit i)) }
+]
 
 /-- Certify the target side of `⊢ ¬ Config.IsRefinedBy ids cX (initCallConfig … tgt args)` by
 running it with the executable interpreter, checked in the kernel (`runSteps_sound`). The run's
@@ -542,16 +586,8 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
     -- a source that stops with a static error has no behaviour a halting target refines
     | .staticError _, .halted _ _ => true
     | _, _ => false
-  -- the candidate oracles for the target's choices, in order: the default, constants of the
-  -- programs (every `undef` is then that constant) and their neighbours, then `searchOracle`'s
-  -- streams
-  let consts : List Nat := ((collectDefInts tgt ++ collectDefInts src).flatMap fun n =>
-      [n, n + 1, n - 1, -n]).map (fun n => (n % 2 ^ 64).toNat) |>.eraseDups
-  let oracles : List (OracleState × Expr) :=
-    (searchOracle 0, mkApp (mkConst ``searchOracle) (mkNatLit 0)) ::
-    (consts.map fun c => (constOracle c, mkApp (mkConst ``constOracle) (mkNatLit c))) ++
-    ((List.range searchOracleCount).drop 1).map fun i =>
-      (searchOracle i, mkApp (mkConst ``searchOracle) (mkNatLit i))
+  -- the candidate oracles for the target's choices (`targetOracleSources`), in order
+  let oracles := (targetOracleSources w.hints src tgt).flatMap (·.oracles)
   let runWith (o : OracleState) : Semantics.Config × Nat × List TraceEvent :=
     let (cf, used) := runCounting cfg.maxSteps 0 o c0
     (cf, used, (runSteps (used + 1) o c0).1)
@@ -1190,7 +1226,8 @@ optionally one of type `ExtEnv` (the external functions' behaviour; default: eve
 zero and writes nothing) and optionally one of type `AST.TopLevel` (a module whose initialized
 memory, its globals, is the initial memory, `moduleMem`; default: empty memory). -/
 def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
-    (modExpr? : Option Expr := none) (globalsExpr? : Option Expr := none) : TacticM Unit := do
+    (modExpr? : Option Expr := none) (globalsExpr? : Option Expr := none)
+    (hints : List Nat := []) : TacticM Unit := do
   -- Unfold named `Definition` constants (if any) so `ArgValuesWellFormed` and `initCallConfig` reduce.
   let (envE, srcExpr, tgtExpr) ← extractNotDefRefines
   let env ← evalEnv envE
@@ -1210,7 +1247,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
       pure (mkApp2 (mkConst ``MemoryState.fillGlobals) memExpr gsE,
         mkApp3 (mkConst ``MemoryState.fillGlobals_wf) memExpr memWf gsE,
         mem.fillGlobals (← evalGlobals gsE))
-  let w : WitnessCtx := { ext, mem, memWf }
+  let w : WitnessCtx := { ext, mem, memWf, hints }
   for e in #[srcExpr, tgtExpr] do
     if let some nm := e.getAppFn.constName? then
       if nm != ``AST.Definition.mk then

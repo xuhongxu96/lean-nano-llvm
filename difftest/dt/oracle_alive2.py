@@ -178,6 +178,24 @@ def parse_global_contents(out: str) -> list[tuple[str, list[int]]]:
     return res
 
 
+def parse_target_values(out: str) -> list[int]:
+    """The bits of the integer and float values Alive2 reports for the target's registers in a
+    counterexample (the values its choices took there): hints for the target's oracle."""
+    if "\nTarget:\n" not in out:
+        return []
+    vals: list[int] = []
+    for line in out.split("\nTarget:\n", 1)[1].splitlines():
+        if not line.strip() or line.startswith(("TARGET MEMORY", "Source value")):
+            break
+        m = DUMP_RE.match(line)
+        if not m:
+            continue
+        v = parse_value(m["ty"].strip(), m["val"].strip())
+        if v.get("kind") in ("int", "float") and v["bits"] not in vals:
+            vals.append(v["bits"])
+    return vals
+
+
 def parse_call_results(out: str) -> list[dict[str, Any]]:
     """The results of the source function's calls of non-intrinsic functions in a counterexample,
     in program order (the order of execution on a path without branches): Alive2 reports them

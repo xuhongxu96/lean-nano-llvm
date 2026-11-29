@@ -240,7 +240,8 @@ def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
 
 def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
                      witness: str | None = None, name: str = "case",
-                     calls: str | None = None, globals_: str | None = None) -> str | None:
+                     calls: str | None = None, globals_: str | None = None,
+                     hints: list[int] | None = None) -> str | None:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
     src_txt = standalone_function(src_mod, src_fn)
     tgt_txt = standalone_function(tgt_mod, tgt_fn)
@@ -255,6 +256,9 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
         if witness is None:
             return None
         tac = f"llvm_disprove {witness}" + (f" {calls}" if calls else "")
+        if hints:
+            # values the target's choices took in the counterexample: tried first for its oracle
+            tac += f" (hints := [{', '.join(map(str, hints[:16]))}])"
         if references_globals(src_txt) or references_globals(tgt_txt):
             # the witness's initial memory: the modules' globals at their initializers
             tac += f" (module := ll_mod% {lean_string(src_txt)} {lean_string(tgt_txt)})"
