@@ -55,6 +55,36 @@ theorem RegisterValue.wellFormedFor_ptr_iff {as : Nat} {v : RegisterValue} :
   · rintro ⟨x, rfl⟩
     rfl
 
+/-- The lanes of a vector argument: `n` values, each well formed for the element type. -/
+def RegisterValue.WellFormedLanes (n : Nat) (et : AST.LlvmType) (es : List RegisterValue) : Prop :=
+  es.length = n ∧ RegisterValue.WellFormedForUniform et es
+
+theorem RegisterValue.wellFormedFor_vector_iff {n : Nat} {et : AST.LlvmType} {v : RegisterValue} :
+    RegisterValue.WellFormedFor (.vector n et) v ↔
+      ∃ t es, v = .vector t es ∧ RegisterValue.WellFormedLanes n et es := by
+  constructor
+  · cases v with
+    | vector t es => intro h; exact ⟨t, es, rfl, h⟩
+    | _ => simp [RegisterValue.WellFormedFor]
+  · rintro ⟨t, es, rfl, h⟩; exact h
+
+theorem RegisterValue.wellFormedLanes_zero_iff {et : AST.LlvmType} {es : List RegisterValue} :
+    RegisterValue.WellFormedLanes 0 et es ↔ es = [] := by
+  cases es <;> simp [RegisterValue.WellFormedLanes, RegisterValue.WellFormedForUniform]
+
+theorem RegisterValue.wellFormedLanes_succ_iff {n : Nat} {et : AST.LlvmType} {es : List RegisterValue} :
+    RegisterValue.WellFormedLanes (n + 1) et es ↔
+      ∃ e rest, es = e :: rest ∧ RegisterValue.WellFormedFor et e ∧
+        RegisterValue.WellFormedLanes n et rest := by
+  cases es with
+  | nil => simp [RegisterValue.WellFormedLanes]
+  | cons e rest =>
+    simp only [RegisterValue.WellFormedLanes, RegisterValue.WellFormedForUniform, List.length_cons,
+      Nat.add_right_cancel_iff, List.cons.injEq]
+    constructor
+    · rintro ⟨hl, he, hr⟩; exact ⟨e, rest, ⟨rfl, rfl⟩, he, hl, hr⟩
+    · rintro ⟨_, _, ⟨rfl, rfl⟩, he, hl, hr⟩; exact ⟨hl, he, hr⟩
+
 theorem RegisterValue.wellFormedForList_nil_iff {vs : List RegisterValue} :
     RegisterValue.WellFormedForList [] vs ↔ vs = [] := by
   cases vs <;> simp [RegisterValue.WellFormedForList]

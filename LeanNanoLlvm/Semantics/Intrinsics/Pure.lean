@@ -443,7 +443,7 @@ def reducePairwiseO {fmt : FloatFormat} (k : FPMinMaxKind) (nsz hasSNaN : Bool) 
 def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Option (Except ExecError (RegisterValue × OracleState)) :=
-  if name == "llvm.assume" then
+  if strEq name "llvm.assume" then
     some <| match argVals with
       | [.bv 1 (.value b)] =>
         if b == 0 then .error (.immediateUB "Assume on false or poison condition.") else .ok (.void, o)
@@ -452,8 +452,8 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
   else if isMathIntrinsic name then
     -- libm functions, correctly rounded (`Intrinsics/Math.lean`)
     some (evalMathIntrinsic cfg name retTy fmf argVals o)
-  else if name == "llvm.donothing" || name == "llvm.experimental.noalias.scope.decl" ||
-          name == "llvm.inlineasm.noop" || name == "llvm.fake.use" || name == "llvm.sideeffect" ||
+  else if strEq name "llvm.donothing" || strEq name "llvm.experimental.noalias.scope.decl" ||
+          strEq name "llvm.inlineasm.noop" || strEq name "llvm.fake.use" || strEq name "llvm.sideeffect" ||
           strHasPrefix name "llvm.invariant.end" then
     -- no effect: `llvm.fake.use` keeps its operands alive for debugging, `llvm.sideeffect` only
     -- blocks optimizations, `llvm.invariant.end` ends a promise the semantics does not track

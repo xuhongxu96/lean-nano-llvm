@@ -17,11 +17,11 @@ open RegisterValue (poisonOf)
 
 /-- Predicate identifying C++ `operator new` / `operator new[]` mangled names. -/
 def isCxxNew (name : String) : Bool :=
-  name == "_Znwm" || name == "_Znam" || name == "_Znwj" || name == "_Znaj"
+  strEq name "_Znwm" || strEq name "_Znam" || strEq name "_Znwj" || strEq name "_Znaj"
 
 /-- Predicate identifying heap-allocating C/C++ library calls handled relationally via `AllocSpec`. -/
 def isAllocLibcall (name : String) : Bool :=
-  name == "malloc" || name == "calloc" || isCxxNew name
+  strEq name "malloc" || strEq name "calloc" || isCxxNew name
 
 /-- Name `llubi` gives a heap object: the name of the call's result register (empty if unnamed). -/
 def heapObjName : InstructionId → String
@@ -124,7 +124,7 @@ inductive AllocLibcallSpec (dl : DataLayout) (cfg : SemanticsConfig) (mem : Memo
 def execAllocLibcall (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
     (objName : String) (name : String) (retTy : LlvmRetType) (argVals : List RegisterValue) :
     Option (Except ExecError (RegisterValue × MemoryState)) :=
-  if name == "malloc" then
+  if strEq name "malloc" then
     some <| match argVals with
       | [a] => match a with
         | .bv _ .poison => .error (.immediateUB (libcallPoisonArgMsg 0))
@@ -136,7 +136,7 @@ def execAllocLibcall (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryStat
           | .error _ => .ok (.ptr as (.value (Pointer.null dl as)), mem)
         | _ => .error (.staticError "malloc expects 1 integer argument")
       | _ => .error (.staticError "malloc expects 1 integer argument")
-  else if name == "calloc" then
+  else if strEq name "calloc" then
     some <| match argVals with
       | [a1, a2] => match a1, a2 with
         | .bv w1 (.value cnt), .bv w2 (.value sz) =>
@@ -189,8 +189,8 @@ theorem execAllocLibcall_sound {dl cfg mem objName name retTy argVals res}
     (h : execAllocLibcall dl cfg mem objName name retTy argVals = some res) :
     AllocLibcallSpec dl cfg mem objName name retTy argVals res := by
   unfold execAllocLibcall at h
-  by_cases hm : (name == "malloc") = true
-  · have hnm : name = "malloc" := eq_of_beq hm
+  by_cases hm : (strEq name "malloc") = true
+  · have hnm : name = "malloc" := eq_of_strEq hm
     subst hnm
     simp only [hm, ↓reduceIte, Option.some.injEq] at h
     subst h
@@ -214,10 +214,10 @@ theorem execAllocLibcall_sound {dl cfg mem objName name retTy argVals res}
         | _ => exact AllocLibcallSpec.malloc_bad_args retTy _ (by intro w v heq; simp at heq)
       | cons b bs => exact AllocLibcallSpec.malloc_bad_args retTy (a :: b :: bs) (by intro w v heq; cases heq)
     | nil => exact AllocLibcallSpec.malloc_bad_args retTy [] (by intro w v heq; cases heq)
-  · have hmf : (name == "malloc") = false := Bool.eq_false_iff.mpr hm
+  · have hmf : (strEq name "malloc") = false := Bool.eq_false_iff.mpr hm
     simp only [hmf, Bool.false_eq_true, ↓reduceIte] at h
-    by_cases hc : (name == "calloc") = true
-    · have hnm : name = "calloc" := eq_of_beq hc
+    by_cases hc : (strEq name "calloc") = true
+    · have hnm : name = "calloc" := eq_of_strEq hc
       subst hnm
       simp only [hc, ↓reduceIte, Option.some.injEq] at h
       subst h
@@ -267,7 +267,7 @@ theorem execAllocLibcall_sound {dl cfg mem objName name retTy argVals res}
             exact AllocLibcallSpec.calloc_bad_args retTy (a1 :: a2 :: a3 :: r3) (by intro _ _ _ _ heq; cases heq)
         | nil => exact AllocLibcallSpec.calloc_bad_args retTy [a1] (by intro _ _ _ _ heq; cases heq)
       | nil => exact AllocLibcallSpec.calloc_bad_args retTy [] (by intro _ _ _ _ heq; cases heq)
-    · have hcf : (name == "calloc") = false := Bool.eq_false_iff.mpr hc
+    · have hcf : (strEq name "calloc") = false := Bool.eq_false_iff.mpr hc
       simp only [hcf, Bool.false_eq_true, ↓reduceIte] at h
       by_cases hn : isCxxNew name = true
       · simp only [hn, ↓reduceIte, Option.some.injEq] at h

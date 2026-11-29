@@ -1149,7 +1149,7 @@ def execInstr (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
           | none =>
           match evalNonAllocIntrinsicExec? dl (frameDenormalCfg st frame) m2 fname retTy fmf argVals o2 allowLib (args.map (fun a => a.2.2)) with
           | some (.ok (rawRet, m3, o3)) =>
-            let effBundles := if fname == "llvm.assume" then bundles else []
+            let effBundles := if strEq fname "llvm.assume" then bundles else []
             match execAssumeBundles dl cfg regs m3 effBundles o3 with
             | .error err => (none, Config.ofError err, o3)
             | .ok (m4, o4) =>
@@ -1255,13 +1255,13 @@ private theorem execAllocLibcall_isSome_of_isAlloc {dl cfg mem objName name retT
   unfold execAllocLibcall
   rcases h with (hm | hc) | hn
   · rw [if_pos hm]; exact ⟨_, rfl⟩
-  · by_cases hm : (name == "malloc") = true
+  · by_cases hm : (strEq name "malloc") = true
     · rw [if_pos hm]; exact ⟨_, rfl⟩
     · rw [if_neg hm, if_pos hc]; exact ⟨_, rfl⟩
-  · by_cases hm : (name == "malloc") = true
+  · by_cases hm : (strEq name "malloc") = true
     · rw [if_pos hm]; exact ⟨_, rfl⟩
     · rw [if_neg hm]
-      by_cases hc : (name == "calloc") = true
+      by_cases hc : (strEq name "calloc") = true
       · rw [if_pos hc]; exact ⟨_, rfl⟩
       · rw [if_neg hc, if_pos hn]; exact ⟨_, rfl⟩
 
@@ -1687,7 +1687,7 @@ theorem execInstr_sound {st frame callers iid rest instr o ev c' o'}
             | error err => cases h; exact StepInstr.call_intrinsic_err iha ihc hallocF ⟨_, hint⟩
             | ok pm =>
               obtain ⟨rawRet, m3, o3⟩ := pm; dsimp only at h
-              let effBundles := if fid.toString == "llvm.assume" then bundles else []
+              let effBundles := if strEq fid.toString "llvm.assume" then bundles else []
               have ihb := execAssumeBundles_sound st.dataLayout st.config frame.registers m3 effBundles o3
               cases hb : execAssumeBundles st.dataLayout st.config frame.registers m3 effBundles o3 with
               | error err =>

@@ -1212,7 +1212,7 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
       (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
-      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if fid.toString == "llvm.assume" then bundles else []) (.ok m4) →
+      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4) →
       applyRetFMFAndAttrsPure st.dataLayout m4 retTy fmf retAttrs rawRet = .ok finalRet →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none
         (finishCallResult st frame callers rest iid retTy finalRet (m4.unhide (tailHidden site frame)))
@@ -1221,14 +1221,14 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
       (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
-      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if fid.toString == "llvm.assume" then bundles else []) (.error err) →
+      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.error err) →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
   | call_intrinsic_retattr_err {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 rawRet m3 m4 err} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
       (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
-      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if fid.toString == "llvm.assume" then bundles else []) (.ok m4) →
+      EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4) →
       applyRetFMFAndAttrsPure st.dataLayout m4 retTy fmf retAttrs rawRet = .error err →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
   | call_intrinsic_err {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 err} :

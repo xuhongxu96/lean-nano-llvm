@@ -366,7 +366,7 @@ theorem Step.call_intrinsic_leaf_iff {st frame callers iid rest retTy fmf fid ar
       (st.memory.hide (tailHidden site frame)) args = some vs)
     (hna : (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hspec : specLoadOracleCall? st (st.memory.hide (tailHidden site frame)) fid.toString vs = none)
-    (hb : (if fid.toString == "llvm.assume" then bundles else []) = [])
+    (hb : (if strEq fid.toString "llvm.assume" then bundles else []) = [])
     (hint : ∀ o, ∃ o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame)
       (st.memory.hide (tailHidden site frame)) fid.toString retTy fmf vs o (st.allowLibcallsFor fid)
       (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o')))
@@ -434,7 +434,7 @@ theorem Step.call_intrinsic_leaf_iff {st frame callers iid rest retTy fmf fid ar
       obtain ⟨o2, hi2⟩ := hint default; rw [hnone] at hi2; cases hi2
   · rintro ⟨rfl, rfl⟩
     have hbund : EvalAssumeBundles st.dataLayout st.config frame.registers m3
-        (if fid.toString == "llvm.assume" then bundles else []) (.ok m3) := by
+        (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m3) := by
       rw [hb]; exact EvalAssumeBundles.nil
     cases hret : applyRetFMFAndAttrsPure st.dataLayout m3 retTy fmf retAttrs rawRet with
     | ok fr =>

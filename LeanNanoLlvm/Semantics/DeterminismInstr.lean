@@ -714,7 +714,7 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     simp only [MachineState.allowLibcallsFor] at hi
     have ha' : _ = _ := ha.exec_agrees hargs o
     have hb' : _ = _ := hb.exec_agrees (bundlesChoiceFree_ite _ _ hbund) o'
-    simp only [beq_iff_eq] at hb'
+    try simp only [beq_iff_eq] at hb'
     exact ⟨o, by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hb', hret]⟩
   | call_intrinsic_bundle_err ha hc hna hi hb =>
     simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
@@ -725,7 +725,7 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     simp only [MachineState.allowLibcallsFor] at hi
     have ha' : _ = _ := ha.exec_agrees hargs o
     obtain ⟨e', hx, he⟩ := hb.exec_agrees (bundlesChoiceFree_ite _ _ hbund) o'
-    simp only [beq_iff_eq] at hx
+    try simp only [beq_iff_eq] at hx
     exact ⟨o, by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hx],
       by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hx, -Config.ofError]
          exact Config.ofError_erase_eq he⟩
@@ -738,7 +738,7 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     simp only [MachineState.allowLibcallsFor] at hi
     have ha' : _ = _ := ha.exec_agrees hargs o
     have hb' : _ = _ := hb.exec_agrees (bundlesChoiceFree_ite _ _ hbund) o'
-    simp only [beq_iff_eq] at hb'
+    try simp only [beq_iff_eq] at hb'
     exact ⟨o, by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hb', hret]⟩
   | call_intrinsic_err ha hc hna hi =>
     simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf

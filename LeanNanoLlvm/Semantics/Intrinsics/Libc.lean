@@ -179,7 +179,7 @@ def renderPrintf (dl : DataLayout) (nArgs : Nat) :
 def evalNonAllocLibcall? (dl : DataLayout) (mem : MemoryState)
     (name : String) (argVals : List RegisterValue) :
     Option (Except ExecError (RegisterValue × MemoryState)) :=
-  if name == "free" || name == "_ZdlPv" || name == "_ZdaPv" || name == "_ZdlPvm" || name == "_ZdaPvm" then
+  if strEq name "free" || strEq name "_ZdlPv" || strEq name "_ZdaPv" || strEq name "_ZdlPvm" || strEq name "_ZdaPvm" then
     some <| match argVals with
       | .ptr _ .poison :: _ => .error (.immediateUB "Poison argument passed to a library call at argument index 0.")
       | .ptr as (.value p) :: _ =>
@@ -196,19 +196,19 @@ def evalNonAllocLibcall? (dl : DataLayout) (mem : MemoryState)
             else
               .ok (.void, mem.freeObject mo.allocId)
       | _ => .error (.staticError "free/delete expects pointer argument")
-  else if name == "memcpy" then
+  else if strEq name "memcpy" then
     some <| match argVals with
       | [dst, src, len] => (execMemTransferPure mem dst src len false true).map (fun m' => (dst, m'))
       | _ => .error (.staticError "memcpy expects 3 arguments")
-  else if name == "memmove" then
+  else if strEq name "memmove" then
     some <| match argVals with
       | [dst, src, len] => (execMemTransferPure mem dst src len true true).map (fun m' => (dst, m'))
       | _ => .error (.staticError "memmove expects 3 arguments")
-  else if name == "memset" then
+  else if strEq name "memset" then
     some <| match argVals with
       | [dst, val, len] => (execMemSetPure mem dst val len).map (fun m' => (dst, m'))
       | _ => .error (.staticError "memset expects 3 arguments")
-  else if name == "puts" then
+  else if strEq name "puts" then
     some <| match argVals with
       | [.ptr _ .poison] => .error (.immediateUB "Poison argument passed to a library call at argument index 0")
       | [.ptr _ (.value p)] =>
@@ -216,12 +216,12 @@ def evalNonAllocLibcall? (dl : DataLayout) (mem : MemoryState)
         | .error e => .error e
         | .ok _ => .ok (.bv 32 (.value (BitVec.ofNat 32 1)), mem)
       | _ => .error (.staticError "puts expects 1 pointer argument")
-  else if name == "putchar" then
+  else if strEq name "putchar" then
     some <| match argVals with
       | [.bv _ .poison] => .error (.immediateUB "Poison argument passed to putchar")
       | [.bv _ (.value bv)] => .ok (.bv 32 (.value (BitVec.ofNat 32 (bv.toNat % 256))), mem)
       | _ => .error (.staticError "putchar expects 1 integer argument")
-  else if name == "printf" then
+  else if strEq name "printf" then
     some <| match argVals with
       | .ptr _ .poison :: _ => .error (.immediateUB "Poison argument passed to a library call at argument index 0")
       | .ptr _ (.value fmtPtr) :: restArgs =>
@@ -232,14 +232,14 @@ def evalNonAllocLibcall? (dl : DataLayout) (mem : MemoryState)
           | .error e => .error e
           | .ok (written, mem') => .ok (.bv 32 (.value (BitVec.ofNat 32 written)), mem')
       | _ => .error (.staticError "printf expects at least 1 pointer argument")
-  else if name == "exit" then
+  else if strEq name "exit" then
     some <| match argVals with
       | [.bv _ .poison] => .error (.immediateUB "Poison argument passed to exit")
       | [.bv _ (.value bv)] => .error (.staticError s!"Program exited with code {bv.toInt}")
       | _ => .error (.staticError "exit expects 1 integer argument")
-  else if name == "abort" then
+  else if strEq name "abort" then
     some (.error (.staticError "Program aborted."))
-  else if name == "_ZSt9terminatev" then
+  else if strEq name "_ZSt9terminatev" then
     some (.error (.staticError "Program terminated."))
   else
     none

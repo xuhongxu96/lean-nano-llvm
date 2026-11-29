@@ -138,6 +138,49 @@ private def destructArgHyps (fuel idx : Nat) (hargsId : Ident) : TacticM Unit :=
     if progressed then
       destructArgHyps fuel (idx + 1) hargsId
 
+/-- Unpack the argument hypothesis after the `wellFormedFor*_iff` rewrites: `∃` become variables
+(the values of scalars and vector lanes, in order, are named `arg0`, `arg1`, ...), `∧` are split,
+and equations of a variable are substituted. -/
+private partial def destructArgs (h : FVarId) (idx : IO.Ref Nat) : TacticM Unit := do
+  let g ← getMainGoal
+  let ty ← g.withContext do whnfR (← instantiateMVars (← h.getType))
+  if ty.isAppOfArity ``Exists 2 then
+    let body := ty.appArg!
+    let isVal ← g.withContext do
+      let bty ← whnfR (← inferType body)
+      match bty with
+      | .forallE _ d _ _ => pure (d.isAppOf ``PoisonOr || d.isAppOf ``FloatW || d.isAppOf ``IntW)
+      | _ => pure false
+    let nm ← if isVal then do
+        let k ← idx.get; idx.set (k + 1); pure (Name.mkSimple s!"arg{k}")
+      else pure (← g.withContext (return (← getLCtx).getUnusedName `v_arg))
+    let hn ← g.withContext (return (← getLCtx).getUnusedName `h_arg)
+    let xId := mkIdent nm
+    let hId := mkIdent hn
+    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+    evalStep (← `(tactic| obtain ⟨$xId:ident, $hId:ident⟩ := $hOld:ident))
+    let h' ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? hn).map (·.fvarId)
+    if let some h' := h' then destructArgs h' idx
+  else if ty.isAppOfArity ``And 2 then
+    let g ← getMainGoal
+    let (n1, n2) ← g.withContext do
+      let l ← getLCtx
+      let a := l.getUnusedName `h_arg
+      pure (a, (l.getUnusedName a).appendIndexAfter 1)
+    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+    let i1 := mkIdent n1
+    let i2 := mkIdent n2
+    evalStep (← `(tactic| obtain ⟨$i1:ident, $i2:ident⟩ := $hOld:ident))
+    for n in [n1, n2] do
+      let f ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? n).map (·.fvarId)
+      if let some f := f then destructArgs f idx
+  else if ty.isAppOfArity ``Eq 3 then
+    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+    try evalStep (← `(tactic| subst $hOld:ident)) catch _ => pure ()
+  else if ty.isConstOf ``True then
+    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+    try evalStep (← `(tactic| clear $hOld:ident)) catch _ => pure ()
+
 /-- `llvm_intro` unpacks `Definition.IsRefinedBy*`, discharges `SignatureCompatible` via `rfl`,
     introduces `initMem` & `args`, destructures `args` for any arity `0..N`, and reduces
     `initCallConfig` on both source and target to `.running` configurations. -/
@@ -160,8 +203,11 @@ elab "llvm_intro" : tactic => do
     simp only [Semantics.Definition.ArgValuesWellFormed,
       RegisterValue.wellFormedForList_cons_iff, RegisterValue.wellFormedForList_nil_iff,
       RegisterValue.wellFormedFor_int_iff, RegisterValue.wellFormedFor_float_iff,
-      RegisterValue.wellFormedFor_ptr_iff] at $hargsId:ident))
-  destructArgHyps 32 0 hargsId
+      RegisterValue.wellFormedFor_ptr_iff, RegisterValue.wellFormedFor_vector_iff,
+      RegisterValue.wellFormedLanes_succ_iff, RegisterValue.wellFormedLanes_zero_iff] at $hargsId:ident))
+  let hargsF ← (← getMainGoal).withContext do
+    return ((← getLCtx).findFromUserName? `hargs).map (·.fvarId)
+  if let some f := hargsF then destructArgs f (← IO.mkRef 0)
   evalStep (← `(tactic|
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
       applyByValCopies, applyByValCopies.go, splitPhis,
@@ -730,6 +776,98 @@ private def tryStepFreezePoison (actX actY : NextAction) (side : ForallSide := {
           restoreState s2
   return false
 
+/-- Weak head normal form of a term and, recursively, of the arguments of the constructors it
+reaches whose types are the interpreter's structures (configurations, frames, lists, register
+maps, values, `PoisonOr`, options, pairs). Terms of other types (bit vectors, numbers, the
+program's AST, memory states) are left as they are: their form is the one later steps' lemmas and
+`simp` expect, and normalizing them would only rebuild them. Without this, an interpreter
+successor's fields stay unevaluated and every later step re-evaluates them. -/
+private partial def deepWhnfSpine (e : Expr) (depth : Nat) : MetaM Expr := do
+  if depth == 0 then return e
+  let spine : Name → Bool := fun n =>
+    n == ``Semantics.Config || n == ``MachineState || n == ``CallFrame || n == ``List || n == ``Prod ||
+      n == ``Option || n == ``AssocMap || n == ``RegisterValue || n == ``PoisonOr ||
+      n == ``Except
+  let ty ← whnfR (← inferType e)
+  if !(ty.getAppFn.constName?.map spine).getD false then return e
+  let e ← whnf e
+  let f := e.getAppFn
+  let some cn := f.constName? | return e
+  let some (.ctorInfo ci) := (← getEnv).find? cn | return e
+  let args := e.getAppArgs
+  let mut out := args
+  for i in [ci.numParams:args.size] do
+    out := out.set! i (← deepWhnfSpine args[i]! (depth - 1))
+  return mkAppN f out
+
+/-- Make a successor computed by the interpreter visible: replace `(execStep default c).2.1` in
+the goal by its weak head normal form (a `Config` constructor; its fields stay as they are). -/
+private def revealExecSuccessor : TacticM Unit := do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  let isSucc (e : Expr) : Bool :=
+    e.isAppOfArity ``Prod.fst 3 && (e.getArg! 2).isAppOfArity ``Prod.snd 3 &&
+      ((e.getArg! 2).getArg! 2).isAppOf `LeanNanoLlvm.Semantics.execStep
+  let some e := ty.find? isSucc | return
+  let e' ← g.withContext <| withTransparency .default <| deepWhnfSpine e 64
+  let g' ← g.replaceTargetDefEq (ty.replace fun x => if x == e then some e' else none)
+  replaceMainGoal [g']
+
+/-- Close a goal `∀ ys, lhs = rhs` (or `lhs = rhs`) by reflexivity checked by the kernel only:
+the statement, closed over the local variables it mentions, becomes an auxiliary theorem whose
+proof is `fun xs ys => rfl`. The kernel evaluates the interpreter far faster than the
+elaborator's `whnf`; a failed check throws (so the caller can fall back). -/
+private def closeByKernelRfl (g : MVarId) : MetaM Unit := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  let pf ← forallTelescope ty fun ys body => do
+    let body ← whnfR body
+    unless body.isAppOfArity ``Eq 3 do throwError "closeByKernelRfl: not an equation"
+    mkLambdaFVars ys (← mkEqRefl (body.getArg! 1))
+  let fvs := (collectFVars {} ty).fvarIds
+  let lctx ← getLCtx
+  let xs := (lctx.getFVarIds.filter fvs.contains).map mkFVar
+  let thmTy ← mkForallFVars xs ty
+  let thmPf ← mkLambdaFVars xs pf
+  let thm ← withOptions (fun o => o.setBool `Elab.async false) do
+    mkAuxLemma [] thmTy thmPf (cache := false)
+  g.assign (mkAppN (mkConst thm) xs)
+
+/-- The generic step by the interpreter (`LeanNanoLlvm.Refinement.ExecStep`), when the
+instruction-specific lemmas do not apply: the source of a refinement (`left`), its target, or the
+configuration of an `Avoids` goal (`avoid`). -/
+private def stepByExec (which : String) : TacticM Bool := do
+  if (← IO.getEnv "LNL_SYMEXEC_NO_EXEC").isSome then return false
+  let s ← saveState
+  -- without error recovery: a failed elaboration must throw (and fall back), not log and `sorry`
+  withoutRecover <| Term.withoutErrToSorry <| try
+    -- the side conditions are left as goals and closed by the kernel
+    let g0 ← getMainGoal
+    match which with
+    | "left" =>
+      let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_left
+      evalStep (← `(tactic| refine $l:ident (by assumption) ?_ ?_))
+    | "right" =>
+      let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_right
+      evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
+    | _ =>
+      let l := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_det
+      evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
+    let _ := g0
+    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
+      IO.eprintln s!"stepByExec {which}: goals {← (← getGoals).mapM fun g => g.getTag}"
+    -- the side conditions come first, in order; the continuation is the last goal
+    let n := if which == "left" then 1 else 3
+    let gs ← getGoals
+    if gs.length < n + 1 then throwError "stepByExec: unexpected goals"
+    for g in gs.take n do closeByKernelRfl g
+    setGoals (gs.drop n)
+    revealExecSuccessor
+    simpAfterStep
+    return true
+  catch _ =>
+    restoreState s
+    return false
+
 /-- Case-split on the condition of an `ite` in the goal (a symbolic choice the step lemmas left). -/
 private def trySplitIte : TacticM Bool := do
   let sSplit ← saveState
@@ -787,15 +925,22 @@ private def stepAvoids (act : NextAction) : TacticM Bool := do
   | _ =>
     if ← stepTargetAction act avoidsSide then return true
     if ← tryStepFreezePoison .halted act avoidsSide then return true
-    let needsSplit := match act with
-      | .term ``AST.Terminator.condBr | .term ``AST.Terminator.switch
-      | .instr ``AST.Instruction.freeze | .unknown => true
-      | _ => false
-    if !needsSplit then return false
     if ← trySplitBranchValue .halted act avoidsSide then return true
+    if (match act with | .instr _ | .term _ => true | _ => false) then
+      if ← stepByExec "avoid" then return true
     if ← trySplitOnePoisonOr then return true
     if ← trySplitOneBoolBv then return true
     trySplitIte
+
+/-- The last resorts when no step lemma and no split applies: the generic interpreter step on the
+source, then on the target; failing both, split a symbolic value into poison or a value, which may
+let the interpreter step evaluate next time. -/
+private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
+  let isStep : NextAction → Bool := fun | .instr _ | .term _ => true | _ => false
+  if isStep actX && (← stepByExec "left") then return true
+  if isStep actY && (← stepByExec "right") then return true
+  if isStep actX || isStep actY then return ← trySplitOnePoisonOr
+  return false
 
 /-- Fuel-bounded symbolic execution loop on all open `Config.IsRefinedBy` goals. -/
 private def symexecLoop (fuel : Nat) : TacticM Unit := do
@@ -839,8 +984,9 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
                 remaining := remaining ++ (← getGoals)
               else
                 -- Try simplifying / splitting when stuck on symbolic `condBr`, `switch`, `freeze`, or `div`/`rem`
-                let needsSplit :=
-                  match actX, actY with
+                -- no step applies: splitting a symbolic value (a branch condition, poison or a
+                -- value) may let a step lemma or the interpreter step evaluate
+                let needsSplit := match actX, actY with
                   | .term ``AST.Terminator.condBr, _ => true
                   | _, .term ``AST.Terminator.condBr => true
                   | .term ``AST.Terminator.switch, _ => true
@@ -868,8 +1014,14 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
                       if p6 then
                         anyProgress := true
                         remaining := remaining ++ (← getGoals)
+                      else if ← stepLastResort actX actY then
+                        anyProgress := true
+                        remaining := remaining ++ (← getGoals)
                       else
                         remaining := remaining ++ [g]
+                else if ← stepLastResort actX actY then
+                  anyProgress := true
+                  remaining := remaining ++ (← getGoals)
                 else
                   remaining := remaining ++ [g]
       else if tgt.isAppOf `LeanNanoLlvm.Refinement.Config.Avoids && tgt.getAppArgs.size ≥ 3 then

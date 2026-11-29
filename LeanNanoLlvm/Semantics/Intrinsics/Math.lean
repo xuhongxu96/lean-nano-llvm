@@ -29,38 +29,52 @@ namespace LeanNanoLlvm.Semantics
 
 open AST
 
-/-- The base name of an intrinsic: `sin` for `llvm.sin.f64`. -/
-def intrinsicBase (name : String) : String :=
-  if strHasPrefix name "llvm." then
-    String.ofList ((name.toList.drop 5).takeWhile (· != '.'))
-  else ""
+/-- The intrinsics of this file. -/
+inductive MathFn where
+  | sin | cos | tan | asin | acos | atan | sinh | cosh | tanh
+  | exp | exp2 | exp10 | log | log2 | log10
+  | pow | atan2 | powi | sincos | sincospi | modf | lrint | llrint | lround | llround
+deriving DecidableEq, Repr
+
+/-- Each intrinsic's name prefix, up to the type suffix (the dot keeps `llvm.exp.` from
+matching `llvm.exp2.f32`). Matched byte-wise (`strHasPrefix`), which keeps the dispatch cheap
+when the kernel evaluates it. -/
+def mathFnTable : List (String × MathFn) :=
+  [("llvm.sin.", .sin), ("llvm.cos.", .cos), ("llvm.tan.", .tan), ("llvm.asin.", .asin),
+   ("llvm.acos.", .acos), ("llvm.atan.", .atan), ("llvm.sinh.", .sinh), ("llvm.cosh.", .cosh),
+   ("llvm.tanh.", .tanh), ("llvm.exp.", .exp), ("llvm.exp2.", .exp2), ("llvm.exp10.", .exp10),
+   ("llvm.log.", .log), ("llvm.log2.", .log2), ("llvm.log10.", .log10), ("llvm.pow.", .pow),
+   ("llvm.atan2.", .atan2), ("llvm.powi.", .powi), ("llvm.sincos.", .sincos),
+   ("llvm.sincospi.", .sincospi), ("llvm.modf.", .modf), ("llvm.lrint.", .lrint),
+   ("llvm.llrint.", .llrint), ("llvm.lround.", .lround), ("llvm.llround.", .llround)]
+
+/-- The intrinsic of this file `name` names, if any. -/
+def mathFn? (name : String) : Option MathFn :=
+  if strHasPrefix name "llvm." then (mathFnTable.find? fun (p, _) => strHasPrefix name p).map (·.2)
+  else none
 
 /-- The one-operand libm functions. -/
-def unaryMathFn? (base : String) :
-    Option ((fmt : FloatFormat) → RoundingMode → IEEEFloat fmt → IEEEFloat fmt) :=
-  match base with
-  | "sin" => some fun _ => MathLib.sin
-  | "cos" => some fun _ => MathLib.cos
-  | "tan" => some fun _ => MathLib.tan
-  | "asin" => some fun _ => MathLib.asin
-  | "acos" => some fun _ => MathLib.acos
-  | "atan" => some fun _ => MathLib.atan
-  | "sinh" => some fun _ => MathLib.sinh
-  | "cosh" => some fun _ => MathLib.cosh
-  | "tanh" => some fun _ => MathLib.tanh
-  | "exp" => some fun _ => MathLib.exp
-  | "exp2" => some fun _ => MathLib.exp2
-  | "exp10" => some fun _ => MathLib.exp10
-  | "log" => some fun _ => MathLib.log
-  | "log2" => some fun _ => MathLib.log2
-  | "log10" => some fun _ => MathLib.log10
+def unaryMathFn? : MathFn →
+    Option ((fmt : FloatFormat) → RoundingMode → IEEEFloat fmt → IEEEFloat fmt)
+  | .sin => some fun _ => MathLib.sin
+  | .cos => some fun _ => MathLib.cos
+  | .tan => some fun _ => MathLib.tan
+  | .asin => some fun _ => MathLib.asin
+  | .acos => some fun _ => MathLib.acos
+  | .atan => some fun _ => MathLib.atan
+  | .sinh => some fun _ => MathLib.sinh
+  | .cosh => some fun _ => MathLib.cosh
+  | .tanh => some fun _ => MathLib.tanh
+  | .exp => some fun _ => MathLib.exp
+  | .exp2 => some fun _ => MathLib.exp2
+  | .exp10 => some fun _ => MathLib.exp10
+  | .log => some fun _ => MathLib.log
+  | .log2 => some fun _ => MathLib.log2
+  | .log10 => some fun _ => MathLib.log10
   | _ => none
 
 /-- Whether `name` is one of the intrinsics of this file. -/
-def isMathIntrinsic (name : String) : Bool :=
-  let b := intrinsicBase name
-  (unaryMathFn? b).isSome ||
-    ["pow", "atan2", "powi", "sincos", "sincospi", "modf", "lrint", "llrint", "lround", "llround"].contains b
+def isMathIntrinsic (name : String) : Bool := (mathFn? name).isSome
 
 /-- A float operation's handling around its value, as for the other operations: fast-math flags
 on the operands, denormal inputs, the value (`afn`: any), denormal output, fast-math flags on the
@@ -139,12 +153,12 @@ def mathMapPair (f : RegisterValue → OracleState → Except ExecError ((Regist
 def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
-  let base := intrinsicBase name
+  let fn? := mathFn? name
   let rm := cfg.roundingMode
   let resElemTy := match retTy with | .ret t => t.scalarType | .void => .f32
   let badArgs : Except ExecError (RegisterValue × OracleState) :=
     .error (.staticError s!"{name}: unexpected operands {argVals}")
-  match unaryMathFn? base, argVals with
+  match fn?.bind unaryMathFn?, argVals with
   | some f, [v] =>
     let elem (e : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match e with
@@ -157,8 +171,8 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
     mathMap elem resElemTy v o
   | some _, _ => badArgs
   | none, _ =>
-  match base, argVals with
-  | "pow", [v1, v2] | "atan2", [v1, v2] =>
+  match fn?, argVals with
+  | some .pow, [v1, v2] | some .atan2, [v1, v2] =>
     let elem (a b : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match a, b with
       | .float ft .poison, _ | _, .float ft .poison => .ok (.float ft .poison, o0)
@@ -169,7 +183,7 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
             | [fx, fy] =>
               let sx := toSemantic (ft := ft2) fx
               let sy := toSemantic (ft := ft2) fy
-              if base == "atan2" then (fromSemantic (ft := ft2) rm (MathLib.atan2 rm sx sy), o')
+              if fn? == some .atan2 then (fromSemantic (ft := ft2) rm (MathLib.atan2 rm sx sy), o')
               else
                 -- `pow(sNaN, ±0)`, `pow(+1, sNaN)`: 1 or a NaN
                 let pick (snanQ : Bool) := fromSemantic (ft := ft2) rm (MathLib.pow rm snanQ sx sy)
@@ -182,7 +196,7 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
         else .error (.staticError s!"{name}: operands of different types")
       | _, _ => .error (.staticError s!"Expected floats in {name}")
     mathMap2 elem resElemTy v1 v2 o
-  | "powi", [v1, v2] =>
+  | some .powi, [v1, v2] =>
     let elem (a b : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match a, b with
       | .float ft .poison, _ => .ok (.float ft .poison, o0)
@@ -204,7 +218,7 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
         .ok (.float ft r, o1)
       | _, _ => .error (.staticError s!"Expected (float, int) in {name}")
     mathMap2 elem resElemTy v1 v2 o
-  | "sincos", [v] | "sincospi", [v] =>
+  | some .sincos, [v] | some .sincospi, [v] =>
     match retTy with
     | .ret (.struct packed [t1, t2]) =>
       let elem (e : RegisterValue) (o0 : OracleState) :
@@ -214,7 +228,7 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
         | .float ft (.value x) =>
           let sc (fx : IEEEFloat ft.format) : IEEEFloat ft.format × IEEEFloat ft.format :=
             let s := toSemantic (ft := ft) fx
-            if base == "sincospi" then
+            if fn? == some .sincospi then
               let (a, b) := MathLib.sinCosPi rm s
               (fromSemantic (ft := ft) rm a, fromSemantic (ft := ft) rm b)
             else (fromSemantic (ft := ft) rm (MathLib.sin rm s), fromSemantic (ft := ft) rm (MathLib.cos rm s))
@@ -224,7 +238,7 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
         | other => .error (.staticError s!"Expected float in {name}, got {other}")
       mathMapPair elem packed t1 t2 v o
     | _ => .error (.staticError s!"{name} returns a struct of two values")
-  | "modf", [v] =>
+  | some .modf, [v] =>
     match retTy with
     | .ret (.struct packed [t1, t2]) =>
       let elem (e : RegisterValue) (o0 : OracleState) :
@@ -249,9 +263,9 @@ def evalMathIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetTy
         | other => .error (.staticError s!"Expected float in {name}, got {other}")
       mathMapPair elem packed t1 t2 v o
     | _ => .error (.staticError s!"{name} returns a struct of two values")
-  | "lrint", [v] | "llrint", [v] | "lround", [v] | "llround", [v] =>
+  | some .lrint, [v] | some .llrint, [v] | some .lround, [v] | some .llround, [v] =>
     let w := match resElemTy with | .int w => w | _ => 64
-    let mode := if base == "lround" || base == "llround" then RoundingMode.RNA else rm
+    let mode := if fn? == some .lround || fn? == some .llround then RoundingMode.RNA else rm
     let elem (e : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match e with
       | .float _ .poison => .ok (.bv w .poison, o0)

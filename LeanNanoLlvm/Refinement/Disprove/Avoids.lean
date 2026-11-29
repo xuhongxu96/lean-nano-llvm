@@ -108,6 +108,35 @@ theorem Config.Avoids.of_freeze_poison {callerIds : List AllocId}
     obtain ⟨rfl, x, hm, rfl⟩ := Step.freeze_bv_poison_inv hf hc h1 hs
     exact ⟨rfl, hcont x hm⟩
 
+/-- `Avoids` depends on a configuration only up to error messages (`Config.erase`). -/
+theorem Config.Avoids.of_erase {callerIds : List AllocId} {c c0 : Config} {b : TargetBehaviour}
+    (he : c.erase = c0.erase) (h : Config.Avoids callerIds c0 b) : Config.Avoids callerIds c b := by
+  have hab : ∀ t, ¬ Config.AbortsBefore callerIds c0 t → ¬ Config.AbortsBefore callerIds c t := by
+    rintro t h0 ⟨trX, p, q, inj, hs, hi, hab, htr⟩
+    rcases AbortsAfter.of_erase he hab with h1 | h1
+    · exact h0 ⟨trX, p, q, inj, hs, hi, h1, htr⟩
+    · exact h0 (Config.AbortsBefore.of_silent h1)
+  cases b with
+  | aborts t => exact hab t h
+  | terminates trY vY memY =>
+    exact ⟨hab trY h.1, fun trX r m inj hi hT ht hv hm =>
+      h.2 trX r m inj hi (Terminates.of_erase he hT) ht hv hm⟩
+
+/-- **Any choice-free step, by the interpreter**: when the next step takes no choice the
+interpreter's oracle does not cover (`Config.nextChoiceFree`), every step is the interpreter's
+step under some oracle (`Step.exec_complete`), so it suffices that every oracle's step is silent
+and leads to a configuration that avoids `b`. The oracle's draws (NaN payloads and signs, signs
+of zeros under `nsz`, ...) are then case-split where the step depends on them. -/
+theorem Config.Avoids.of_exec {callerIds : List AllocId} {st : MachineState} {b : TargetBehaviour}
+    (hcf : (Config.running st).nextChoiceFree = true)
+    (h : ∀ o, (execStep o (.running st)).1 = none ∧
+      Config.Avoids callerIds (execStep o (.running st)).2.1 b) :
+    Config.Avoids callerIds (.running st) b :=
+  Config.Avoids.of_step_forall fun ev c' hs => by
+    obtain ⟨o, hev, he⟩ := Step.exec_complete hcf hs
+    obtain ⟨h1, h2⟩ := h o
+    exact ⟨hev ▸ h1, Config.Avoids.of_erase he.symm h2⟩
+
 /-- A halted configuration whose value does not refine to the target's avoids its termination. -/
 theorem Config.Avoids.of_halted {callerIds : List AllocId} {v : RegisterValue} {m : MemoryState}
     {trY : List TraceEvent} {vY : RegisterValue} {memY : MemoryState}
