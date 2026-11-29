@@ -362,6 +362,77 @@ example : True := by
     ]) := by llvm_disprove
   trivial
 
+/-- Out-of-bounds pointers into two objects (case `0c69d8363a0481ea`): `a - 3` and `b - 2` meet
+only if `b` starts one byte before `a`, which disjoint objects cannot (`icmpFar`), so `ne` holds on
+every placement. -/
+example : ¬ ([llvm-definition|
+      define i1 @f() {
+      entry:
+        %a = alloca i8, i32 4, align 1
+        %b = alloca i8, i32 4, align 1
+        %a.off = getelementptr i8, ptr %a, i64 -3
+        %b.off = getelementptr i8, ptr %b, i64 -2
+        %res = icmp ne ptr %a.off, %b.off
+        ret i1 %res
+      }
+    ] ⊒ [llvm-definition|
+      define i1 @f() {
+      entry:
+        ret i1 0
+      }
+    ]) := by llvm_disprove
+
+/-- But `a + 3` and `b - 1` meet when `b` directly follows `a`: not refuted. -/
+example : True := by
+  fail_if_success
+    have : ¬ ([llvm-definition|
+      define i1 @f() {
+      entry:
+        %a = alloca i8, i32 4, align 1
+        %b = alloca i8, i32 4, align 1
+        %a.off = getelementptr i8, ptr %a, i64 3
+        %b.off = getelementptr i8, ptr %b, i64 -1
+        %res = icmp ne ptr %a.off, %b.off
+        ret i1 %res
+      }
+    ] ⊒ [llvm-definition|
+      define i1 @f() {
+      entry:
+        ret i1 1
+      }
+    ]) := by llvm_disprove
+  trivial
+
+/-- A longer certified run over an `alloca` (case `2937c0cac4f083ce`): certification is not bounded
+by the witness search's heartbeat budget, and the closing step does not unfold the configurations
+(both used to time out). -/
+example : ¬ ([llvm-definition|
+      define i32 @f() {
+      entry:
+        %r = alloca i32, align 4
+        store i32 0, ptr %r, align 4
+        br label %cond
+      cond:
+        %i = phi i32 [ 0, %entry ], [ %i1, %body ]
+        %c = icmp slt i32 %i, 6
+        br i1 %c, label %body, label %done
+      body:
+        %v = load i32, ptr %r, align 4
+        %v1 = add i32 %v, 1
+        store i32 %v1, ptr %r, align 4
+        %i1 = add i32 %i, 1
+        br label %cond
+      done:
+        %w = load i32, ptr %r, align 4
+        ret i32 %w
+      }
+    ] ⊒ [llvm-definition|
+      define i32 @f() {
+      entry:
+        ret i32 0
+      }
+    ]) := by llvm_disprove
+
 /-- A source that observes its object's address is not refuted by its interpreter run: the
 interpreter places `%a` at 8 and returns 1, but other placements return 0, as the target does, so
 this is a refinement. -/
