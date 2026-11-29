@@ -1098,6 +1098,16 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
     goals immediately, and reduces `.halted` vs `.halted` to `RegisterValue.IsRefinedBy .id retX retY`. -/
 elab "llvm_symexec" : tactic => do
   symexecLoop 128
+  if (← IO.getEnv "LNL_SYMEXEC_STUCK").isSome then
+    let desc : NextAction → String
+      | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {(n.componentsRev.headD .anonymous).toString}"
+      | .term n => s!"term {(n.componentsRev.headD .anonymous).toString}" | .unknown => "unknown"
+    for g in ← getGoals do
+      let tgt ← instantiateMVars (← g.getType)
+      if tgt.isAppOf ``Config.IsRefinedBy && tgt.getAppArgs.size ≥ 3 then
+        let (a, b) ← g.withContext do
+          return (← inspectConfig tgt.getAppArgs[1]!, ← inspectConfig tgt.getAppArgs[2]!)
+        IO.eprintln s!"SYMEXEC-STUCK src={desc a} tgt={desc b}"
 
 end Tactics
 
