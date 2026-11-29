@@ -812,4 +812,21 @@ example : True := by
       ]) := by llvm_disprove [.bv 32 (.value 7#32)]
   trivial
 
+/-- Value choices in the source (`Config.Avoids`): every value of the `freeze` makes `x | 1`,
+which is never 0, so the target's `0` refutes the refinement. The source is stepped for every
+choice by symbolic execution, and the leaf (`¬ x ||| 1 = 0`) is closed by a standard closer. -/
+theorem avoids_freeze_or : ¬ ([llvm-definition|
+      define i8 @f(i1 %c) {
+      entry:
+        %x = freeze i8 poison
+        %r = or i8 %x, 1
+        ret i8 %r
+      }
+    ] ⊒ [llvm-definition|
+      define i8 @f(i1 %c) {
+      entry:
+        ret i8 0
+      }
+    ]) := by llvm_disprove [.bv 1 (.value 1#1)]
+
 end LeanNanoLlvm.Tests.Refinement.Difftest

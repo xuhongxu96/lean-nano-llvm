@@ -3,6 +3,9 @@ import LeanNanoLlvm.Refinement.Disprove.Lemmas
 import LeanNanoLlvm.Refinement.Disprove.Reloc
 import LeanNanoLlvm.Refinement.Disprove.OracleRun
 import LeanNanoLlvm.Refinement.Disprove.Search
+import LeanNanoLlvm.Refinement.Disprove.Avoids
+import LeanNanoLlvm.Refinement.Disprove.Options
+import LeanNanoLlvm.Refinement.Symexec
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
 
@@ -17,7 +20,13 @@ open Lean Elab Tactic Meta
 /-- A debugging line on standard error (`LNL_DISPROVE_DEBUG`); unlike a message, it survives
 `restoreState`. -/
 private def dbgLog (m : MessageData) : MetaM Unit := do
-  IO.eprintln (← m.toString)
+  let line ← m.toString
+  IO.eprintln line
+  -- elaboration captures standard error until the command ends: `LNL_DISPROVE_TRACE` names a file
+  -- the lines are appended to as they happen
+  if let some f ← IO.getEnv "LNL_DISPROVE_TRACE" then
+    let h ← IO.FS.Handle.mk f .append
+    h.putStrLn s!"{← IO.monoMsNow} {line.take 6000}"
 
 /-- Add a closed theorem checked by the kernel only (no elaboration-side processing of its
 possibly large proof term). The check is synchronous: with asynchronous elaboration a rejected
@@ -1247,6 +1256,7 @@ private def unfoldInitConfigs : TacticM Unit := do
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
       applyByValCopies, applyByValCopies.go, splitPhis,
       RegisterValue.matchesType, byvalDeferredAttrs, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
+      withSiteAttrs_nil,
       List.length_nil, List.length_cons, List.any_nil, List.any_cons,
       List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, List.getElem?_nil,
       Option.getD_some, Option.getD_none,
@@ -1383,6 +1393,83 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
       dbgLog m!"DTSTUCK target-not-certified")
     (fun e => do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK error {e.toMessageData}")
+  restoreState s0
+  -- 4. The target by execution, the source for every choice: `Config.Avoids` by symbolic
+  -- execution (its choices become universally quantified variables). What remains is about bit
+  -- vectors in those variables: closed by the standard closers, or left (`llvm_disprove.leaveGoals`).
+  let ok4 ← withCurrHeartbeats <| withTheReader Core.Context
+      (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats * 50 }) <| tryCatchRuntimeEx (do
+    if !((← replaceTargetByExecution env w srcExpr tgtExpr argsExpr) matches .replaced) then
+      return false
+    let some (cX, cY) ← getNotRefinedConfigs | return false
+    let cY ← whnfR cY
+    -- the target's value as a literal (the replacement leaves the run's result unevaluated); the
+    -- kernel checks the definitional equality with the whole proof
+    if cY.isAppOf ``Semantics.Config.halted then
+      let v ← unsafe evalExpr RegisterValue (mkConst ``RegisterValue) (cY.getArg! 0)
+      match v with
+      | .bv .. | .float .. =>
+        let goalTy ← instantiateMVars (← getMainTarget)
+        let ids := goalTy.appArg!.getArg! 0
+        let cY' := mkApp2 (mkConst ``Semantics.Config.halted) (quoteRegisterValue v) (cY.getArg! 1)
+        let g' ← (← getMainGoal).replaceTargetDefEq
+          (mkNot (mkApp3 (mkConst ``Config.IsRefinedBy) ids cX cY'))
+        replaceMainGoal [g']
+      | _ => return false
+    if cY.isAppOf ``Semantics.Config.ub then
+      evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids_abort (AbortsAfter.ub _) ?_))
+    else if cY.isAppOf ``Semantics.Config.halted then
+      evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids (Terminates.halted_self _ _) ?_))
+      -- the target's final memory (an unevaluated run) plays no part in a value mismatch
+      let g ← getMainGoal
+      let ty ← instantiateMVars (← g.getType)
+      let b := ty.getArg! 2
+      if b.isAppOfArity ``TargetBehaviour.terminates 3 then
+        let (_, g') ← g.generalize #[{ expr := b.getArg! 2, xName? := some `memY }]
+        replaceMainGoal [g']
+    else return false
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-start"
+    unfoldInitConfigs
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-unfolded {← getMainTarget}"
+    evalTactic (← `(tactic| llvm_symexec))
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-symexec {(← getGoals).length}"
+    -- a goal still about configurations means the execution got stuck
+    for g in ← getGoals do
+      if (← instantiateMVars (← g.getType)).isAppOf ``Config.Avoids then
+        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+          let c := (← instantiateMVars (← g.getType)).getArg! 1
+          let d ← g.withContext do
+            match ← inspectConcreteConfig c with
+            | .instr n => pure s!"instr {n}" | .term n => pure s!"term {n}" | .halted => pure "halted"
+            | .ub => pure "ub" | .unknown => pure "unknown"
+          dbgLog m!"DTSTUCK avoids-stuck {d}"
+        return false
+    -- the leaves: the source's value (bit vectors in the choice variables) is not the target's
+    evalTactic (← `(tactic| all_goals (try llvm_simp)))
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-simp {← getGoals}"
+    -- each closer within the default budget (a false leaf, a target value the source can
+    -- produce, must fail fast)
+    let mut left : List MVarId := []
+    for g in ← getGoals do
+      setGoals [g]
+      let s ← saveState
+      let closed ← withCurrHeartbeats <| withTheReader Core.Context
+          (fun ctx => { ctx with maxHeartbeats := 200000 * 1000 }) <|
+        tryCatchRuntimeEx (do evalTactic (← `(tactic| first | decide | bv_omega | grind)); pure (← getGoals).isEmpty)
+          (fun _ => pure false)
+      if closed then continue
+      restoreState s
+      left := left ++ [g]
+    setGoals left
+    if (← getGoals).isEmpty then return true
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+      dbgLog m!"DTSTEP avoids-left {(← getGoals).length}"
+    return llvm_disprove.leaveGoals.get (← getOptions))
+    (fun e => do
+      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK avoids-error {e.toMessageData}"
+      pure false)
+  if ok4 then return
+  restoreState s0
   throwError "llvm_disprove: could not close refutation goal with witness {argsExpr}"
 
 end LeanNanoLlvm.Refinement

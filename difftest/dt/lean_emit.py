@@ -15,9 +15,16 @@ each attempt is timed and fails in isolation:
   goals ``llvm_refine`` leaves. A proof that needs it depends on ``Lean.ofReduceBool`` (the SAT
   certificate is checked by compiled code) and is reported as ``nonstandard-axioms``, separately
   from proofs by ``llvm_refine`` alone (``checked``).
-* ``disprove-witness``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove [w₁, …]``, where the witness is
-  Alive2's counterexample (only when every input value is an integer, float or ``poison``).
-* ``disprove-search``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove`` (our own bounded witness search).
+* ``disprove-witness``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove [w₁, …] <;> bv_decide``, where the
+  witness is Alive2's counterexample (only when every input value is an integer, float or
+  ``poison``).
+* ``disprove-search``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove <;> bv_decide`` (our own bounded
+  witness search).
+
+The refutations run with ``llvm_disprove.leaveGoals``: for a source that takes value choices
+(``freeze`` of poison, ...), the statements about bit vectors in the choice variables that its
+symbolic execution ends with (``Config.Avoids``) are left to ``bv_decide`` when the standard
+closers do not prove them; such a proof is ``nonstandard-axioms`` like one of ``prove``.
 
 ``src ⊒ tgt`` is ``Definition.IsRefinedByWith .modern .default64LE``: no ``undef`` and
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
@@ -40,7 +47,7 @@ from . import ir
 from .common import REPO, run, sha256
 
 PRELUDE = '''import LeanNanoLlvm.Refinement
-import Std.Tactic.BVDecide  -- `bv_decide` on the goals `llvm_refine` leaves
+import Std.Tactic.BVDecide  -- `bv_decide` on the goals `llvm_refine` and `llvm_disprove` leave
 import LeanNanoLlvm.AST.Parser
 import LeanNanoLlvm.AST.Syntax  -- `ToExpr` instances for the AST
 
@@ -264,6 +271,8 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
         stmt, tac = f"¬ ({src} {rel}\n  {tgt})", "llvm_disprove"
     else:
         raise ValueError(kind)
+    if kind != "prove":
+        tac = f"set_option llvm_disprove.leaveGoals true in\n  {tac} <;> bv_decide"
     return f"\ntheorem {name} :\n  {stmt} := by\n  {tac}\n\n#print axioms {name}\n"
 
 
