@@ -130,9 +130,16 @@ def evalPureDetIntrinsic? (cfg : SemanticsConfig) (name : String) (retTy : LlvmR
           | _, _ => .error (.staticError s!"{name} expects integer arguments")
       | _ => .error (.staticError s!"{name} expects 2 arguments")
   else if strHasPrefix name "llvm.vscale" then
+    -- a function's `vscale_range` is an assumption: executing it on a machine whose `vscale` is
+    -- outside the range is UB (observed here, the only place `vscale` is read as a value)
+    let inRange := match cfg.vscaleRange? with
+      | some (lo, hi) => lo ≤ cfg.vscale && (hi == 0 || cfg.vscale ≤ hi)
+      | none => true
     some <| match retTy with
       | .ret (.int w) =>
-        if cfg.vscale >= (1 <<< w) then .ok (.bv w .poison)
+        if !inRange then
+          .error (.immediateUB s!"vscale {cfg.vscale} is outside the function's vscale_range")
+        else if cfg.vscale >= (1 <<< w) then .ok (.bv w .poison)
         else .ok (.bv w (.value (BitVec.ofNat w cfg.vscale)))
       | _ => .error (.staticError "llvm.vscale expects integer return type")
   else if strHasPrefix name "llvm.stepvector" then
@@ -817,7 +824,11 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
           else if strHasPrefix name "llvm.round" then x.round
           else if strHasPrefix name "llvm.rint" || strHasPrefix name "llvm.nearbyint" then
             x.roundToIntegral cfg.roundingMode
-          else if strHasPrefix name "llvm.canonicalize" then x.canonicalize
+          else if strHasPrefix name "llvm.canonicalize" then
+            -- denormals are flushed as the function's denormal mode says (LangRef: unlike other
+            -- operations, deterministically): the input by the input mode, the result by the output
+            let m := cfg.denormalModeFmt fmt
+            handleDenormal m.output false false (handleDenormal m.input true false x).canonicalize
           else x.sqrt cfg.roundingMode
         let goElem (e : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
           match e with

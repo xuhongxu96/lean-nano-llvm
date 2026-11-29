@@ -103,6 +103,8 @@ structure SemanticsConfig : Type where
   denormalMode  : DenormalMode := {}
   /-- Override of `denormalMode` for 32-bit `float` (`denormal_fpenv(float: ...)`). -/
   denormalModeF32 : Option DenormalMode := none
+  /-- The `vscale_range` of the function being executed (set per frame; see `frameDenormalCfg`). -/
+  vscaleRange? : Option (Nat × Nat) := none
   /-- Step budget for multi-block loops and recursive calls (0 = default bounded). -/
   maxSteps      : Nat := 10000
   /-- Maximum call stack depth. -/

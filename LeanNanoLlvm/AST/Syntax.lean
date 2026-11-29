@@ -1,5 +1,6 @@
 import Lean
 import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.AST.DataLayout
 
 namespace LeanNanoLlvm.AST.Syntax
 
@@ -116,6 +117,9 @@ deriving instance Lean.ToExpr for Definition
 deriving instance Lean.ToExpr for GlobalVariable
 deriving instance Lean.ToExpr for TopLevelEntity
 deriving instance Lean.ToExpr for TopLevel
+deriving instance Lean.ToExpr for Endianness
+deriving instance Lean.ToExpr for PointerLayout
+deriving instance Lean.ToExpr for DataLayout
 
 declare_syntax_cat nanollvm_rawid
 scoped syntax ident : nanollvm_rawid
@@ -967,7 +971,8 @@ def elabNanoLlvmDeclaration : Syntax → TermElabM Expr
     let denormE ← mkOptionExpr (mkConst ``DenormalMode) (denorm.map toExpr)
     let ccStr := (ccName.map (·.getString)).getD ""
     mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
-      ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none]
+      ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
+      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none]
   | _ => throwUnsupportedSyntax
 
 elab "[llvm-declaration|" p:nanollvm_declaration "]" : term => elabNanoLlvmDeclaration p
@@ -1068,7 +1073,8 @@ def elabNanoLlvmDefinition : Syntax → TermElabM Expr
     let denormE ← mkOptionExpr (mkConst ``DenormalMode) (denorm.map toExpr)
     let ccStr := (ccName.map (·.getString)).getD ""
     let decl ← mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
-      ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none]
+      ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
+      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none]
     mkAppM ``Definition.mk #[decl, argNameList, blockList]
   | _ => throwUnsupportedSyntax
 

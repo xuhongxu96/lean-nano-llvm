@@ -47,7 +47,7 @@ theorem freeze_poison_not_refines_zero : ¬ (zeroDef ⊒ freezePoisonDef) := by
           (Step.term rfl rfl rfl
             (StepTerm.ret_ok rfl
               (EvalExp.leaf_ok (by llvm_step; rfl))
-              (StepRet.top_ok rfl (by llvm_step [freezePoisonDef]))))
+              (StepRet.top_ok rfl (by llvm_step [freezePoisonDef]) rfl)))
           (StarStep.refl _))
     obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hterm [] _ {} hTermY
     obtain ⟨rfl, rfl, rfl⟩ := hZ.2.2 _ _ _ hTermX

@@ -834,7 +834,9 @@ def execRet (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
   | .error err => Config.ofError err
   | .ok retVal1 =>
     match callers with
-    | [] => .halted retVal1 m2
+    | [] =>
+      if frame.defn.prototype.isNoReturn then .ub "Return from a noreturn function/callsite"
+      else .halted retVal1 m2
     | caller :: restCallers =>
       match caller.returnDest? with
       | none => .staticError "Missing return continuation on call stack"
@@ -860,7 +862,11 @@ theorem execRet_sound (st : MachineState) (frame : CallFrame) (callers : List Ca
   | error err => exact StepRet.callee_attr_err h1
   | ok retVal1 =>
     cases callers with
-    | nil => exact StepRet.top_ok rfl h1
+    | nil =>
+      dsimp only
+      cases hnr : frame.defn.prototype.isNoReturn
+      · rw [if_neg (by simp)]; exact StepRet.top_ok rfl h1 hnr
+      · rw [if_pos rfl]; exact StepRet.top_noreturn_ub rfl h1 hnr
     | cons caller restCallers =>
       dsimp only
       cases hrd : caller.returnDest? with

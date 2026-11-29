@@ -120,7 +120,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
             (StarStep.step (ev := none)
               (Step.term rfl rfl rfl
                 (StepTerm.ret_ok rfl (EvalExp.leaf_ok (by llvm_step; rfl))
-                  (StepRet.top_ok rfl (by llvm_step [callerWithAdd0Def]))))
+                  (StepRet.top_ok rfl (by llvm_step [callerWithAdd0Def]) rfl)))
               (StarStep.refl _))))
     -- Target deterministic 3-step execution: `call @id32` → callee `ret` → caller `ret`
     have hY3 := det_step_to_halted (st := {
@@ -158,6 +158,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
             injection he with hpair; cases hpair
             cases hsr with
             | top_ok hnil => cases hnil
+            | top_noreturn_ub hnil => cases hnil
             | call_ok hcons h1 hrd _ h2 =>
               cases hcons
               simp only [freeAllocaList, applyRetFMFAndAttrsPure, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs, helperId32Def] at h1

@@ -678,7 +678,15 @@ inductive StepRet (st : MachineState) (frame : CallFrame) (callers : List CallFr
       callers = [] →
       applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList m1 frame.frameAllocas)
         retTy {} (retAttrsAtReturn frame callers) retVal = .ok retVal' →
+      frame.defn.prototype.isNoReturn = false →
       StepRet st frame callers retTy retVal m1 (.halted retVal' (freeAllocaList m1 frame.frameAllocas))
+  /-- Returning from a `noreturn` function is UB (LangRef), also from the function under test. -/
+  | top_noreturn_ub {retVal' msg} :
+      callers = [] →
+      applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList m1 frame.frameAllocas)
+        retTy {} (retAttrsAtReturn frame callers) retVal = .ok retVal' →
+      frame.defn.prototype.isNoReturn = true →
+      StepRet st frame callers retTy retVal m1 (.ub msg)
   | call_ok {caller restCallers retVal1 rd retVal2} :
       callers = caller :: restCallers →
       applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList m1 frame.frameAllocas)
@@ -725,8 +733,11 @@ def frameDenormalCfg (st : MachineState) (frame : CallFrame) : SemanticsConfig :
   let cfg := match frame.defn.prototype.denormalMode with
     | some dm => { st.config with denormalMode := dm }
     | none => st.config
-  match frame.defn.prototype.denormalModeF32 with
-  | some dm => { cfg with denormalModeF32 := some dm }
+  let cfg := match frame.defn.prototype.denormalModeF32 with
+    | some dm => { cfg with denormalModeF32 := some dm }
+    | none => cfg
+  match frame.defn.prototype.vscaleRange? with
+  | some r => { cfg with vscaleRange? := some r }
   | none => cfg
 
 /--
@@ -1488,7 +1499,8 @@ private theorem stepRet_wf {st frame callers retTy retVal m1 c'}
     (hwf : MemoryState.WellFormed m1) (h : StepRet st frame callers retTy retVal m1 c') :
     Config.WellFormed c' := by
   cases h with
-  | top_ok _ _ => exact freeAllocaList_preserves_wf hwf _
+  | top_ok _ _ _ => exact freeAllocaList_preserves_wf hwf _
+  | top_noreturn_ub _ _ _ => trivial
   | call_ok _ _ _ _ _ => exact MemoryState.unhide_preserves_wf (freeAllocaList_preserves_wf hwf _) _
   | noreturn_ub _ _ _ _ => trivial
   | callee_attr_err _ => exact configOfError_wf _

@@ -176,7 +176,7 @@ theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
               (Step.term rfl rfl rfl
                 (StepTerm.ret_ok rfl
                   (EvalExp.leaf_ok (by llvm_step; rfl))
-                  (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]))))
+                  (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]) rfl)))
               (StarStep.refl _))
         exact ⟨[], .bv w (.value (b * BitVec.ofInt w 2)), initMem, .id,
           MemoryInjection.id_idOn _, hTermX, trivial,
@@ -214,7 +214,7 @@ theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) 
           (Step.term rfl rfl rfl
             (StepTerm.ret_ok rfl
               (EvalExp.leaf_ok (by llvm_step; rfl))
-              (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]))))
+              (StepRet.top_ok rfl (by llvm_step [undefAddDefGeneric]) rfl)))
           (StarStep.refl _))
     obtain ⟨trX, retX, memX, inj, _, hTermX, _, hvalRef, _⟩ := hterm [] _ {} hTermY
     cases hTermX with

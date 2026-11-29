@@ -398,7 +398,8 @@ theorem Step.ret_top_leaf_iff {st frame tid ty e v}
     (hretTy : frame.defn.retType? = some (.ret ty))
     (hterm : frame.terminator = (tid, .ret (ty, e)))
     (he : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory ty e = some (.ok v))
-    (ev : Option TraceEvent) (c' : Config) :
+    (ev : Option TraceEvent) (c' : Config)
+    (hnr : frame.defn.prototype.isNoReturn = false := by first | rfl | decide) :
     Step (.running st) ev c' ↔
       ev = none ∧
       c' = match applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList st.memory frame.frameAllocas)
@@ -412,7 +413,8 @@ theorem Step.ret_top_leaf_iff {st frame tid ty e v}
     | ret_ok _ he' hr =>
       have hv := (EvalExp.leaf_iff he _).mp he'; cases hv
       cases hr with
-      | top_ok _ hattr => rw [retAttrsAtReturn_nil] at hattr; rw [hattr]; exact ⟨rfl, rfl⟩
+      | top_ok _ hattr _ => rw [retAttrsAtReturn_nil] at hattr; rw [hattr]; exact ⟨rfl, rfl⟩
+      | top_noreturn_ub _ _ h => rw [hnr] at h; cases h
       | call_ok hne _ _ _ _ => cases hne
       | noreturn_ub hne _ _ _ => cases hne
       | callee_attr_err hattr => rw [retAttrsAtReturn_nil] at hattr; rw [hattr]; exact ⟨rfl, rfl⟩
@@ -424,7 +426,7 @@ theorem Step.ret_top_leaf_iff {st frame tid ty e v}
     refine ⟨rfl, ?_⟩
     cases hattr : applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList st.memory frame.frameAllocas)
         (.ret ty) {} frame.defn.prototype.retAttrs v with
-    | ok v' => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok he) (StepRet.top_ok rfl (by rw [retAttrsAtReturn_nil]; exact hattr))
+    | ok v' => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok he) (StepRet.top_ok rfl (by rw [retAttrsAtReturn_nil]; exact hattr) hnr)
     | error err => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok he) (StepRet.callee_attr_err (by rw [retAttrsAtReturn_nil]; exact hattr))
 
 /-- Deterministic inversion for top-level `ret void`. -/
@@ -433,7 +435,8 @@ theorem Step.retVoid_top_iff {st frame tid}
     (hc : frame.remainingCode = [])
     (hretTy : frame.defn.retType? = some .void)
     (hterm : frame.terminator = (tid, .retVoid))
-    (ev : Option TraceEvent) (c' : Config) :
+    (ev : Option TraceEvent) (c' : Config)
+    (hnr : frame.defn.prototype.isNoReturn = false := by first | rfl | decide) :
     Step (.running st) ev c' ↔
       ev = none ∧
       c' = .halted .void (freeAllocaList st.memory frame.frameAllocas) := by
@@ -445,7 +448,8 @@ theorem Step.retVoid_top_iff {st frame tid}
     cases ht with
     | retVoid_ok _ hr =>
       cases hr with
-      | top_ok _ hattr' => rw [hattr] at hattr'; cases hattr'; exact ⟨rfl, rfl⟩
+      | top_ok _ hattr' _ => rw [hattr] at hattr'; cases hattr'; exact ⟨rfl, rfl⟩
+      | top_noreturn_ub _ _ h => rw [hnr] at h; cases h
       | call_ok hne _ _ _ _ => cases hne
       | noreturn_ub hne _ _ _ => cases hne
       | callee_attr_err hattr' => rw [hattr] at hattr'; cases hattr'
@@ -453,7 +457,7 @@ theorem Step.retVoid_top_iff {st frame tid}
       | missing_dest hne _ _ => cases hne
     | retVoid_ty_err hne => exact False.elim (hne hretTy)
   · rintro ⟨rfl, rfl⟩
-    exact ⟨rfl, StepTerm.retVoid_ok hretTy (StepRet.top_ok rfl hattr)⟩
+    exact ⟨rfl, StepTerm.retVoid_ok hretTy (StepRet.top_ok rfl hattr hnr)⟩
 
 /-- Deterministic inversion for `unreachable`. -/
 theorem Step.unreachable_iff {st frame callers tid}

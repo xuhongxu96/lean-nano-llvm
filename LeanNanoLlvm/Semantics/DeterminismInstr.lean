@@ -924,7 +924,8 @@ theorem StepRet.exec_complete {st frame callers retTy retVal m1 c'}
     (h : StepRet st frame callers retTy retVal m1 c') :
     (execRet st frame callers retTy retVal m1).erase = c'.erase := by
   cases h with
-  | top_ok hc ha => subst hc; unfold execRet; simp only [ha]
+  | top_ok hc ha hnr => subst hc; unfold execRet; simp only [ha, hnr, Bool.false_eq_true, ↓reduceIte]
+  | top_noreturn_ub hc ha hnr => subst hc; unfold execRet; simp only [ha, hnr, ↓reduceIte]; rfl
   | call_ok hc ha hrd hnr hf =>
     subst hc; unfold execRet; simp only [ha, hrd, hnr, hf, Bool.false_eq_true, ↓reduceIte]; rfl
   | noreturn_ub hc ha hrd hnr =>

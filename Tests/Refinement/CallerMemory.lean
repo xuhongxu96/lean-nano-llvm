@@ -112,7 +112,7 @@ theorem dead_store_elim_caller_mem_i8 :
                   (EvalExp.leaf_ok (by llvm_step [hvp]; exact ⟨rfl, rfl⟩))
                   (by simpa [typeStoreSize_i8, hb1] using hver2)))
               (StarStep.step (ev := none)
-                (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl)))
+                (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl rfl)))
                 (StarStep.refl _))))
           (RegisterValue.IsRefinedBy.refl _)
           (by dsimp only [MachineState.withFramesAndMemory, CallFrame.advance, freeAllocaList]; rw [hmemEq]; exact MemoryState.IsRefinedBy.refl _ _)
@@ -197,7 +197,7 @@ theorem bogus_store_to_caller_mem_not_refines_nop :
               (EvalExp.leaf_ok (by llvm_step; exact ⟨rfl, rfl⟩))
               (by simpa [typeStoreSize_i8] using hver)))
           (StarStep.step (ev := none)
-            (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl)))
+            (Step.term rfl rfl rfl (StepTerm.retVoid_ok rfl (StepRet.top_ok rfl rfl rfl)))
             (StarStep.refl _)))
     obtain ⟨rfl, rfl, hmemEq⟩ := hX.2.2 _ _ _ hTermX
     rw [hmemEq] at hmemRef

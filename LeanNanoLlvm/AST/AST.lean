@@ -534,6 +534,8 @@ structure Declaration where
   /-- The `personality` function of a definition: a constant use of it, which takes its address
   (llubi gives it a function object, like any address-taken function). -/
   personality? : Option FunctionId := none
+  /-- `vscale_range(min, max)`: the function assumes `min ≤ vscale ≤ max` (`max = 0`: unbounded). -/
+  vscaleRange? : Option (Nat × Nat) := none
 deriving Repr
 
 abbrev Code := List (InstructionId × Instruction)

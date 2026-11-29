@@ -125,6 +125,8 @@ structure PState where
   noReturnGrps : List Nat := []
   /-- `denormal_fpenv` of attribute groups: group, general mode, `float:` mode. -/
   denormGrps   : List (Nat × Option DenormalMode × Option DenormalMode) := []
+  /-- `vscale_range` of attribute groups: group, min, max. -/
+  vscaleGrps   : List (Nat × Nat × Nat) := []
   vscale       : Nat := 4
   /-- Named type definitions seen so far, as `(name, type, type at vscale = 1)`, used only to
   compute LLVM's recorded alignment for memory operations on scalable types. -/
@@ -1782,8 +1784,16 @@ def denormFromToks (ts : List Tok) : Option DenormalMode × Option DenormalMode 
     | .ident "float" :: .colon :: rest => (g, mode (kindsOf rest))
     | _ => (mode (kindsOf seg), f)
 
+/-- `vscale_range(min[, max])` from its argument tokens: a missing `max` is `min` (LangRef). -/
+def vscaleRangeOfToks : List Tok → Option (Nat × Nat)
+  | [.intLit a] => some (a.toNat, a.toNat)
+  | [.intLit a, .comma, .intLit b] => some (a.toNat, b.toNat)
+  | _ => none
+
 private def skipFnAttrs (fuel : Nat) :
-    ParseM (Bool × Bool × Option DenormalMode × Option DenormalMode × Option FunctionId) := do
+    ParseM (Bool × Bool × Option DenormalMode × Option DenormalMode × Option FunctionId ×
+      Option (Nat × Nat)) := do
+  let mut vscale? : Option (Nat × Nat) := none
   let mut personality? : Option FunctionId := none
   let mut isNoRet := false
   let mut isNoBuiltin := false
@@ -1801,6 +1811,17 @@ private def skipFnAttrs (fuel : Nat) :
       if let some (_, g?, f?) := st.denormGrps.find? (·.1 == n) then
         if g?.isSome then denorm? := g?
         if f?.isSome then denormF32? := f?
+      if let some (_, lo, hi) := st.vscaleGrps.find? (·.1 == n) then vscale? := some (lo, hi)
+    | .ident "vscale_range" =>
+      let _ ← bump
+      if ← tryEat .lparen then
+        let mut inner : List Tok := []
+        let mut g := 8
+        while g > 0 do
+          g := g - 1
+          let t ← bump
+          if t == .rparen || t == .eof then g := 0 else inner := t :: inner
+        vscale? := vscaleRangeOfToks inner.reverse
     | .ident "noreturn" =>
       let _ ← bump
       isNoRet := true
@@ -1853,7 +1874,7 @@ private def skipFnAttrs (fuel : Nat) :
       let _ ← bump
       if ← tryEat .eq then let _ ← bump
     | _ => guard := 0
-  return (isNoRet, isNoBuiltin, denorm?, denormF32?, personality?)
+  return (isNoRet, isNoBuiltin, denorm?, denormF32?, personality?, vscale?)
 
 /-- Parse a `declare` or `define` header returning `(Declaration, paramNames)`. -/
 private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) := do
@@ -1893,7 +1914,7 @@ private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) :=
         argNames := nm :: argNames
         if ← tryEat .comma then go := true
         else expect .rparen "function params"; go := false
-  let (isNoRet, isNoBuiltin, denorm?, denormF32?, personality?) ← skipFnAttrs fuel
+  let (isNoRet, isNoBuiltin, denorm?, denormF32?, personality?, vscale?) ← skipFnAttrs fuel
   let decl : Declaration := {
     name := fnName
     type := .function retTy argTys.reverse isVarArg
@@ -1905,6 +1926,7 @@ private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) :=
     denormalModeF32 := denormF32?
     callingConv := cc
     personality? := personality?
+    vscaleRange? := vscale?
   }
   return (decl, argNames.reverse)
 
@@ -1988,6 +2010,25 @@ private def prescanNoReturnGroups (toks : Array Tok) : List Nat :=
   termination_by n - i
   go 0 []
 
+/-- Pre-scan `attributes #N = { ... vscale_range(a[, b]) ... }`. -/
+private def prescanVScaleGroups (toks : Array Tok) : List (Nat × Nat × Nat) :=
+  -- the group a token belongs to (the innermost `attributes #N = {` before it), by one pass
+  let step := fun (acc : Option Nat × List (Nat × Nat × Nat) × List Tok) (t : Tok) =>
+    let (grp?, out, recent) := acc
+    let recent := (t :: recent).take 6
+    let grp? := match recent with
+      | .lbrace :: .eq :: .attrGrp g :: .ident "attributes" :: _ => some g
+      | .rbrace :: _ => none
+      | _ => grp?
+    let out := match grp?, recent with
+      | some g, .rparen :: .intLit a :: .lparen :: .ident "vscale_range" :: _ =>
+        (g, a.toNat, a.toNat) :: out
+      | some g, .rparen :: .intLit b :: .comma :: .intLit a :: .lparen :: .ident "vscale_range" :: _ =>
+        (g, a.toNat, b.toNat) :: out
+      | _, _ => out
+    (grp?, out, recent)
+  (toks.foldl step (none, [], [])).2.1
+
 /-- Pre-scan `attributes #N = { ... denormal_fpenv(...) ... }` (LLVM prints function attributes
 through groups). -/
 private def prescanDenormGroups (toks : Array Tok) : List (Nat × Option DenormalMode × Option DenormalMode) :=
@@ -2055,6 +2096,7 @@ def parseLlvmModule (input : String) (vscale : Nat := 4) : Except String ParsedM
     intMeta := prescanIntMetadata toks
     noReturnGrps := prescanNoReturnGroups toks
     denormGrps := prescanDenormGroups toks
+    vscaleGrps := prescanVScaleGroups toks
     vscale := vscale
   }
   let run : ParseM ParsedModule := do

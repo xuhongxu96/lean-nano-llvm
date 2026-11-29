@@ -216,7 +216,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
               (Step.term rfl rfl rfl
                 (StepTerm.ret_ok rfl
                   (EvalExp.leaf_ok (by llvm_step; rfl))
-                  (StepRet.top_ok rfl (by llvm_step [faddNnanDef]))))
+                  (StepRet.top_ok rfl (by llvm_step [faddNnanDef]) rfl)))
               (StarStep.refl _))
         exact ⟨[], .float .float rs, initMem, .id,
           MemoryInjection.id_idOn _, hTermX,

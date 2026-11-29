@@ -15,6 +15,8 @@ each attempt is timed and fails in isolation:
 * ``disprove-witness``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove [w₁, …]``, where the witness is
   Alive2's counterexample (only when every input value is an integer, float or ``poison``).
 * ``disprove-search``: ``¬ (src ⊒ tgt)`` by ``llvm_disprove`` (our own bounded witness search).
+* ``prove-bv`` (on request): ``src ⊒ tgt`` by ``llvm_refine <;> bv_decide``, reported as
+  ``nonstandard-axioms`` (``bv_decide`` trusts compiled code); for the pairs ``prove`` misses.
 
 ``src ⊒ tgt`` is ``Definition.IsRefinedByWith .modern .default64LE``: no ``undef`` and
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
@@ -37,6 +39,7 @@ from . import ir
 from .common import REPO, run, sha256
 
 PRELUDE = '''import LeanNanoLlvm.Refinement
+import Std.Tactic.BVDecide  -- the `prove-bv` obligation only
 import LeanNanoLlvm.AST.Parser
 import LeanNanoLlvm.AST.Syntax  -- `ToExpr` instances for the AST
 
@@ -67,10 +70,14 @@ functions call others: the declarations and the other definitions of both module
 first), with calls of declared-only functions external events (`SemanticsConfig.alive2`).
 Intrinsics (`llvm.*`) are left out: the semantics implements them. -/
 elab "ll_env% " s:str t:str n:str : term => do
-  let ents (txt : String) : TermElabM (List LeanNanoLlvm.AST.TopLevelEntity) :=
+  let parse (txt : String) : TermElabM LeanNanoLlvm.AST.Parser.ParsedModule :=
     match LeanNanoLlvm.AST.Parser.parseLlvmModule txt with
     | .error e => throwError "ll_env%: parse error: {e}"
-    | .ok pm => return pm.topLevel.entities
+    | .ok pm => return pm
+  let ents (txt : String) : TermElabM (List LeanNanoLlvm.AST.TopLevelEntity) :=
+    return (← parse txt).topLevel.entities
+  -- the source module's data layout (`target datalayout`; LLVM's default if none)
+  let dl := (← parse s.getString).dataLayout
   let name := n.getString
   let keep : LeanNanoLlvm.AST.TopLevelEntity → Option (String × LeanNanoLlvm.AST.TopLevelEntity)
     | e@(.declaration d) =>
@@ -88,7 +95,7 @@ elab "ll_env% " s:str t:str n:str : term => do
       out := out.push e
   let tl : LeanNanoLlvm.AST.TopLevel := ⟨out.toList⟩
   return mkApp3 (mkConst ``LeanNanoLlvm.Refinement.RefinementEnv.ofTopLevel) (toExpr tl)
-    (mkConst ``LeanNanoLlvm.SemanticsConfig.alive2) (mkConst ``LeanNanoLlvm.AST.DataLayout.default64LE)
+    (mkConst ``LeanNanoLlvm.SemanticsConfig.alive2) (toExpr dl)
 
 open Lean Elab Term Meta in
 /-- `ll_mod% "<source module>" "<target module>"`: one module with the globals and functions of
@@ -116,6 +123,10 @@ open LeanNanoLlvm Semantics Refinement
 '''
 
 OBLIGATIONS = ["prove", "disprove-witness", "disprove-search"]
+# Not run by default: `llvm_refine` with `bv_decide` on the leaves it leaves open. Its proofs depend
+# on `Lean.ofReduceBool` (the SAT certificate is checked by compiled code), so they are reported as
+# `nonstandard-axioms`, separately from `prove`. Run it on the pairs `prove` did not prove.
+PROVE_BV_SCRIPT = "llvm_refine <;> bv_decide"
 
 # The fixed proof script of the `prove` obligation: the project's own `llvm_refine`
 # (`llvm_intro`, `llvm_symexec`, `llvm_bv`, then its standard-axiom closers `grind`, `bv_omega`,
@@ -184,6 +195,11 @@ def references_globals(txt: str) -> bool:
     return bool(_GLOBAL_DEF.search(txt))
 
 
+def has_datalayout(txt: str) -> bool:
+    """Does the module set a data layout (`target datalayout = ...`)?"""
+    return "target datalayout" in txt
+
+
 def calls_functions(txt: str) -> bool:
     """Does the module call a function other than an intrinsic?"""
     return any(not c.startswith("llvm.") for c in re.findall(r"call [^@]*@([-\w.$\"]+)\(", txt))
@@ -191,9 +207,11 @@ def calls_functions(txt: str) -> bool:
 
 def refinement_relation(src_txt: str, tgt_txt: str) -> str:
     """``⊒``; ``⊒[SemanticsConfig.withUndef]`` when either function mentions ``undef``; and, when
-    either calls a function, ``⊒⟨ll_env% …⟩``: the modules' declarations and definitions, with
+    either calls a function or the modules set a data layout, ``⊒⟨ll_env% …⟩``: the source
+    module's data layout and the modules' declarations and definitions, with
     calls of declared-only functions external events (``SemanticsConfig.alive2``)."""
-    if calls_functions(src_txt) or calls_functions(tgt_txt):
+    if (calls_functions(src_txt) or calls_functions(tgt_txt)
+            or has_datalayout(src_txt) or has_datalayout(tgt_txt)):
         return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"f\"⟩"
     if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
         return "⊒[SemanticsConfig.withUndef]"
@@ -217,6 +235,8 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
     rel = refinement_relation(src_txt, tgt_txt)
     if kind == "prove":
         stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_SCRIPT
+    elif kind == "prove-bv":
+        stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_BV_SCRIPT
     elif kind == "disprove-witness":
         if witness is None:
             return None

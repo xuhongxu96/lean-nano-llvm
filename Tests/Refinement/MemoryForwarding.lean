@@ -259,7 +259,7 @@ theorem ret_x_refines_alloca_store_load_i8 :
                 (Step.term rfl rfl rfl
                   (StepTerm.ret_ok rfl
                     (EvalExp.leaf_ok (by llvm_step; rfl))
-                    (StepRet.top_ok rfl (by llvm_step [allocaStoreLoadI8Def]))))
+                    (StepRet.top_ok rfl (by llvm_step [allocaStoreLoadI8Def]) rfl)))
                 (StarStep.refl _)))))
         (RegisterValue.IsRefinedBy.refl _)
         (by simpa [hbw1, mem2, hbw2, memFinal] using hmemRef)
@@ -337,7 +337,7 @@ theorem dead_alloca_store_elim_i8 :
               (Step.term rfl rfl rfl
                 (StepTerm.ret_ok rfl
                   (EvalExp.leaf_ok (by llvm_step [hpx]; rfl))
-                  (StepRet.top_ok rfl (by llvm_step [deadAllocaStoreI8Def]))))
+                  (StepRet.top_ok rfl (by llvm_step [deadAllocaStoreI8Def]) rfl)))
               (StarStep.refl _))))
         (RegisterValue.IsRefinedBy.refl _)
         (by simpa [MemoryState.derivePointer] using hmemRef)
