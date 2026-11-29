@@ -805,11 +805,24 @@ the goal by its weak head normal form (a `Config` constructor; its fields stay a
 private def revealExecSuccessor : TacticM Unit := do
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
+  -- `(execStep o c).2.1`, with the projections as functions or as primitive projections
+  let isExec (x : Expr) : Bool := x.isAppOf `LeanNanoLlvm.Semantics.execStep
+  let snd? : Expr → Option Expr
+    | .proj ``Prod 1 x => some x
+    | x => if x.isAppOfArity ``Prod.snd 3 then some (x.getArg! 2) else none
   let isSucc (e : Expr) : Bool :=
-    e.isAppOfArity ``Prod.fst 3 && (e.getArg! 2).isAppOfArity ``Prod.snd 3 &&
-      ((e.getArg! 2).getArg! 2).isAppOf `LeanNanoLlvm.Semantics.execStep
-  let some e := ty.find? isSucc | return
+    match e with
+    | .proj ``Prod 0 y => ((snd? y).map isExec).getD false
+    | _ => e.isAppOfArity ``Prod.fst 3 && (((snd? (e.getArg! 2)).map isExec).getD false)
+  let some e := ty.find? isSucc | throwError "revealExecSuccessor: no successor in the goal"
   let e' ← g.withContext <| withTransparency .default <| deepWhnfSpine e 64
+  -- the successor must be a configuration (a step on a configuration with an unresolved choice,
+  -- e.g. an `ite` on a symbolic condition, does not evaluate: the caller falls back)
+  -- (an `ite` of configurations is split by the loop next)
+  unless [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
+      ``Semantics.Config.resourceError, ``Semantics.Config.staticError, ``ite, ``dite].any
+      e'.isAppOf do
+    throwError "revealExecSuccessor: the successor does not evaluate"
   let g' ← g.replaceTargetDefEq (ty.replace fun x => if x == e then some e' else none)
   replaceMainGoal [g']
 
@@ -863,8 +876,11 @@ private def stepByExec (which : String) : TacticM Bool := do
     setGoals (gs.drop n)
     revealExecSuccessor
     simpAfterStep
+    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then IO.eprintln s!"stepByExec {which}: ok"
     return true
-  catch _ =>
+  catch e =>
+    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
+      IO.eprintln s!"stepByExec {which}: failed {(← e.toMessageData.toString).take 150}"
     restoreState s
     return false
 
@@ -898,6 +914,31 @@ private def trySplitIte : TacticM Bool := do
     restoreState sSplit
     return false
 
+/-- A configuration the O(1) inspection does not recognize (e.g. a `match` on a return attribute's
+check of a concrete value): evaluate it (default transparency, its structure only) and use the
+result if it is a configuration or an `ite` of them. `idx` is its argument position in the goal. -/
+private def revealConfigArg (idx : Nat) : TacticM Bool := do
+  if (← IO.getEnv "LNL_SYMEXEC_NO_REVEAL").isSome then return false
+  let s ← saveState
+  try
+    let g ← getMainGoal
+    let ty ← instantiateMVars (← g.getType)
+    let c := ty.getArg! idx
+    -- a choice between configurations is the `ite` split's
+    if c.isAppOf ``ite || c.isAppOf ``dite then throwError "revealConfigArg: an ite"
+    let c' ← g.withContext <| withTransparency .default <| deepWhnfSpine c 64
+    unless [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
+        ``Semantics.Config.resourceError, ``Semantics.Config.staticError].any
+        c'.isAppOf do throwError "revealConfigArg: no configuration"
+    if c' == c then throwError "revealConfigArg: no progress"
+    let args := ty.getAppArgs.set! idx c'
+    let g' ← g.replaceTargetDefEq (mkAppN ty.getAppFn args)
+    replaceMainGoal [g']
+    return true
+  catch _ =>
+    restoreState s
+    return false
+
 /-- The `Avoids` side (`LeanNanoLlvm.Refinement.Disprove.Avoids`, named here without importing it). -/
 private def avoidsSide : ForallSide :=
   { detStep := `LeanNanoLlvm.Refinement.Config.Avoids.of_det_step
@@ -922,6 +963,7 @@ private def stepAvoids (act : NextAction) : TacticM Bool := do
       return true
     catch _ => restoreState s; return false
   | .ub => return false
+  | .unknown => revealConfigArg 1
   | _ =>
     if ← stepTargetAction act avoidsSide then return true
     if ← tryStepFreezePoison .halted act avoidsSide then return true
@@ -937,6 +979,15 @@ source, then on the target; failing both, split a symbolic value into poison or 
 let the interpreter step evaluate next time. -/
 private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
   let isStep : NextAction → Bool := fun | .instr _ | .term _ => true | _ => false
+  -- a configuration the inspection does not recognize: evaluate the value attributes it applies
+  -- (e.g. a return attribute's check of a concrete value)
+  let isUnknown : NextAction → Bool := fun | .unknown => true | _ => false
+  if isUnknown actX || isUnknown actY then
+    let before ← instantiateMVars (← getMainTarget)
+    simpValueAttrs
+    if !(← getGoals).isEmpty then
+      if (← instantiateMVars (← getMainTarget)) != before then return true
+    else return true
   if isStep actX && (← stepByExec "left") then return true
   if isStep actY && (← stepByExec "right") then return true
   if isStep actX || isStep actY then return ← trySplitOnePoisonOr
@@ -949,9 +1000,13 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
   | fuel + 1 =>
     let goals ← getGoals
     if goals.isEmpty then return ()
+    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
+      IO.eprintln s!"loop goals: {← goals.mapM fun g => do return s!"{← g.getTag}{if ← g.isAssigned then "*" else ""}"}"
     let mut anyProgress := false
     let mut remaining : List MVarId := []
     for g in goals do
+      -- a goal can be solved as a side effect of solving another (shared metavariables)
+      if ← g.isAssigned then continue
       setGoals [g]
       let tgt ← instantiateMVars (← getMainTarget)
       if tgt.isAppOf ``Config.IsRefinedBy && tgt.getAppArgs.size ≥ 3 then

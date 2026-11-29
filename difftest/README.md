@@ -225,8 +225,9 @@ literals; the `ll_def%` elaborator parses them at elaboration time with
 `LeanNanoLlvm.AST.Parser` (the parser behind `lean-nano-llvm run` and the llubi frontend) and
 inserts the resulting `Definition` as a concrete AST. No IR is re-printed or re-implemented in
 Python, so the statement is about exactly the IR the oracles saw. Three obligations per pair,
-each checked by `lake env lean` (kernel-checked, standard axioms only) in its own process with a
-300 s limit:
+each checked by `lake env lean` (kernel-checked, standard axioms only) in its own process, within
+a budget of 1,000,000 heartbeats (`set_option maxHeartbeats`, deterministic: it counts work, not
+time, so results do not depend on the host's load) and a 300 s wall-clock limit against runaways:
 
 * `prove`: `src ⊒ tgt` by `llvm_refine <;> bv_decide`: symbolic execution (`llvm_intro`,
   `llvm_symexec`), poison elimination to pure `BitVec` goals (`llvm_bv`), the library's

@@ -287,6 +287,7 @@ elab "llvm_bv" : tactic => do
     else if tgt.isAppOf ``Config.IsRefinedBy then
       evalTactic (← `(tactic| llvm_symexec))
     for g' in ← getGoals do
+      if ← g'.isAssigned then continue
       setGoals [g']
       if (← instantiateMVars (← getMainTarget)).isAppOf ``Config.IsRefinedBy then
         out := out.push g'

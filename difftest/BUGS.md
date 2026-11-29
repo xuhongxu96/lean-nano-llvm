@@ -160,6 +160,7 @@ against LangRef semantics; these are Alive2's.
 | A2 | Alive2 evaluates `llvm.vscale` as 2 in a function with `vscale_range(4,4)`, so `vscale >u 4` and `vscale >u 3` agree; on any machine the attribute allows they differ. Candidate Alive2 bug. | `0cf29fe57c23ac5d` |
 | A3 | Alive2 reports "Source function is always UB" for `ptrtoint(getelementptr inbounds (inttoptr i32 %x), %y)` under `p:32:32-p1:32:32-p2:16:16-p3:32:32:32:16`, so any target refines it; with `%x = %y = 0` the GEP is in bounds (offset 0) and nothing is UB (llubi executes the GEP without UB, then stops at `ptrtoint`, which it does not support). Candidate Alive2 issue with non-default layouts. | 4 (`0a1ab49819e3cbe6`, ...) |
 | A4 | Not a bug, a modelling difference: both Alive2 and we check one machine, with `vscale` 2 (Alive2) and 4 (ours, llubi's default); a transformation must hold for every vscale the function allows. | 2 (`0ef4005a7ded6619`, `1ef02082f832c344`) |
+| A5 | Not a bug in either tool, an Alive2 imprecision: LangRef ("Behavior of Floating-Point NaN values") lets a floating-point operation return an input NaN *unchanged*, signaling bit included ("fmul SNaN, 1.0 may be simplified to SNaN"); Alive2 does not produce that case, so with `nofpclass(snan)` on the result (or `minnum`/`maxnum` of a signaling NaN from a call with `nofpclass(zero sub norm)`) it misses source runs that return poison and refutes pairs that are correct. Our counterexample check finds the source run. | e.g. `01656bc5af5869ec`, `43485f6c4f28edfd` |
 
 ## Modelling limitations (M)
 

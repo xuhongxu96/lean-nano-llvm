@@ -191,6 +191,8 @@ private def runRefine : TacticM (Array (Option String)) := do
   let mut out := #[]
   let mut used := #[]
   for g in ← getGoals do
+    -- a goal can be solved as a side effect of solving another (shared metavariables)
+    if ← g.isAssigned then continue
     setGoals [g]
     used := used.push (← tryClosers)
     out := out ++ (← getGoals)

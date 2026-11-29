@@ -273,8 +273,15 @@ def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn:
         raise ValueError(kind)
     if kind != "prove":
         tac = f"set_option llvm_disprove.leaveGoals true in\n  {tac} <;> bv_decide"
-    return f"\ntheorem {name} :\n  {stmt} := by\n  {tac}\n\n#print axioms {name}\n"
+    return (f"\nset_option maxHeartbeats {HEARTBEATS} in\ntheorem {name} :\n  {stmt} := by\n  {tac}\n\n"
+            f"#print axioms {name}\n")
 
+
+# The heartbeat budget of every obligation (5x Lean's default): a deterministic limit (it counts
+# work, not time), so a result does not depend on the host's load; the wall-clock timeout only
+# guards against runaways. Everything a tactic tries counts, including the certificates
+# `llvm_disprove` builds and rejects before the one that closes the goal.
+HEARTBEATS = 1_000_000
 
 # One elaboration thread per process: parallelism comes from running many processes, and a
 # single thread keeps each check's resource use independent of the host's core count.
