@@ -26,13 +26,13 @@ theorem undef_mul2_refines_poison_via_trans :
     poisonDef ⊒[SemanticsConfig.withUndef] undefMul2Def8 := by
   have hAddRefPoison : poisonDef ⊒[SemanticsConfig.withUndef] undefAddDef8 := by
     refine ⟨rfl, ?_⟩
-    intro initMem args _ hargs
+    intro initMem args ext _ hargs
     cases args with
     | cons _ _ => llvm_wf [poisonDef] at hargs
     | nil =>
       right
       have hstep1 : ∀ ev c',
-          Step (initCallConfig .withUndef .default64LE initMem ∅ ∅ undefAddDef8 []) ev c' →
+          Step (initCallConfig .withUndef .default64LE initMem ∅ ∅ undefAddDef8 [] ext) ev c' →
           ev = none ∧ ∃ b1 b2 : BitVec 8,
             c' = .running {
               frames := [{
@@ -46,6 +46,7 @@ theorem undef_mul2_refines_poison_via_trans :
               memory := initMem
               config := .withUndef
               dataLayout := .default64LE
+              ext := ext
             } := by
         intro ev c' hs
         rw [initCallConfig_0 .withUndef .default64LE initMem undefAddDef8 rfl rfl rfl rfl] at hs
@@ -83,6 +84,7 @@ theorem undef_mul2_refines_poison_via_trans :
             memory := initMem
             config := .withUndef
             dataLayout := .default64LE
+            ext := ext
           }) ev c' ↔
           ev = none ∧ c' = .halted (.bv 8 (.value (b1 + b2))) initMem := by
         intro b1 b2 ev c'
@@ -106,9 +108,9 @@ theorem undef_mul2_refines_poison_via_trans :
           obtain ⟨rfl, b1, b2, rfl⟩ := hstep1 _ _ hs
           obtain ⟨rfl, rfl, hmemEq⟩ := (det_step_to_halted (hstep2 b1 b2)).2.2 _ _ _ hrest
           rw [hmemEq]
-          have hP : Terminates (initCallConfig .withUndef .default64LE initMem ∅ ∅ poisonDef [])
+          have hP : Terminates (initCallConfig .withUndef .default64LE initMem ∅ ∅ poisonDef [] ext)
               [] (.bv 8 .poison) initMem :=
-            StarStep.step (ev := none) ((poisonDef_det .withUndef initMem _ _).mpr ⟨rfl, rfl⟩) (StarStep.refl _)
+            StarStep.step (ev := none) ((poisonDef_det .withUndef initMem ext _ _).mpr ⟨rfl, rfl⟩) (StarStep.refl _)
           exact ⟨[], .bv 8 .poison, initMem, .id,
             MemoryInjection.id_idOn _, hP,
             trivial, rfl, MemoryState.IsRefinedBy.refl _ _⟩

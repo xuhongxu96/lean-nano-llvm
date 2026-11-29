@@ -113,6 +113,10 @@ structure SemanticsConfig : Type where
   vscale        : Nat := 4
   /-- Whether `llvm.fmuladd` fuses multiply-add (like `fma`) or rounds separately. -/
   fuseFMulAdd   : Bool := true
+  /-- Whether a call to a function the module only declares is executed: it emits an
+  `externalCall` event and returns what the external environment (`ExtEnv`) gives. Off (the
+  default, and `llubi`'s behaviour): such a call is outside what we execute (a static error). -/
+  extCalls      : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig
@@ -122,6 +126,11 @@ def modern : SemanticsConfig := {}
 
 /-- Full legacy-compatible mode with nondeterministic `undef` enabled. -/
 def withUndef : SemanticsConfig := { undefMode := .nondet }
+
+/-- The refinement campaign's semantics (Alive2's model): `undef` is a nondeterministic value and
+calls to declared-only functions go to the external environment. On programs with neither it
+coincides with `modern`. -/
+def alive2 : SemanticsConfig := { undefMode := .nondet, extCalls := true }
 
 /-- Deterministic execution mode (matches `llubi --deterministic`). -/
 def deterministic : SemanticsConfig :=

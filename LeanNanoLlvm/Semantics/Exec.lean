@@ -1153,7 +1153,10 @@ def execInstr (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
           | some (.error err) => (none, Config.ofError err, o2)
           | none =>
             match st.functions.get? fid with
-            | none => (none, externalCallConfig st fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)), o2)
+            | none =>
+              let r := externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2
+                (args.map (fun a => a.2.2))
+              (r.1, r.2, o2)
             | some calleeDef =>
               if cfg.maxStackDepth != 0 && st.frames.length ≥ cfg.maxStackDepth then
                 (none, .resourceError .stackOverflow, o2)
@@ -1863,10 +1866,10 @@ def runSteps (fuel : Nat) : OracleState → Config → List TraceEvent × Config
     (fun o c => ([], c, o))
     (fun _ rec o c =>
       match c with
-      | .running ⟨frames, mem, cfg, dl, fns, decls⟩ =>
+      | .running ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩ =>
         match o with
         | ⟨ora, idx, nid, tg⟩ =>
-          match execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls⟩) with
+          match execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩) with
           | (ev, c1, ⟨ora1, idx1, nid1, tg1⟩) =>
             match rec ⟨ora1, idx1, nid1, tg1⟩ c1 with
             | (tr, cFinal, oFinal) =>
@@ -1879,8 +1882,8 @@ def runSteps (fuel : Nat) : OracleState → Config → List TraceEvent × Config
 private theorem runSteps_succ_running (n : Nat) (ora : NondetOracle) (idx nid : Nat) (tg : List (Nat × Nat))
     (frames : List CallFrame) (mem : MemoryState) (cfg : SemanticsConfig) (dl : DataLayout)
     (fns : AssocMap FunctionId Definition) (decls : AssocMap FunctionId Declaration) :
-    runSteps (n + 1) ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls⟩) =
-      match execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls⟩) with
+    runSteps (n + 1) ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩) =
+      match execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩) with
       | (ev, c1, ⟨ora1, idx1, nid1, tg1⟩) =>
         match runSteps n ⟨ora1, idx1, nid1, tg1⟩ c1 with
         | (tr, cFinal, oFinal) =>
@@ -1899,11 +1902,11 @@ theorem runSteps_sound (fuel : Nat) (o : OracleState) (c : Config)
     cases c with
     | running st =>
       cases st with
-      | mk frames mem cfg dl fns decls =>
+      | mk frames mem cfg dl fns decls ext hist =>
         cases o with
         | mk ora idx nid tg =>
           rw [runSteps_succ_running]
-          cases hstep : execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls⟩) with
+          cases hstep : execStep ⟨ora, idx, nid, tg⟩ (.running ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩) with
           | mk ev rest1 =>
             obtain ⟨c1, o1⟩ := rest1
             cases o1 with

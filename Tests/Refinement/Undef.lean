@@ -68,7 +68,7 @@ abbrev undefAddDef8 : AST.Definition := undefAddDefGeneric 8
 abbrev undefMul2Def8 : AST.Definition := undefMul2DefGeneric 8
 
 private theorem step_mul_undef_2_inv (w : Nat) (initMem : MemoryState) :
-    ∀ ev c', Step (initCallConfig .withUndef .default64LE initMem ∅ ∅ (undefMul2DefGeneric w) []) ev c' →
+    ∀ ev c', Step (initCallConfig .withUndef .default64LE initMem ∅ ∅ (undefMul2DefGeneric w) [] ext) ev c' →
       ev = none ∧ ∃ b : BitVec w,
         c' = .running {
           frames := [{
@@ -82,6 +82,7 @@ private theorem step_mul_undef_2_inv (w : Nat) (initMem : MemoryState) :
           memory := initMem
           config := .withUndef
           dataLayout := .default64LE
+          ext := ext
         } := by
   intro ev c' hs
   rw [initCallConfig_0 .withUndef .default64LE initMem (undefMul2DefGeneric w) rfl rfl rfl rfl] at hs
@@ -126,6 +127,7 @@ private theorem step_mul_undef_2_ret (w : Nat) (initMem : MemoryState) (b : BitV
         memory := initMem
         config := .withUndef
         dataLayout := .default64LE
+        ext := ext
       }) ev c' ↔
       ev = none ∧ c' = .halted (.bv w (.value (b * BitVec.ofInt w 2))) initMem := by
   intro ev c'
@@ -137,13 +139,13 @@ private theorem step_mul_undef_2_ret (w : Nat) (initMem : MemoryState) (b : BitV
 theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
     undefAddDefGeneric w ⊒[SemanticsConfig.withUndef] undefMul2DefGeneric w := by
   refine ⟨rfl, ?_⟩
-  intro initMem args _ hargs
+  intro initMem args ext _ hargs
   cases args with
   | cons _ _ =>
     llvm_wf [undefAddDefGeneric] at hargs
   | nil =>
     right
-    have hstep1 := step_mul_undef_2_inv w initMem
+    have hstep1 := step_mul_undef_2_inv (ext := ext) w initMem
     refine ⟨?_, ?_, ?_⟩
     · rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
       · cases hstar with
@@ -162,7 +164,7 @@ theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
         rw [hmemEq]
         have hmulEq : b + b = b * BitVec.ofInt w 2 := by
           simpa using bitvec_double_eq_mul_two_generic b
-        have hTermX : Terminates (initCallConfig .withUndef .default64LE initMem ∅ ∅ (undefAddDefGeneric w) [])
+        have hTermX : Terminates (initCallConfig .withUndef .default64LE initMem ∅ ∅ (undefAddDefGeneric w) [] ext)
             [] (.bv w (.value (b * BitVec.ofInt w 2))) initMem := by
           rw [← hmulEq, initCallConfig_0 .withUndef .default64LE initMem (undefAddDefGeneric w) rfl rfl rfl rfl]
           refine StarStep.step (ev := none)
@@ -187,8 +189,8 @@ theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
 theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) :
     ¬ (undefMul2DefGeneric w ⊒[SemanticsConfig.withUndef] undefAddDefGeneric w) := by
   rintro ⟨_, hbeh⟩
-  have hstep1 := step_mul_undef_2_inv w {}
-  have hinst := hbeh {} [] MemoryState.empty_wf
+  have hstep1 := step_mul_undef_2_inv (ext := {}) w {}
+  have hinst := hbeh {} [] {} MemoryState.empty_wf
     (by llvm_wf [undefMul2DefGeneric])
   rcases hinst with habortX | ⟨_, hterm, _⟩
   · rcases habortX with ⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩

@@ -37,7 +37,7 @@ a 2-to-1 `PlusStep` simulation!
 theorem loop_with_add_is_refined_by_tight_loop :
     loopWithAddDef ⊒ tightLoopDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args _ hargs
+  intro initMem args ext _ hargs
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [loopWithAddDef] at hargs
   · cases arg <;> llvm_wf [loopWithAddDef] at hargs
@@ -50,7 +50,7 @@ theorem loop_with_add_is_refined_by_tight_loop :
     let stY : MachineState := {
       frames := [{ defn := tightLoopDef, curBlock := .name "entry", remainingCode := [],
                    terminator := entryTerm tightLoopDef, registers := regs0 }]
-      memory := initMem, config := .modern, dataLayout := .default64LE }
+      memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext }
     -- Source register map after 0 or more loop iterations (either `regs0` or `regs0.insert %y v`)
     let isSourceLoopState (cX : Config) : Prop :=
       ∃ regsX : AssocMap AST.Identifier RegisterValue,
@@ -59,7 +59,7 @@ theorem loop_with_add_is_refined_by_tight_loop :
           frames := [{ defn := loopWithAddDef, curBlock := .name "entry",
                        remainingCode := entryCode loopWithAddDef,
                        terminator := entryTerm loopWithAddDef, registers := regsX }]
-          memory := initMem, config := .modern, dataLayout := .default64LE }
+          memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext }
     let R : MemoryInjection → Config → Config → Prop :=
       fun inj cX cY => inj = .id ∧ isSourceLoopState cX ∧ cY = .running stY
     refine Config.IsRefinedBy.of_simulation R (fun _ => 0) ?_ ?_ ?_ (MemoryInjection.id_idOn _)
@@ -90,14 +90,14 @@ theorem loop_with_add_is_refined_by_tight_loop :
                 frames := [{ defn := loopWithAddDef, curBlock := .name "entry",
                              remainingCode := entryCode loopWithAddDef,
                              terminator := entryTerm loopWithAddDef, registers := regsX }]
-                memory := initMem, config := .modern, dataLayout := .default64LE })
+                memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext })
               none
               (.running {
                 frames := [{ defn := loopWithAddDef, curBlock := .name "entry",
                              remainingCode := [],
                              terminator := entryTerm loopWithAddDef,
                              registers := regsX.insert (.local_id (.name "y")) (.bv 32 v) }]
-                memory := initMem, config := .modern, dataLayout := .default64LE }) :=
+                memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext }) :=
               Step.instr rfl rfl
                 (StepInstr.intBinaryOp_ok
                   (EvalExp.leaf_ok (by simp [evalPureLeafExp?, hgetX]))
@@ -108,14 +108,14 @@ theorem loop_with_add_is_refined_by_tight_loop :
                              remainingCode := [],
                              terminator := entryTerm loopWithAddDef,
                              registers := regsX.insert (.local_id (.name "y")) (.bv 32 v) }]
-                memory := initMem, config := .modern, dataLayout := .default64LE })
+                memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext })
               none
               (.running {
                 frames := [{ defn := loopWithAddDef, curBlock := .name "entry",
                              remainingCode := entryCode loopWithAddDef,
                              terminator := entryTerm loopWithAddDef,
                              registers := regsX.insert (.local_id (.name "y")) (.bv 32 v) }]
-                memory := initMem, config := .modern, dataLayout := .default64LE }) :=
+                memory := initMem, config := .modern, dataLayout := .default64LE, ext := ext }) :=
               Step.term rfl rfl rfl
                 (StepTerm.br_step (StepJump.ok (nextBlk := loopWithAddDef.blocks.head (by decide)) rfl rfl EvalPhis.nil))
             have hyx : (AST.Identifier.local_id (.name "y") == AST.Identifier.local_id (.name "x")) = false := rfl

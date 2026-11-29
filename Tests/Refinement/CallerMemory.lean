@@ -40,7 +40,7 @@ and whenever `%p` is invalid/poison/readonly/OOB, source immediately triggers UB
 theorem dead_store_elim_caller_mem_i8 :
     doubleStoreCallerDef ⊒ singleStoreCallerDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args hwfMem hargs
+  intro initMem args ext hwfMem hargs
   rcases args with _ | ⟨pArg, _ | ⟨vArg, _ | _⟩⟩
   · llvm_wf [doubleStoreCallerDef] at hargs
   · llvm_wf [doubleStoreCallerDef] at hargs
@@ -164,7 +164,7 @@ theorem bogus_store_to_caller_mem_not_refines_nop :
     ¬ (nopCallerDef ⊒ bogusStoreCallerDef) := by
   rintro ⟨_, hbeh⟩
   let ptr1 : Pointer := { prov := .concrete 1, addrWidth := 64, addr := 8#64 }
-  have hinst := hbeh callerMem1 [.ptr 0 (.value ptr1)] callerMem1_wf
+  have hinst := hbeh callerMem1 [.ptr 0 (.value ptr1)] {} callerMem1_wf
     (by simp [Semantics.Definition.ArgValuesWellFormed, Semantics.RegisterValue.WellFormedForList,
               Semantics.RegisterValue.WellFormedFor, nopCallerDef])
   rw [initCallConfig_1 .modern .default64LE callerMem1 nopCallerDef rfl (Or.inl rfl) rfl rfl rfl rfl] at hinst

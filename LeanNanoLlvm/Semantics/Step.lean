@@ -151,6 +151,38 @@ def finishVoidInstr (st : MachineState) (frame : CallFrame) (callers : List Call
   .running (st.withFramesAndMemory
     (frame.advance restCode frame.registers frame.frameAllocas :: callers) mem')
 
+/-- A call to a function the module only declares. UB if the declaration's type does not match
+the call or an argument violates its parameter attributes; with `SemanticsConfig.extCalls` the
+external environment then answers it: the call is recorded (`externalCall` event, history), the
+environment's writes are applied, and the call returns the environment's value (the type's zero if
+the environment gives a value of another type). Without `extCalls`, or with no declaration, the call
+is outside what we execute (a static error). -/
+def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
+    (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
+    (argVals : List RegisterValue) (callTy? : Option LlvmType := none) (mem : MemoryState := {})
+    (siteAttrs : List (List ValueAttr) := []) : Option TraceEvent × Config :=
+  match st.declarations.get? fid with
+  | some d =>
+    match callSignatureMismatch? retTy d.type argVals callTy? with
+    | some msg => (none, .ub msg)
+    | none =>
+      match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with
+      | .error (.immediateUB msg) => (none, .ub msg)
+      | _ =>
+        if st.config.extCalls then
+          let hist := st.extHistory ++ [(fid.toString, argVals)]
+          let mem' := (st.ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
+          let st' := { st with extHistory := hist }
+          let ev := some (TraceEvent.externalCall fid.toString argVals)
+          match retTy with
+          | .void => (ev, finishVoidInstr st' frame callers rest mem')
+          | .ret ty =>
+            let raw := st.ext.result hist
+            let v := if raw.matchesType ty then raw else RegisterValue.nullOf st.dataLayout ty
+            (ev, finishRegInstr st' frame callers rest iid v mem')
+        else (none, .staticError s!"Call to undefined external function @{fid}")
+  | none => (none, .staticError s!"Call to undefined external function @{fid}")
+
 /-- The stack objects a call makes inaccessible for its duration: for a `tail`/`musttail` call, the
 caller's allocas and its own byval copies (`llubi`'s `setFrameStackInaccessible`). -/
 @[simp, simp_step]
@@ -1258,7 +1290,9 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
       (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
       st.functions.get? fid = none →
-      StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (externalCallConfig st fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)))
+      StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site)
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2))).1
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2))).2
 
 /-- Relational small-step execution of a block terminator (indexed by `Terminator`). -/
 inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
@@ -1410,6 +1444,24 @@ private theorem finishRegInstr_wf {st frame callers rest iid val mem' allocas'}
   | id _ => exact hwf
   | void _ => trivial
 
+private theorem foldl_writeObjectBytes_wf (ws : List (AllocId × Nat × Array MemByte)) :
+    ∀ {mem : MemoryState}, MemoryState.WellFormed mem →
+      MemoryState.WellFormed (ws.foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem) := by
+  induction ws with
+  | nil => intro mem h; exact h
+  | cons w ws ih => intro mem h; exact ih (MemoryState.writeObjectBytes_preserves_wf h _ _ _)
+
+theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs}
+    (hwf : MemoryState.WellFormed mem) :
+    Config.WellFormed
+      (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs).2 := by
+  unfold externalCallStep
+  repeat' split
+  all_goals first
+    | trivial
+    | exact foldl_writeObjectBytes_wf _ hwf
+    | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ hwf)
+
 private theorem finishCallResult_wf {st frame callers rest iid retTy val mem'}
     (hwf : MemoryState.WellFormed mem') :
     Config.WellFormed (finishCallResult st frame callers rest iid retTy val mem') := hwf
@@ -1482,7 +1534,9 @@ theorem StepInstr.preserves_wf {st frame callers iid rest instr ev c'}
     exact mkCallEntryFrameWithMem_preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hmk
   | call_spec_oracle_ok ha hc _ _ _ hmk =>
     exact mkCallEntryFrameWithMem_preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hmk
-  | call_external_err _ _ _ _ _ => unfold externalCallConfig; (repeat' split) <;> trivial
+  | call_external_err ha hc _ _ _ =>
+    exact externalCallStep_wf
+      (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc)
   | _ => first | exact configOfError_wf _ | trivial
 
 theorem StepTerm.preserves_wf {st frame callers tid term c'}

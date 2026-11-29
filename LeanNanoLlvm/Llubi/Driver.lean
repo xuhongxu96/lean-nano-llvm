@@ -871,7 +871,7 @@ private theorem runSteps_succ_running' (n : Nat) (o : OracleState) (st : Machine
     (h : execStep o (.running st) = r) :
     (runSteps (n + 1) o (.running st)).2 = (runSteps n r.2.2 r.2.1).2 := by
   obtain ⟨ora, idx, nid, tg⟩ := o
-  obtain ⟨frames, mem, cfg, dl, fns, decls⟩ := st
+  obtain ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩ := st
   obtain ⟨ev, c1, ⟨ora1, idx1, nid1, tg1⟩⟩ := r
   dsimp only [runSteps]
   rw [h]

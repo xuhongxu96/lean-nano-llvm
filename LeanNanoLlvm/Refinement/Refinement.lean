@@ -505,11 +505,12 @@ Source `x` is refined by target `y` in `env` iff:
 -/
 def Definition.IsRefinedByIn (env : RefinementEnv) (x y : AST.Definition) : Prop :=
   Definition.SignatureCompatible x y ∧
-  ∀ (initMem : MemoryState) (args : List RegisterValue),
+  ∀ (initMem : MemoryState) (args : List RegisterValue) (ext : ExtEnv),
     MemoryState.WellFormed initMem →
     Semantics.Definition.ArgValuesWellFormed x args →
-    let cX := initCallConfig env.cfg env.dl initMem env.fns env.decls x args
-    let cY := initCallConfig env.cfg env.dl initMem env.fns env.decls y args
+    -- both run against the same external environment (`SemanticsConfig.extCalls`)
+    let cX := initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext
+    let cY := initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext
     Config.IsRefinedBy initMem.allocIds cX cY
 
 /-- Config/layout-parameterized refinement (standalone definition with empty module context). -/
@@ -533,7 +534,7 @@ instance : Refinement AST.Definition where
 /-- Reflexivity holds for every LLVM definition in any `RefinementEnv`. -/
 theorem Definition.IsRefinedByIn.refl (env : RefinementEnv) (d : AST.Definition) :
     Definition.IsRefinedByIn env d d :=
-  ⟨rfl, fun initMem _ _ _ => Config.IsRefinedBy.refl initMem.allocIds _⟩
+  ⟨rfl, fun initMem _ _ _ _ => Config.IsRefinedBy.refl initMem.allocIds _⟩
 
 theorem Definition.IsRefinedByWith.refl (cfg : SemanticsConfig)
     (dl : AST.DataLayout := .default64LE) (d : AST.Definition) :
@@ -553,9 +554,10 @@ theorem Definition.IsRefinedByIn.trans {env : RefinementEnv}
   obtain ⟨hsigXY, hbehXY⟩ := hxy
   obtain ⟨hsigYZ, hbehYZ⟩ := hyz
   refine ⟨hsigXY.trans hsigYZ, ?_⟩
-  intro initMem args hwfMem hargsX
+  intro initMem args ext hwfMem hargsX
   have hargsY := argValuesWellFormed_of_signatureCompatible hsigXY hargsX
-  exact Config.IsRefinedBy.trans (hbehXY initMem args hwfMem hargsX) (hbehYZ initMem args hwfMem hargsY)
+  exact Config.IsRefinedBy.trans (hbehXY initMem args ext hwfMem hargsX)
+    (hbehYZ initMem args ext hwfMem hargsY)
 
 theorem Definition.IsRefinedByWith.trans {cfg : SemanticsConfig} {dl : AST.DataLayout}
     {x y z : AST.Definition}

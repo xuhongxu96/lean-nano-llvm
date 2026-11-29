@@ -95,7 +95,7 @@ def faddNnanDef : AST.Definition := [llvm-definition|
 
 theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args _ hargs
+  intro initMem args ext _ hargs
   rcases args with _ | ⟨a, _ | ⟨b, _ | _⟩⟩
   · llvm_wf [faddNnanDef] at hargs
   · llvm_wf [faddNnanDef] at hargs
@@ -106,7 +106,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
     have hba : (AST.Identifier.local_id (.name "b") == AST.Identifier.local_id (.name "a")) = false := rfl
     right
     have hstep1 : ∀ ev c',
-        Step (initCallConfig .modern .default64LE initMem ∅ ∅ faddDef [.float .float va, .float .float vb]) ev c' →
+        Step (initCallConfig .modern .default64LE initMem ∅ ∅ faddDef [.float .float va, .float .float vb] ext) ev c' →
         ev = none ∧ ∃ (o : OracleState) (rt rs : FloatW .float) (o2 : OracleState),
           evalFloatBinaryExec .modern (.fadd { «nnan» := true }) (.float .float)
             (.float .float va) (.float .float vb) o = .ok (.float .float rs, o2) ∧
@@ -125,6 +125,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
             memory := initMem
             config := .modern
             dataLayout := .default64LE
+            ext := ext
           } := by
       intro ev c' hs
       rw [initCallConfig_2 .modern .default64LE initMem faddDef
@@ -179,6 +180,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
           memory := initMem
           config := .modern
           dataLayout := .default64LE
+          ext := ext
         }) ev c' ↔
         ev = none ∧ c' = .halted (.float .float rt) initMem := by
       intro rt ev c'
@@ -201,7 +203,7 @@ theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
         obtain ⟨rfl, o, rt, rs, o2, hokS, href, rfl⟩ := hstep1 _ _ hs
         obtain ⟨rfl, rfl, hmemEq⟩ := (det_step_to_halted (hstep2 rt)).2.2 _ _ _ hrest
         rw [hmemEq]
-        have hTermX : Terminates (initCallConfig .modern .default64LE initMem ∅ ∅ faddNnanDef [.float .float va, .float .float vb])
+        have hTermX : Terminates (initCallConfig .modern .default64LE initMem ∅ ∅ faddNnanDef [.float .float va, .float .float vb] ext)
             [] (.float .float rs) initMem := by
           rw [initCallConfig_2 .modern .default64LE initMem faddNnanDef
                 rfl (Or.inl rfl) rfl rfl rfl rfl rfl]

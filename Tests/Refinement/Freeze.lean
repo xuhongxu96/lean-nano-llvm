@@ -30,7 +30,7 @@ theorem freeze_poison_refines_poison : poisonDef ⊒ freezePoisonDef := by
 
 theorem freeze_poison_not_refines_zero : ¬ (zeroDef ⊒ freezePoisonDef) := by
   rintro ⟨_, hbeh⟩
-  have hinst := hbeh {} [] MemoryState.empty_wf
+  have hinst := hbeh {} [] {} MemoryState.empty_wf
     (by llvm_wf [zeroDef])
   have hZ := det_step_to_halted (zeroDef_det .modern {})
   rcases hinst with habort | ⟨_, hterm, _⟩

@@ -169,6 +169,20 @@ def jumpTo : CallFrame → BlockId → Code → (InstructionId × Terminator) �
 
 end CallFrame
 
+/-- One call to an external function: its name and argument values. -/
+abbrev ExtCall := String × List RegisterValue
+
+/-- The environment of the functions a module only declares (with `SemanticsConfig.extCalls`):
+given the external calls made so far, the current one last, the value the call returns and the
+bytes it writes into existing objects. Refinement quantifies over every environment, so a source
+and its target see the same one; a refutation picks one (one that a real function can implement:
+the default returns zeros and writes nothing). -/
+structure ExtEnv : Type where
+  result : List ExtCall → RegisterValue := fun _ => .void
+  writes : List ExtCall → List (AllocId × Nat × Array MemByte) := fun _ => []
+
+instance : Inhabited ExtEnv := ⟨{}⟩
+
 /-- Pure small-step machine state (no `OracleState` or `fuel` — purely semantic). -/
 structure MachineState : Type where
   frames       : List CallFrame
@@ -177,6 +191,10 @@ structure MachineState : Type where
   dataLayout   : DataLayout := .default64LE
   functions    : AssocMap FunctionId Definition := ∅
   declarations : AssocMap FunctionId Declaration := ∅
+  /-- The external environment (`SemanticsConfig.extCalls`). -/
+  ext          : ExtEnv := {}
+  /-- The external calls made so far. -/
+  extHistory   : List ExtCall := []
 
 instance : Inhabited MachineState := ⟨{ frames := [] }⟩
 
@@ -184,8 +202,8 @@ namespace MachineState
 
 @[simp, simp_step]
 def withFrames : MachineState → List CallFrame → MachineState
-  | ⟨_, mem, cfg, dl, fns, decls⟩, frames' =>
-    ⟨frames', mem, cfg, dl, fns, decls⟩
+  | ⟨_, mem, cfg, dl, fns, decls, ext, hist⟩, frames' =>
+    ⟨frames', mem, cfg, dl, fns, decls, ext, hist⟩
 
 /-- Whether a call to `fid` may be modelled as a C/C++ library call: `false` if the module defines
 `fid` or declares it `nobuiltin`. -/
@@ -198,13 +216,13 @@ def allowLibcallsFor (st : MachineState) (fid : FunctionId) : Bool :=
 
 @[simp, simp_step]
 def withFramesAndMemory : MachineState → List CallFrame → MemoryState → MachineState
-  | ⟨_, _, cfg, dl, fns, decls⟩, frames', mem' =>
-    ⟨frames', mem', cfg, dl, fns, decls⟩
+  | ⟨_, _, cfg, dl, fns, decls, ext, hist⟩, frames', mem' =>
+    ⟨frames', mem', cfg, dl, fns, decls, ext, hist⟩
 
 @[simp, simp_step]
 def withMemory : MachineState → MemoryState → MachineState
-  | ⟨frames, _, cfg, dl, fns, decls⟩, mem' =>
-    ⟨frames, mem', cfg, dl, fns, decls⟩
+  | ⟨frames, _, cfg, dl, fns, decls, ext, hist⟩, mem' =>
+    ⟨frames, mem', cfg, dl, fns, decls, ext, hist⟩
 
 end MachineState
 
@@ -597,7 +615,7 @@ theorem mkCallEntryFrameWithMem_preserves_wf {dl cfg mem retTy callArgAttrs defn
 /-- Construct the initial small-step `Config` for calling `defn` with `argVals` in `(cfg, dl, initMem)`. -/
 def initCallConfig (cfg : SemanticsConfig) (dl : DataLayout) (initMem : MemoryState)
     (fns : AssocMap FunctionId Definition := ∅) (decls : AssocMap FunctionId Declaration := ∅)
-    (defn : Definition) (argVals : List RegisterValue) : Config :=
+    (defn : Definition) (argVals : List RegisterValue) (ext : ExtEnv := {}) : Config :=
   match mkEntryFrameWithMem dl cfg initMem defn argVals with
   | .ok (frame', mem') =>
     .running {
@@ -607,6 +625,7 @@ def initCallConfig (cfg : SemanticsConfig) (dl : DataLayout) (initMem : MemorySt
       dataLayout := dl
       functions := fns
       declarations := decls
+      ext := ext
     }
   | .error e => Config.ofError e
 

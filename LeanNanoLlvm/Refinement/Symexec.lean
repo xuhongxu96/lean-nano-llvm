@@ -151,7 +151,8 @@ elab "llvm_intro" : tactic => do
   let argsId := mkIdent `args
   let hwfMemId := mkIdent `hwfMem
   let hargsId := mkIdent `hargs
-  evalStep (← `(tactic| intro $initMemId:ident $argsId:ident $hwfMemId:ident $hargsId:ident))
+  let extId := mkIdent `ext
+  evalStep (← `(tactic| intro $initMemId:ident $argsId:ident $extId:ident $hwfMemId:ident $hargsId:ident))
   for nm in defNames do
     let id := mkIdent nm
     try evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)) catch _ => pure ()

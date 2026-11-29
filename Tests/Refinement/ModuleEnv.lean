@@ -46,14 +46,14 @@ def callerDirectDef : AST.Definition := [llvm-definition|
 theorem caller_add0_is_refined_by_direct_in_module :
     callerWithAdd0Def ⊒⟨helperId32Env⟩ callerDirectDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args _ hargs
+  intro initMem args ext _ hargs
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [callerWithAdd0Def] at hargs
   · cases arg <;> llvm_wf [callerWithAdd0Def] at hargs
     subst hargs
     rename_i v
     have hinitX : initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls
-        callerWithAdd0Def [.bv 32 v] =
+        callerWithAdd0Def [.bv 32 v] ext =
       .running {
         frames := [{ defn := callerWithAdd0Def, curBlock := .name "entry",
                      remainingCode := entryCode callerWithAdd0Def,
@@ -61,9 +61,9 @@ theorem caller_add0_is_refined_by_direct_in_module :
                      registers := (∅ : AssocMap AST.Identifier RegisterValue).insert
                        (.local_id (.name "x")) (.bv 32 v) }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls } := rfl
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext } := rfl
     have hinitY : initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls
-        callerDirectDef [.bv 32 v] =
+        callerDirectDef [.bv 32 v] ext =
       .running {
         frames := [{ defn := callerDirectDef, curBlock := .name "entry",
                      remainingCode := entryCode callerDirectDef,
@@ -71,10 +71,10 @@ theorem caller_add0_is_refined_by_direct_in_module :
                      registers := (∅ : AssocMap AST.Identifier RegisterValue).insert
                        (.local_id (.name "x")) (.bv 32 v) }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls } := rfl
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext } := rfl
     change Config.IsRefinedBy initMem.allocIds
-      (initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls callerWithAdd0Def [.bv 32 v])
-      (initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls callerDirectDef [.bv 32 v])
+      (initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls callerWithAdd0Def [.bv 32 v] ext)
+      (initCallConfig .modern .default64LE initMem helperId32Env.fns helperId32Env.decls callerDirectDef [.bv 32 v] ext)
     rw [hinitX, hinitY]
     have haddVal : liftBinaryPure (.int 32) (.bv 32 v) (.bv 32 (.value 0#32))
         (evalIntBinaryScalarPure (.add false false)) = .ok (.bv 32 v) := by
@@ -99,7 +99,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
                      registers := (∅ : AssocMap AST.Identifier RegisterValue).insert
                        (.local_id (.name "x")) (.bv 32 v) }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls })
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext })
         [] (.bv 32 v) initMem :=
       StarStep.step (ev := none)
         (Step.instr rfl rfl
@@ -130,7 +130,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
                        (.local_id (.name "x")) (.bv 32 v)).insert
                        (.local_id (.name "r")) (.bv 32 v) }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls })
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext })
       (v := .bv 32 v) (m := initMem) fun ev c' => by
         rw [Step.ret_top_leaf_iff rfl rfl rfl rfl (v := .bv 32 v) (by llvm_step)]
         llvm_step [callerDirectDef]
@@ -146,7 +146,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
               (.local_id (.name "x")) (.bv 32 v),
             returnDest? := some { destId := .id (.name "r"), retTy := .ret (.int 32), fmf := {}, retAttrs := [] } }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls })
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext })
       (fun ev c' => by
         constructor
         · intro hs
@@ -197,7 +197,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
                      registers := (∅ : AssocMap AST.Identifier RegisterValue).insert
                        (.local_id (.name "x")) (.bv 32 v) }]
         memory := initMem, config := .modern, dataLayout := .default64LE,
-        functions := helperId32Env.fns, declarations := helperId32Env.decls })
+        functions := helperId32Env.fns, declarations := helperId32Env.decls, ext := ext })
       (fun ev c' => by
         constructor
         · intro hs

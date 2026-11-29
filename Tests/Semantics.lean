@@ -7,6 +7,7 @@ import Tests.Semantics.Float
 import Tests.Semantics.ControlFlow
 import Tests.Semantics.Traces
 import Tests.Semantics.Extended
+import Tests.Semantics.ExternalCalls
 
 /-!
 # Semantics Tests

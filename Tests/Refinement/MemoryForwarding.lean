@@ -183,7 +183,7 @@ and leaves every pre-existing caller object in `initMem.allocIds` untouched.
 theorem ret_x_refines_alloca_store_load_i8 :
     allocaStoreLoadI8Def ⊒ retXDef 8 := by
   refine ⟨rfl, ?_⟩
-  intro initMem args hwfMem hargs
+  intro initMem args ext hwfMem hargs
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [allocaStoreLoadI8Def] at hargs
   · cases arg <;>
@@ -279,7 +279,7 @@ def deadAllocaStoreI8Def : AST.Definition := [llvm-definition|
 theorem dead_alloca_store_elim_i8 :
     deadAllocaStoreI8Def ⊒ retXDef 8 := by
   refine ⟨rfl, ?_⟩
-  intro initMem args hwfMem hargs
+  intro initMem args ext hwfMem hargs
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [deadAllocaStoreI8Def] at hargs
   · cases arg <;>

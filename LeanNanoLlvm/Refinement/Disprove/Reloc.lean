@@ -739,7 +739,7 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
   have hsh := MemoryState.allocate_shape halloc
   rw [hsucc]
   intro β n hv ev c' hs
-  obtain ⟨frames, mem, cfg, dl, fns, decls⟩ := st
+  obtain ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩ := st
   simp only at hfr hcode halloc hk0 hids hfresh hneed hsh hv hEval
   subst hfr
   simp only [relocCfg, List.map_cons] at hs
@@ -863,7 +863,7 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
           simp [this]
         have hfr' := hfresh
         simp only [framesPtrIdsBelow, List.all_cons, Bool.and_eq_true] at hfr'
-        refine ⟨List.cons_eq_cons.mpr ⟨?_, ?_⟩, ?_, trivial, trivial, trivial, trivial⟩
+        refine ⟨List.cons_eq_cons.mpr ⟨?_, ?_⟩, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
         · -- the current frame
           cases frame
           simp only [relocFrame, CallFrame.advance, CallFrame.mk.injEq, true_and]
@@ -2653,5 +2653,207 @@ theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config
     simp only [startCheck, Bool.and_eq_true] at h
     exact relocCfg_self h.1 h.2
   | _ => simp [startCheck] at h
+
+/-! ## Section 7: Runs That Emit Events
+
+A certified run may emit events (calls to external functions, `SemanticsConfig.extCalls`): each
+step's event is the interpreter's (`stepEvOf default c`), the same on every relocation, and every
+run of the source has the interpreter run's trace (`traceOf`). -/
+
+/-- One certified step emitting the event `e`. -/
+def RelocStepE (k0 : AllocId) (c d : Config) (e : Option TraceEvent) : Prop :=
+  ∀ β n, c.relocValid k0 β → ∀ ev c', Step (relocCfg k0 β n c) ev c' →
+    ev = e ∧ ∃ β' n', d.relocValid k0 β' ∧ c'.erase = (relocCfg k0 β' n' d).erase
+
+theorem RelocStep.toE {k0 : AllocId} {c d : Config} (h : RelocStep k0 c d) : RelocStepE k0 c d none :=
+  h
+
+/-- The interpreter's events over the first `n` steps. -/
+def traceOf : Nat → Config → List TraceEvent
+  | 0, _ => []
+  | n + 1, c => (stepEvOf default c).toList ++ traceOf n (succCfg c)
+
+/-- Each of the first `N` interpreter steps from `c` is certified, with its event. -/
+def RelocRunE (k0 : AllocId) : Nat → Config → Prop
+  | 0, _ => True
+  | n + 1, c => c.isRunningB = true ∧ RelocStepE k0 c (succCfg c) (stepEvOf default c) ∧
+      RelocRunE k0 n (succCfg c)
+
+theorem RelocRunE.cons {k0 : AllocId} {n : Nat} {c : Config} (h1 : c.isRunningB = true)
+    (h2 : RelocStepE k0 c (succCfg c) (stepEvOf default c)) (h3 : RelocRunE k0 n (succCfg c)) :
+    RelocRunE k0 (n + 1) c := ⟨h1, h2, h3⟩
+
+/-- A step that emits no event, as a step of a run with events. -/
+theorem RelocStepE.of_none {k0 : AllocId} {c : Config} (h : RelocStep k0 c (succCfg c))
+    (he : stepEvOf default c = none) : RelocStepE k0 c (succCfg c) (stepEvOf default c) := by
+  rw [he]; exact h
+
+/-- **A step certified by kernel evaluation, with its event** (`RelocStep.of_exec` with events). -/
+theorem RelocStepE.of_exec {k0 : AllocId} {c : Config} (hrun : c.isRunningB = true)
+    (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
+    (hex : ∀ o β n, (execStep o (relocCfg k0 β n c)).1 = stepEvOf default c ∧
+      (execStep o (relocCfg k0 β n c)).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
+    (hgeo : geometryKept c (succCfg c) = true) :
+    RelocStepE k0 c (succCfg c) (stepEvOf default c) := by
+  intro β n hv ev c' hs
+  obtain ⟨st', hst'⟩ : ∃ st', relocCfg k0 β n c = .running st' := by
+    cases c <;> simp_all [Config.isRunningB, relocCfg]
+  rw [hst'] at hs
+  have hind : ∀ o, (execStep o (.running st')).1 = (execStep default (.running st')).1 ∧
+      (execStep o (.running st')).2.1.erase = (execStep default (.running st')).2.1.erase := by
+    intro o
+    obtain ⟨a1, a2⟩ := hex o β n
+    obtain ⟨b1, b2⟩ := hex default β n
+    rw [hst'] at a1 a2 b1 b2
+    exact ⟨a1.trans b1.symm, a2.trans b2.symm⟩
+  have hcf' := hcf β n
+  rw [hst'] at hcf'
+  obtain ⟨h1, h2⟩ := Step.det_of_exec hcf' hind hs
+  obtain ⟨b1, b2⟩ := hex default β n
+  rw [hst'] at b1 b2
+  exact ⟨h1.trans b1, β, n, Config.relocValid_of_geometryKept hgeo hv, h2.trans b2⟩
+
+theorem RelocRunE.reach {k0 : AllocId} :
+    ∀ (N : Nat) (c : Config), RelocRunE k0 N c → (finalRun N c).isRunningB = false →
+      ∀ β n, c.relocValid k0 β → ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
+        ∃ j, j ≤ N ∧ tr = traceOf j c ∧ ∃ β' n', x.erase = (relocCfg k0 β' n' (finalRun j c)).erase
+  | 0, c, _, hfin, β, n, _, tr, x, hs => by
+    have hst : ∀ st, relocCfg k0 β n c ≠ .running st := by
+      intro st h
+      have := relocCfg_isRunningB k0 β n c
+      rw [h] at this; simp only [finalRun] at hfin; rw [hfin] at this; simp [Config.isRunningB] at this
+    obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs hst
+    exact ⟨0, Nat.le_refl _, rfl, β, n, rfl⟩
+  | N + 1, c, ⟨_, hstep, hrest⟩, hfin, β, n, hv, tr, x, hs => by
+    cases hs with
+    | refl => exact ⟨0, Nat.zero_le _, rfl, β, n, rfl⟩
+    | step h1 hs' =>
+      rename_i y ev tr'
+      obtain ⟨rfl, β', n', hv', hy⟩ := hstep β n hv ev y h1
+      cases hc1 : (succCfg c).isRunningB with
+      | true =>
+        obtain ⟨st1, hst1⟩ : ∃ st1, succCfg c = .running st1 := by
+          cases h : succCfg c <;> simp_all [Config.isRunningB]
+        have hyeq : y = relocCfg k0 β' n' (succCfg c) := by
+          rw [hst1] at hy ⊢; exact Config.eq_of_erase_running hy
+        subst hyeq
+        obtain ⟨j, hj, htr, β'', n'', hx⟩ := RelocRunE.reach N (succCfg c) hrest hfin β' n' hv' tr' x hs'
+        refine ⟨j + 1, by omega, by simp only [traceOf, htr], β'', n'', ?_⟩
+        simpa only [finalRun] using hx
+      | false =>
+        have hd : (relocCfg k0 β' n' (succCfg c)).isRunningB = false := by
+          rw [relocCfg_isRunningB]; exact hc1
+        obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs' (Config.not_running_of_erase hy hd)
+        exact ⟨1, by omega, by simp [traceOf], β', n', by simpa only [finalRun] using hy⟩
+
+theorem RelocRunE.running_before {k0 : AllocId} :
+    ∀ (N : Nat) (c : Config), RelocRunE k0 N c → ∀ j, j < N → (finalRun j c).isRunningB = true
+  | 0, _, _, j, hj => absurd hj (Nat.not_lt_zero _)
+  | N + 1, c, ⟨h1, _, hrest⟩, j, hj => by
+    cases j with
+    | zero => exact h1
+    | succ j => exact RelocRunE.running_before N (succCfg c) hrest j (by omega)
+
+/-- Every run of every valid relocation of a certified run ending in `halted v m` cannot abort and
+terminates only with the run's trace and (a relocation of) its value. -/
+theorem RelocRunE.outcomes {k0 : AllocId} {N : Nat} {c : Config} {v : RegisterValue} {m : MemoryState}
+    (hrun : RelocRunE k0 N c) (hfin : finalRun N c = .halted v m)
+    (β : AllocId → Nat) (n : Nat) (hv : c.relocValid k0 β) :
+    ¬ CanAbort (relocCfg k0 β n c) ∧
+    ∀ tr ret mem, Terminates (relocCfg k0 β n c) tr ret mem →
+      tr = traceOf N c ∧ ∃ β', ret = relocV m.objects k0 β' v := by
+  have hfinR : (finalRun N c).isRunningB = false := by rw [hfin]; rfl
+  have hshape : ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
+      ((∃ st, x = .running st) ∨ (tr = traceOf N c ∧ ∃ β' n', x = relocCfg k0 β' n' (.halted v m))) := by
+    intro tr x hs
+    obtain ⟨j, hj, htr, β', n', hx⟩ := RelocRunE.reach N c hrun hfinR β n hv tr x hs
+    rcases Nat.lt_or_eq_of_le hj with hlt | rfl
+    · have hr := RelocRunE.running_before N c hrun j hlt
+      obtain ⟨st, hst⟩ : ∃ st, finalRun j c = .running st := by
+        cases h : finalRun j c <;> simp_all [Config.isRunningB]
+      rw [hst] at hx
+      exact Or.inl ⟨_, Config.eq_of_erase_running hx⟩
+    · rw [hfin] at hx
+      exact Or.inr ⟨htr, β', n', Config.eq_of_erase_halted hx⟩
+  refine ⟨?_, ?_⟩
+  · rintro (⟨tr, msg, hs⟩ | ⟨tr, err, hs⟩)
+    · rcases hshape tr _ hs with ⟨st, h⟩ | ⟨_, _, _, h⟩ <;> cases h
+    · rcases hshape tr _ hs with ⟨st, h⟩ | ⟨_, _, _, h⟩ <;> cases h
+  · intro tr ret mem hs
+    rcases hshape tr _ hs with ⟨st, h⟩ | ⟨htr, β', n', h⟩
+    · cases h
+    · simp only [relocCfg, Config.halted.injEq] at h
+      exact ⟨htr, β', h.1⟩
+
+mutual
+/-- `true` only if no injection relates the event lists (decided by evaluation). -/
+def traceNotRefinesB : List TraceEvent → List TraceEvent → Bool
+  | [], [] => false
+  | eX :: rX, eY :: rY => eventNotRefinesB eX eY || traceNotRefinesB rX rY
+  | _, _ => true
+def eventNotRefinesB : TraceEvent → TraceEvent → Bool
+  | .externalCall nX aX, .externalCall nY aY => nX != nY || notRefinesListB aX aY
+  | .externalCall .., _ | _, .externalCall .. => true
+  | _, _ => false
+end
+
+theorem not_traceRefinedBy_of_traceNotRefinesB :
+    ∀ (tX tY : List TraceEvent), traceNotRefinesB tX tY = true →
+      ∀ inj, ¬ Trace.IsRefinedBy inj tX tY
+  | [], [], h, _, _ => by simp [traceNotRefinesB] at h
+  | [], _ :: _, _, _, hr => by simp [Trace.IsRefinedBy] at hr
+  | _ :: _, [], _, _, hr => by simp [Trace.IsRefinedBy] at hr
+  | eX :: rX, eY :: rY, h, inj, hr => by
+    simp only [traceNotRefinesB, Bool.or_eq_true] at h
+    simp only [Trace.IsRefinedBy] at hr
+    rcases h with h | h
+    · obtain ⟨hev, _⟩ := hr
+      cases eX with
+      | externalCall nX aX =>
+        cases eY with
+        | externalCall nY aY =>
+          simp only [eventNotRefinesB, Bool.or_eq_true, bne_iff_ne, ne_eq] at h
+          simp only [TraceEvent.IsRefinedBy] at hev
+          rcases h with h | h
+          · exact h hev.1
+          · exact not_isRefinedByList_of_notRefinesListB aX aY h inj hev.2
+        | _ => simp [TraceEvent.IsRefinedBy] at hev
+      | _ => cases eY <;> simp_all [eventNotRefinesB, TraceEvent.IsRefinedBy]
+    · exact not_traceRefinedBy_of_traceNotRefinesB rX rY h inj hr.2
+
+/-- **Refutation by behaviours**: the target terminates with `(trY, vY)`; no run of the source (a
+certified relocated run) aborts or terminates with a refinement of it. -/
+theorem Config.IsRefinedBy.not_of_relocRunE {callerIds : List AllocId} {k0 : AllocId}
+    {N : Nat} {cX cY : Config} {v vY : RegisterValue} {m mY : MemoryState} {trY : List TraceEvent}
+    {n0 : Nat}
+    (hrun : RelocRunE k0 N cX) (hfin : finalRun N cX = .halted v m)
+    (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
+    (hfix : ∀ β, relocV m.objects k0 β v = v)
+    (hT : Terminates cY trY vY mY)
+    (hne : traceNotRefinesB (traceOf N cX) trY = true ∨ notRefinesB v vY = true) :
+    ¬ Config.IsRefinedBy callerIds cX cY := by
+  obtain ⟨hab, hterm⟩ := RelocRunE.outcomes hrun hfin (fun _ => 0) n0 hv
+  rw [hid] at hab hterm
+  rintro (h | ⟨_, hT', _⟩)
+  · exact hab h
+  · obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hT' trY vY mY hT
+    obtain ⟨rfl, β', rfl⟩ := hterm trX retX memX htX
+    rw [hfix] at hret
+    rcases hne with h | h
+    · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
+    · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
+
+/-- An aborting target against a source certified by a relocated run (with events) that halts. -/
+theorem Config.IsRefinedBy.not_of_relocRunE_abort {callerIds : List AllocId} {k0 : AllocId}
+    {N : Nat} {cX cY : Config} {v : RegisterValue} {m : MemoryState} {n0 : Nat}
+    (hrun : RelocRunE k0 N cX) (hfin : finalRun N cX = .halted v m)
+    (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
+    (hY : CanAbort cY) :
+    ¬ Config.IsRefinedBy callerIds cX cY := by
+  obtain ⟨hab, _⟩ := RelocRunE.outcomes hrun hfin (fun _ => 0) n0 hv
+  rw [hid] at hab
+  rintro (h | ⟨hno, _, _⟩)
+  · exact hab h
+  · exact hno hY
 
 end LeanNanoLlvm.Refinement

@@ -139,7 +139,7 @@ theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
       (initCallConfig .modern .default64LE {} ∅ ∅ y args)) :
     ¬ (x ⊒ y) := by
   intro h
-  exact hnot (h.2 {} args MemoryState.empty_wf hargs)
+  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs)
 
 /-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by one well-formed argument list on
 empty memory. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
@@ -151,7 +151,7 @@ theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST
       (initCallConfig env.cfg env.dl {} env.fns env.decls y args)) :
     ¬ Definition.IsRefinedByIn env x y := by
   intro h
-  exact hnot (h.2 {} args MemoryState.empty_wf hargs)
+  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs)
 
 /-- `sdiv`/`udiv`/`srem`/`urem` division-by-zero or signed overflow immediately aborts. -/
 theorem Step.intBinaryOp_ub_canAbort {st frame callers iid op ty e1 e2 rest v1 v2 msg}
