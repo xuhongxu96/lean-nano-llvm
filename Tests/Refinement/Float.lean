@@ -34,14 +34,7 @@ theorem fneg_fneg_is_refined_by_id : fnegFnegDef ⊒ idFloatDef := by
   llvm_refine
 
 private theorem handleDenormal_ieee (x : IEEEFloat FloatFormat.single) (b1 b2 : Bool) :
-    handleDenormal .ieee b1 b2 x = x := by
-  unfold handleDenormal
-  by_cases h1 : (!x.isSubnormal) = true
-  · rw [if_pos h1]
-  · rw [if_neg h1]
-    by_cases h2 : (b1 && b2) = true
-    · rw [if_pos h2]
-    · rw [if_neg h2]
+    handleDenormal .ieee b1 b2 x = x := rfl
 
 private theorem evalFloatBinary_fadd_refines_nnan (va vb : FloatW .float) (o : OracleState) :
     ∃ (rt rs : FloatW .float) (o1 o2 : OracleState),

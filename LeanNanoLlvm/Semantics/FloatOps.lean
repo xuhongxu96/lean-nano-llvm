@@ -23,12 +23,14 @@ abbrev FloatW (ft : FloatType) := PoisonOr (IEEEFloat ft.format)
 
 def handleDenormal {fmt : FloatFormat} (mode : DenormalModeKind) (isInput : Bool)
     (preserveInputChoice : Bool) (x : IEEEFloat fmt) : IEEEFloat fmt :=
-  if !x.isSubnormal then x
-  else if isInput && preserveInputChoice then x
-  else match mode with
-    | .positiveZero => IEEEFloat.zero fmt false
-    | .preserveSign => IEEEFloat.zero fmt x.sign
-    | .ieee         => x
+  -- `ieee` first: then the result does not depend on the (possibly undetermined) input choice, so
+  -- a step on a denormal under `ieee` evaluates to one result for every oracle
+  match mode with
+  | .ieee => x
+  | .positiveZero =>
+    if !x.isSubnormal then x else if isInput && preserveInputChoice then x else IEEEFloat.zero fmt false
+  | .preserveSign =>
+    if !x.isSubnormal then x else if isInput && preserveInputChoice then x else IEEEFloat.zero fmt x.sign
 
 /-- Apply Fast-Math Flags (`nnan`, `ninf`, `nsz`) to a scalar float (matches `llubi::handleFMFFlags`). -/
 def handleFMF {fmt : FloatFormat} (fmf : FastMathFlags) (isInput : Bool)
@@ -343,10 +345,7 @@ def evalFloatUnaryOp {ft : FloatType} (op : FloatUnaryOp) (v : FloatW ft) (o : O
   split
   · rfl
   · show handleDenormal .ieee true (o.oracle o.index % 2 == 1) x = x
-    unfold handleDenormal
-    split
-    · rfl
-    · split <;> rfl
+    rfl
 
 @[simp] theorem nanPropagate_not_nan {fmt : FloatFormat} (m : NaNPropagationMode) (r : IEEEFloat fmt)
     (ins : List (IEEEFloat fmt)) (o : OracleState) (h : r.isNaN = false) :

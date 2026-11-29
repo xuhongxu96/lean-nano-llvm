@@ -141,6 +141,18 @@ theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
   intro h
   exact hnot (h.2 {} args MemoryState.empty_wf hargs)
 
+/-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by one well-formed argument list on
+empty memory. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
+theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST.Definition}
+    (args : List RegisterValue)
+    (hargs : Semantics.Definition.ArgValuesWellFormed x args)
+    (hnot : ¬ Config.IsRefinedBy ({} : MemoryState).allocIds
+      (initCallConfig env.cfg env.dl {} env.fns env.decls x args)
+      (initCallConfig env.cfg env.dl {} env.fns env.decls y args)) :
+    ¬ Definition.IsRefinedByIn env x y := by
+  intro h
+  exact hnot (h.2 {} args MemoryState.empty_wf hargs)
+
 /-- `sdiv`/`udiv`/`srem`/`urem` division-by-zero or signed overflow immediately aborts. -/
 theorem Step.intBinaryOp_ub_canAbort {st frame callers iid op ty e1 e2 rest v1 v2 msg}
     (hf : st.frames = frame :: callers)
@@ -781,5 +793,153 @@ theorem CanAbort.of_runCfg (fuel : Nat) {c : Config} (hwf : Config.WellFormed c)
 theorem Terminates.of_runCfg (fuel : Nat) {c : Config} {v : RegisterValue} (hwf : Config.WellFormed c)
     (htr : runTrace fuel c = []) (h : (runCfg fuel c).haltedVal? = some v) :
     ∃ m, Terminates c [] v m := Terminates.of_runSteps fuel default hwf htr h
+
+/-- The interpreter run for any oracle: every oracle's run is a behaviour (`runSteps_sound`), so the
+target may be run with whichever oracle exhibits a behaviour the source lacks. -/
+def runCfgO (o : OracleState) (fuel : Nat) (c : Config) : Config := (runSteps fuel o c).2.1
+def runTraceO (o : OracleState) (fuel : Nat) (c : Config) : List TraceEvent := (runSteps fuel o c).1
+
+theorem CanAbort.of_runCfgO (o : OracleState) (fuel : Nat) {c : Config} (hwf : Config.WellFormed c)
+    (h : (runCfgO o fuel c).isAbortB = true) : CanAbort c := CanAbort.of_runSteps fuel o hwf h
+
+theorem Terminates.of_runCfgO (o : OracleState) (fuel : Nat) {c : Config} {v : RegisterValue}
+    (hwf : Config.WellFormed c) (htr : runTraceO o fuel c = [])
+    (h : (runCfgO o fuel c).haltedVal? = some v) :
+    ∃ m, Terminates c [] v m := Terminates.of_runSteps fuel o hwf htr h
+
+/-- The returned value of a halted configuration (for naming it in a certificate without quoting). -/
+def _root_.LeanNanoLlvm.Semantics.Config.haltedVal! : Config → RegisterValue
+  | .halted v _ => v
+  | _ => .void
+
+mutual
+/-- `true` only if no memory injection relates the values (decided by evaluation): different
+shapes, a defined value against poison, different integers, floats or addresses. Pointer
+provenance and bytes are not compared (`false`, no conclusion). -/
+def notRefinesB : RegisterValue → RegisterValue → Bool
+  | .bv wx vx, .bv wy vy =>
+    !(wx == wy) ||
+    match vx, vy with
+    | .value a, .value b => a.toNat != b.toNat
+    | .value _, .poison => true
+    | .poison, _ => false
+  | .float ftx fx, .float fty fy =>
+    !(ftx == fty) ||
+    match fx, fy with
+    | .value a, .value b => a.bits.toNat != b.bits.toNat
+    | .value _, .poison => true
+    | .poison, _ => false
+  | .ptr asx px, .ptr asy py =>
+    !(asx == asy) ||
+    match px, py with
+    | .value a, .value b => a.addrWidth != b.addrWidth || a.addr.toNat != b.addr.toNat
+    | .value _, .poison => true
+    | .poison, _ => false
+  | .vector tx esx, .vector ty esy => !(decide (tx = ty)) || notRefinesListB esx esy
+  | .array tx esx, .array ty esy => !(decide (tx = ty)) || notRefinesListB esx esy
+  | .struct px tsx fsx, .struct py tsy fsy =>
+    !(px == py) || !(decide (tsx = tsy)) || notRefinesListB fsx fsy
+  | .void, .void => false
+  | .byte _ _, .byte _ _ => false
+  | _, _ => true
+def notRefinesListB : List RegisterValue → List RegisterValue → Bool
+  | [], [] => false
+  | x :: xs, y :: ys => notRefinesB x y || notRefinesListB xs ys
+  | _, _ => true
+end
+
+mutual
+theorem not_isRefinedBy_of_notRefinesB : ∀ (vX vY : RegisterValue), notRefinesB vX vY = true →
+    ∀ inj, ¬ RegisterValue.IsRefinedBy inj vX vY
+  | .bv wx vx, .bv wy vy, h, inj, hr => by
+    cases vx using PoisonOr.casesOn' <;> cases vy using PoisonOr.casesOn' <;>
+      simp_all [notRefinesB, RegisterValue.IsRefinedBy]
+    all_goals first
+      | (obtain ⟨rfl, rfl⟩ := hr; simp_all)
+      | skip
+  | .float fx a, .float fy b, h, inj, hr => by
+    cases a using PoisonOr.casesOn' <;> cases b using PoisonOr.casesOn' <;>
+      simp_all [notRefinesB, RegisterValue.IsRefinedBy]
+    all_goals first
+      | (obtain ⟨rfl, rfl⟩ := hr; simp_all)
+      | skip
+  | .ptr asx px, .ptr asy py, h, inj, hr => by
+    cases px using PoisonOr.casesOn' <;> cases py using PoisonOr.casesOn' <;>
+      simp_all [notRefinesB, RegisterValue.IsRefinedBy, Pointer.IsRefinedBy]
+    all_goals first
+      | (rename_i a b
+         obtain ⟨_, ⟨hw, ha⟩, _⟩ := hr
+         obtain ⟨pa, wa, xa⟩ := a; obtain ⟨pb, wb, xb⟩ := b
+         simp only at hw ha h
+         subst hw; subst ha; simp_all)
+      | skip
+  | .vector tx esx, .vector ty esy, h, inj, hr => by
+    simp only [notRefinesB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [RegisterValue.IsRefinedBy] at hr
+    rcases h with h | h
+    · exact absurd hr.1 (by simpa using h)
+    · exact not_isRefinedByList_of_notRefinesListB esx esy h inj hr.2
+  | .array tx esx, .array ty esy, h, inj, hr => by
+    simp only [notRefinesB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [RegisterValue.IsRefinedBy] at hr
+    rcases h with h | h
+    · exact absurd hr.1 (by simpa using h)
+    · exact not_isRefinedByList_of_notRefinesListB esx esy h inj hr.2
+  | .struct px tsx fsx, .struct py tsy fsy, h, inj, hr => by
+    simp only [notRefinesB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [RegisterValue.IsRefinedBy] at hr
+    rcases h with (h | h) | h
+    · exact absurd hr.1 (ne_of_beq_false h)
+    · exact absurd hr.2.1 (by simpa using h)
+    · exact not_isRefinedByList_of_notRefinesListB fsx fsy h inj hr.2.2
+  | .void, .void, h, _, _ => by simp [notRefinesB] at h
+  | .byte _ _, .byte _ _, h, _, _ => by simp [notRefinesB] at h
+  | .bv _ _, .byte _ _, _, _, hr | .bv _ _, .float _ _, _, _, hr | .bv _ _, .ptr _ _, _, _, hr
+  | .bv _ _, .vector _ _, _, _, hr | .bv _ _, .array _ _, _, _, hr | .bv _ _, .struct _ _ _, _, _, hr
+  | .bv _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .byte _ _, .bv _ _, _, _, hr | .byte _ _, .float _ _, _, _, hr | .byte _ _, .ptr _ _, _, _, hr
+  | .byte _ _, .vector _ _, _, _, hr | .byte _ _, .array _ _, _, _, hr | .byte _ _, .struct _ _ _, _, _, hr
+  | .byte _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .float _ _, .bv _ _, _, _, hr | .float _ _, .byte _ _, _, _, hr | .float _ _, .ptr _ _, _, _, hr
+  | .float _ _, .vector _ _, _, _, hr | .float _ _, .array _ _, _, _, hr | .float _ _, .struct _ _ _, _, _, hr
+  | .float _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .ptr _ _, .bv _ _, _, _, hr | .ptr _ _, .byte _ _, _, _, hr | .ptr _ _, .float _ _, _, _, hr
+  | .ptr _ _, .vector _ _, _, _, hr | .ptr _ _, .array _ _, _, _, hr | .ptr _ _, .struct _ _ _, _, _, hr
+  | .ptr _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .vector _ _, .bv _ _, _, _, hr | .vector _ _, .byte _ _, _, _, hr | .vector _ _, .float _ _, _, _, hr
+  | .vector _ _, .ptr _ _, _, _, hr | .vector _ _, .array _ _, _, _, hr | .vector _ _, .struct _ _ _, _, _, hr
+  | .vector _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .array _ _, .bv _ _, _, _, hr | .array _ _, .byte _ _, _, _, hr | .array _ _, .float _ _, _, _, hr
+  | .array _ _, .ptr _ _, _, _, hr | .array _ _, .vector _ _, _, _, hr | .array _ _, .struct _ _ _, _, _, hr
+  | .array _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .struct _ _ _, .bv _ _, _, _, hr | .struct _ _ _, .byte _ _, _, _, hr | .struct _ _ _, .float _ _, _, _, hr
+  | .struct _ _ _, .ptr _ _, _, _, hr | .struct _ _ _, .vector _ _, _, _, hr | .struct _ _ _, .array _ _, _, _, hr
+  | .struct _ _ _, .void, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+  | .void, .bv _ _, _, _, hr | .void, .byte _ _, _, _, hr | .void, .float _ _, _, _, hr
+  | .void, .ptr _ _, _, _, hr | .void, .vector _ _, _, _, hr | .void, .array _ _, _, _, hr
+  | .void, .struct _ _ _, _, _, hr => by simp [RegisterValue.IsRefinedBy] at hr
+theorem not_isRefinedByList_of_notRefinesListB : ∀ (xs ys : List RegisterValue),
+    notRefinesListB xs ys = true → ∀ inj, ¬ RegisterValue.IsRefinedByList inj xs ys
+  | [], [], h, _, _ => by simp [notRefinesListB] at h
+  | x :: xs, y :: ys, h, inj, hr => by
+    simp only [notRefinesListB, Bool.or_eq_true] at h
+    simp only [RegisterValue.IsRefinedByList] at hr
+    rcases h with h | h
+    · exact not_isRefinedBy_of_notRefinesB x y h inj hr.1
+    · exact not_isRefinedByList_of_notRefinesListB xs ys h inj hr.2
+  | [], _ :: _, _, _, hr => by simp [RegisterValue.IsRefinedByList] at hr
+  | _ :: _, [], _, _, hr => by simp [RegisterValue.IsRefinedByList] at hr
+end
+
+/-- The oracles a refutation tries for the target's choices (`undef`, `freeze`, NaN payloads, ...):
+the default, all ones, all bits set, then linear-congruential streams. Kernel-reducible. -/
+def searchOracle : Nat → OracleState
+  | 0 => default
+  | 1 => { oracle := NondetOracle.const 1 }
+  | 2 => { oracle := NondetOracle.const (2 ^ 64 - 1) }
+  | i + 3 => { oracle := fun n => (6364136223846793005 * (n + 7919 * (i + 1)) + 1442695040888963407) % 2 ^ 64 }
+
+/-- How many of the `searchOracle` candidates a refutation tries. -/
+def searchOracleCount : Nat := 8
 
 end LeanNanoLlvm.Refinement

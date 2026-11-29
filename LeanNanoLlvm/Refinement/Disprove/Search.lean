@@ -27,6 +27,8 @@ off by default). -/
 structure SearchBudget where
   heartbeats : Nat
   deadlineMs? : Option Nat := none
+  /-- The refinement's environment (configuration, data layout, module). -/
+  env : RefinementEnv := {}
 
 /-- Why a search stopped without a witness. -/
 inductive SearchStop where
@@ -160,8 +162,8 @@ private def chunkSteps : Nat := 64
 steps; `none` if the budget ran out first. -/
 private def runForSearch (b : SearchBudget) (defn : AST.Definition) (args : List RegisterValue) :
     SearchM (Option Config) := do
-  let cfg : SemanticsConfig := .modern
-  let mut c := initCallConfig cfg .default64LE {} ∅ ∅ defn args
+  let cfg := b.env.cfg
+  let mut c := initCallConfig cfg b.env.dl {} b.env.fns b.env.decls defn args
   let mut done := 0
   let mut o : OracleState := default
   for _ in [:cfg.maxSteps / chunkSteps + 1] do

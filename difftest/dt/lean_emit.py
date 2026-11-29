@@ -18,7 +18,9 @@ each attempt is timed and fails in isolation:
 
 ``src ⊒ tgt`` is ``Definition.IsRefinedByWith .modern .default64LE``: no ``undef`` and
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
-is ``--disable-undef-input``.
+is ``--disable-undef-input``. A pair whose functions contain ``undef`` uses
+``src ⊒[SemanticsConfig.withUndef] tgt`` instead (``undef`` is a nondeterministic value, as in
+Alive2); on programs without ``undef`` the two relations coincide.
 """
 
 from __future__ import annotations
@@ -96,6 +98,16 @@ def witness_term(cex: list[dict[str, Any]]) -> str | None:
     return "[" + ", ".join(terms) + "]"
 
 
+_UNDEF = re.compile(r"\bundef\b")
+
+
+def refinement_relation(src_txt: str, tgt_txt: str) -> str:
+    """``⊒``, or ``⊒[SemanticsConfig.withUndef]`` when either function mentions ``undef``."""
+    if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
+        return "⊒[SemanticsConfig.withUndef]"
+    return "⊒"
+
+
 def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
                witness: str | None = None, name: str = "case") -> str | None:
     block = obligation_block(kind, src_mod, src_fn, tgt_mod, tgt_fn, witness, name)
@@ -105,16 +117,19 @@ def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
 def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
                      witness: str | None = None, name: str = "case") -> str | None:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
-    src = f"ll_def% {lean_string(standalone_function(src_mod, src_fn))} \"f\""
-    tgt = f"ll_def% {lean_string(standalone_function(tgt_mod, tgt_fn))} \"f\""
+    src_txt = standalone_function(src_mod, src_fn)
+    tgt_txt = standalone_function(tgt_mod, tgt_fn)
+    src = f"ll_def% {lean_string(src_txt)} \"f\""
+    tgt = f"ll_def% {lean_string(tgt_txt)} \"f\""
+    rel = refinement_relation(src_txt, tgt_txt)
     if kind == "prove":
-        stmt, tac = f"{src} ⊒\n  {tgt}", PROVE_SCRIPT
+        stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_SCRIPT
     elif kind == "disprove-witness":
         if witness is None:
             return None
-        stmt, tac = f"¬ ({src} ⊒\n  {tgt})", f"llvm_disprove {witness}"
+        stmt, tac = f"¬ ({src} {rel}\n  {tgt})", f"llvm_disprove {witness}"
     elif kind == "disprove-search":
-        stmt, tac = f"¬ ({src} ⊒\n  {tgt})", "llvm_disprove"
+        stmt, tac = f"¬ ({src} {rel}\n  {tgt})", "llvm_disprove"
     else:
         raise ValueError(kind)
     return f"\ntheorem {name} :\n  {stmt} := by\n  {tac}\n\n#print axioms {name}\n"

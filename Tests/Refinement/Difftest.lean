@@ -454,4 +454,60 @@ example : True := by
     ]) := by llvm_disprove
   trivial
 
+/-! ### `undef`, other oracles, any return type
+
+`⊒[SemanticsConfig.withUndef]` makes `undef` a nondeterministic value (Alive2's model; the campaign
+uses it for pairs that mention `undef`). A target choice is existential: the refutation runs the
+target with whichever candidate oracle (`searchOracle`) exhibits a behaviour the source lacks. -/
+
+/-- Case `0019f0c0dcdd22da`: with the default oracle the target's `undef` is 0 and the target
+returns what the source does; with another oracle it returns 1, which the source cannot. -/
+example : ¬ ([llvm-definition|
+      define i1 @f(i4 %x) {
+      entry:
+        %s = ashr exact i4 %x, 1
+        %c = icmp slt i4 %s, 0
+        ret i1 %c
+      }
+    ] ⊒[SemanticsConfig.withUndef] [llvm-definition|
+      define i1 @f(i4 %x) {
+      entry:
+        %s = ashr exact i4 %x, 1
+        %c = icmp slt i4 %s, undef
+        ret i1 %c
+      }
+    ]) := by llvm_disprove [.bv 4 (.value 0#4)]
+
+/-- Case `002c816abcfcbb47`: `fcmp` of a denormal under the default (`ieee`) denormal mode makes no
+choice (the input is never flushed), so the source is certified by execution. -/
+example : ¬ ([llvm-definition|
+      define i1 @f(float %x) {
+      entry:
+        %cmp1 = fcmp olt float %x, 0x3800000000000000
+        %cmp2 = fcmp ogt float %x, 0xB800000000000000
+        %cond = and i1 %cmp1, %cmp2
+        ret i1 %cond
+      }
+    ] ⊒ [llvm-definition|
+      define i1 @f(float %x) {
+      entry:
+        ret i1 poison
+      }
+    ]) := by llvm_disprove [.float .float (.value (IEEEFloat.ofNatBits 3))]
+
+/-- A vector result (compared by `notRefinesB`, no quoting). -/
+example : ¬ ([llvm-definition|
+      define <2 x i8> @f(<2 x i8> %x) {
+      entry:
+        %y = add <2 x i8> %x, <i8 1, i8 1>
+        ret <2 x i8> %y
+      }
+    ] ⊒ [llvm-definition|
+      define <2 x i8> @f(<2 x i8> %x) {
+      entry:
+        %y = add <2 x i8> %x, <i8 1, i8 2>
+        ret <2 x i8> %y
+      }
+    ]) := by llvm_disprove [.vector (.int 8) [.bv 8 (.value 0#8), .bv 8 (.value 0#8)]]
+
 end LeanNanoLlvm.Tests.Refinement.Difftest

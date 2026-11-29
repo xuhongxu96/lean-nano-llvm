@@ -79,11 +79,12 @@ private def parseDisproveCfgs (cfgs : Array (TSyntax ``disproveCfg)) : Nat × Op
 
 private def runDisproveSearch (stx : Syntax) (hbBudget : Nat) (timeoutMs? : Option Nat)
     (suggest : Bool) : TacticM Unit := do
-  let (srcExpr, tgtExpr) ← extractNotDefRefines
+  let (envE, srcExpr, tgtExpr) ← extractNotDefRefines
+  let env ← evalEnv envE
   let srcDef ← evalDef srcExpr
   let tgtDef ← evalDef tgtExpr
   let deadline? ← timeoutMs?.mapM fun ms => return (← IO.monoMsNow) + ms
-  match ← findCounterexample srcDef tgtDef ⟨hbBudget, deadline?⟩ with
+  match ← findCounterexample srcDef tgtDef { heartbeats := hbBudget, deadlineMs? := deadline?, env } with
   | .error .exhausted =>
     throwError "llvm_disprove: no counterexample among the candidates searched"
   | .error .heartbeats =>
