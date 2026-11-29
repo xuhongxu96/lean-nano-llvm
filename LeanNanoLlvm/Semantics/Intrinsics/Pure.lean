@@ -1,6 +1,7 @@
 import LeanNanoLlvm.AST.AST
 import LeanNanoLlvm.AST.DataLayout
 import LeanNanoLlvm.Semantics.Operations
+import LeanNanoLlvm.Semantics.Intrinsics.Math
 import LeanNanoLlvm.Util.Text
 
 /-!
@@ -448,6 +449,9 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
         if b == 0 then .error (.immediateUB "Assume on false or poison condition.") else .ok (.void, o)
       | [.bv 1 .poison] => .error (.immediateUB "The value poison violates noundef attribute.")
       | _ => .error (.staticError "llvm.assume expects i1 argument")
+  else if isMathIntrinsic name then
+    -- libm functions, correctly rounded (`Intrinsics/Math.lean`)
+    some (evalMathIntrinsic cfg name retTy fmf argVals o)
   else if name == "llvm.donothing" || name == "llvm.experimental.noalias.scope.decl" ||
           name == "llvm.inlineasm.noop" || name == "llvm.fake.use" || name == "llvm.sideeffect" ||
           strHasPrefix name "llvm.invariant.end" then

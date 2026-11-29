@@ -818,6 +818,12 @@ def parseExp : Nat → ParseM Exp
       -- Metadata operand like `!0` (used in e.g. `llvm.experimental.noalias.scope.decl(metadata !0)`)
       return .null
     | .bang =>
+      -- A metadata string `!"round.tonearest"` (operands of constrained FP intrinsics)
+      match ← peek with
+      | .strLit str =>
+        let _ ← bump
+        return (metadataStringExp? str).getD .null
+      | _ => pure ()
       -- Inline metadata node `!{...}`
       if ← tryEat .lbrace then
         let mut depth : Nat := 1
@@ -1445,7 +1451,7 @@ private def parseOtherInstruction (fuel : Nat) (isTail : Bool) (opTok : Tok) : P
         let _ ← bump
         isNoRet := true
       | .ident "nounwind" | .ident "readonly" | .ident "readnone" | .ident "willreturn"
-      | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "nobuiltin" =>
+      | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "nobuiltin" | .ident "strictfp" =>
         let _ ← bump; skipParenGroup fuel
       | _ => g2 := 0
     let callMd ← parseTrailingValueAttrs fuel
@@ -1627,7 +1633,7 @@ private def parseInvoke (fuel : Nat) (iid? : Option InstructionId) :
       if st.noReturnGrps.contains n then isNoRet := true
     | .ident "noreturn" => let _ ← bump; isNoRet := true
     | .ident "nounwind" | .ident "readonly" | .ident "readnone" | .ident "willreturn" | .ident "nobuiltin"
-    | .ident "memory" | .ident "convergent" | .ident "cold" => let _ ← bump; skipParenGroup fuel
+    | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "strictfp" => let _ ← bump; skipParenGroup fuel
     | _ => gA := 0
   expectIdent "to" "invoke to"
   expectIdent "label" "invoke normal label"
@@ -1851,7 +1857,7 @@ private def skipFnAttrs (fuel : Nat) :
     | .ident "alwaysinline" | .ident "noinline" | .ident "optnone" | .ident "optsize"
     | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "hot"
     | .ident "nofree" | .ident "nosync" | .ident "uwtable" | .ident "ssp"
-    | .ident "speculatable" | .ident "mustprogress"
+    | .ident "speculatable" | .ident "mustprogress" | .ident "strictfp"
     | .ident "argmemonly" | .ident "inaccessiblememonly" | .ident "presplitcoroutine" =>
       let _ ← bump
       skipParenGroup fuel

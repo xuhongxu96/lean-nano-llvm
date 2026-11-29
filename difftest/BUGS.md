@@ -166,6 +166,8 @@ against LangRef semantics; these are Alive2's.
 | Id | Limitation |
 |---|---|
 | M2 | `vscale` is one fixed machine parameter (`SemanticsConfig.vscale`, 4), not quantified (A4). |
+| M3 | libm intrinsics (`llvm.sin`, `llvm.exp`, `llvm.pow`, ...) are a correctly rounded libm (`LeanNanoLlvm.MathLib`): one deterministic function, where LangRef says "the libm function" (implementation-defined accuracy) and Alive2 leaves them uninterpreted. A pair Alive2 refutes with arbitrary values of such a call may hold for the correctly rounded functions. `afn` makes the result any value; `llvm.powi` is the correctly rounded value or compiler-rt's square-and-multiply. |
+| M4 | The dynamic rounding mode is one environment parameter (`SemanticsConfig.roundingMode`, round to nearest), not quantified, and there is no `fesetround`: a constrained intrinsic with another static rounding mode is UB ("does not match the actual rounding mode", LangRef), where Alive2 assumes the static mode. Floating-point exception flags are not modelled, so `fpexcept.*` does not change a value. |
 
 ## Retracted candidates
 

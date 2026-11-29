@@ -454,6 +454,25 @@ deriving Repr
 
 abbrev TypedExp := LlvmType × Exp
 
+/-- The metadata strings that are operands of constrained floating-point intrinsics
+(`metadata !"round.tonearest"`, `metadata !"fpexcept.strict"`, `metadata !"oeq"`). Metadata
+operands are represented as `ptr` values (`!N` and `!{...}` as `null`); such a string is the
+constant pointer `inttoptr (i64 (k + 1) to ptr)`, `k` its index here, which the intrinsics
+decode (`metadataStringOf?`). -/
+def metadataStrings : List String :=
+  ["round.dynamic", "round.tonearest", "round.downward", "round.upward", "round.towardzero",
+   "round.tonearestaway", "fpexcept.ignore", "fpexcept.maytrap", "fpexcept.strict",
+   "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno",
+   "true", "false"]
+
+/-- The operand a metadata string stands for (see `metadataStrings`); `none` for other strings. -/
+def metadataStringExp? (s : String) : Option Exp :=
+  (metadataStrings.idxOf? s).map fun k => .convConst .inttoptr (.int 64) (.int (k + 1)) (.ptr 0)
+
+/-- The metadata string a pointer address stands for. -/
+def metadataStringOf? (addr : Nat) : Option String :=
+  if addr == 0 then none else metadataStrings[addr - 1]?
+
 /-- Call-site properties that are not operands: the `tail`/`musttail` marker and the calling
 convention (`""` is the default `ccc`). -/
 structure CallSiteInfo where

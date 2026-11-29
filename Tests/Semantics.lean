@@ -4,6 +4,7 @@ import Tests.Semantics.Undef
 import Tests.Semantics.UB
 import Tests.Semantics.Memory
 import Tests.Semantics.Float
+import Tests.Semantics.MathLib
 import Tests.Semantics.ControlFlow
 import Tests.Semantics.Traces
 import Tests.Semantics.Extended

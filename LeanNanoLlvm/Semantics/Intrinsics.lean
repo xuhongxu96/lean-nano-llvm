@@ -6,6 +6,7 @@ import LeanNanoLlvm.Semantics.Intrinsics.Alloc
 import LeanNanoLlvm.Semantics.Intrinsics.Pure
 import LeanNanoLlvm.Semantics.Intrinsics.Libc
 import LeanNanoLlvm.Semantics.Intrinsics.VectorMemory
+import LeanNanoLlvm.Semantics.Intrinsics.Constrained
 
 /-!
 # Intrinsic and libcall dispatch
@@ -86,6 +87,8 @@ def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : 
     some <| match argVals with
       | dst :: val :: len :: _ => (execMemSetPure mem dst val len).map (fun m' => (.void, m', o))
       | _ => .error (.staticError "llvm.memset requires at least 3 arguments")
+  else if strHasPrefix name "llvm.experimental.constrained." then
+    some ((evalConstrainedIntrinsic dl cfg mem name retTy fmf argVals o).map fun (v, o') => (v, mem, o'))
   else
     match evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
     | some r => some (r.map fun (v, o') => (v, mem, o'))
@@ -161,6 +164,12 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
               | error e => rw [ht] at h; cases h
               | ok m1 => rw [ht] at h; cases h; exact execMemSetPure_preserves_wf hwf ht
           · rw [if_neg h5] at h
+            by_cases hcs : strHasPrefix name "llvm.experimental.constrained." = true
+            · rw [if_pos hcs] at h
+              cases hc : evalConstrainedIntrinsic dl cfg mem name retTy fmf argVals o with
+              | error e => rw [hc] at h; cases h
+              | ok r => rw [hc] at h; cases h; exact hwf
+            rw [if_neg hcs] at h
             cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
             | some r =>
               rw [hvr] at h
@@ -229,6 +238,7 @@ theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals
   obtain ⟨hc5, h⟩ := ite_some_eq_none h; rw [if_neg hc5]
   obtain ⟨hc6, h⟩ := ite_some_eq_none h; rw [if_neg hc6]
   obtain ⟨hc7, h⟩ := ite_some_eq_none h; rw [if_neg hc7]
+  obtain ⟨hc8, h⟩ := ite_some_eq_none h; rw [if_neg hc8]
   cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
   | some r => simp [hvr] at h
   | none =>

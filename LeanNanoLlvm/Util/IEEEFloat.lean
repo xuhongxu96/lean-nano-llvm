@@ -609,7 +609,7 @@ private def natSqrtAux (n : Nat) : Nat → Nat → Nat → Nat
     if cand * cand ≤ n then natSqrtAux n k cand (bit >>> 1)
     else natSqrtAux n k res (bit >>> 1)
 
-private def natSqrt (n : Nat) : Nat :=
+def natSqrt (n : Nat) : Nat :=
   if n == 0 then 0
   else
     let halfBits := Nat.log2 n / 2
