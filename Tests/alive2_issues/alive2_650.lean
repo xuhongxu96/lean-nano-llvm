@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` leaves
-goals about external calls with pointer arguments. -/
-def alive2_650_claim : Prop :=
-  ll_refines% "define void @src(ptr %p) {
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_650 :
+    ll_refines% "define void @src(ptr %p) {
   %call = call ptr @g1(ptr %p)
   call void @g2(ptr %call)
   ret void
@@ -28,6 +28,7 @@ define void @tgt(ptr %p) {
   call void @g2(ptr %call)
   ret void
 }
-"
+" := by
+  llvm_refine
 
 end LeanNanoLlvm.Tests.Alive2Issues

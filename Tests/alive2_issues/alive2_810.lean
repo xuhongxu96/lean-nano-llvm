@@ -4,17 +4,19 @@ import LeanNanoLlvm.Refinement.LlText
 /-!
 # Alive2 issue #810: False negative with compare of GEPs
 
-<https://github.com/AliveToolkit/alive2/issues/810>: gep beyond the object compared with its end.
+<https://github.com/AliveToolkit/alive2/issues/810>: gep beyond the object compared with its end (the claim is reversed, see below).
 -/
 
 namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): the
-refutation cannot yet choose an allocation address. -/
+/-- Contrary to the issue, `@tgt` refines `@src` (as Alive2 answers): an object may end at the top
+of the address space (`base + size < 2 ^ 64`), so `%arr` may be placed at `2 ^ 64 - 4`, where
+`%gep.2 = %arr + 4` wraps to `0` and `%c` is `false`, `@tgt`'s result. Not yet decided
+(`llvm_refine`): the proof needs `@src`'s allocation chosen at the top of the address space. -/
 def alive2_810_claim : Prop :=
-  ¬ ll_refines% "define i1 @src() {
+  ll_refines% "define i1 @src() {
 entry:
   %arr = alloca [3 x i8]
   %upper = getelementptr inbounds [3 x i8], ptr %arr, i64 0, i64 3

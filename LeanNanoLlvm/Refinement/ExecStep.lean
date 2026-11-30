@@ -58,6 +58,109 @@ theorem TraceEvent.isRefinedBy_self_of_ptrFree {e : TraceEvent} (h : e.ptrFree =
   | externalCall n args => exact ⟨rfl, RegisterValue.isRefinedByList_self_of_ptrFree inj args h⟩
   | _ => simp [TraceEvent.ptrFree] at h
 
+/-! ## Events that refine themselves on the objects they point into
+
+An event's values may point into objects (`ptrIds`: the allocation ids of their provenances,
+including pointer fragments in bytes). Under an injection that is the identity on those objects,
+the event refines itself. After an external event, the objects it exposes are shared with the
+environment, so the refinement goes on with them among the caller's (`of_event_step_escape`). -/
+
+/-- The allocation ids a provenance refers to. -/
+def Provenance.ids : Provenance → List AllocId
+  | .nullary => []
+  | .concrete a => [a]
+  | .wildcard _ k _ => k.toList
+
+theorem Provenance.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ {p : Provenance}, (∀ a ∈ p.ids, inj.map a = some a) → Provenance.IsRefinedBy inj p p
+  | .nullary, _ => trivial
+  | .concrete a, h => h a (by simp [Provenance.ids])
+  | .wildcard _ none _, _ => trivial
+  | .wildcard _ (some a) _, h => h a (by simp [Provenance.ids])
+
+/-- The allocation ids of a bit's pointer fragment. -/
+def MemBit.ids : MemBit → List AllocId
+  | .concrete _ (some (p, _)) => p.ids
+  | _ => []
+
+theorem MemBit.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ {b : MemBit}, (∀ a ∈ b.ids, inj.map a = some a) → MemBit.IsRefinedBy inj b b
+  | .poison, _ => trivial
+  | .undef, _ => trivial
+  | .concrete _ none, _ => ⟨rfl, trivial⟩
+  | .concrete _ (some (p, _)), h => ⟨rfl, rfl, Provenance.isRefinedBy_self_of_idOn h⟩
+
+/-- The allocation ids of a byte's pointer fragments. -/
+def MemByte.ids (b : MemByte) : List AllocId :=
+  (List.range 8).flatMap fun i => (b.getBit i).ids
+
+theorem MemByte.isRefinedBy_self_of_idOn {inj : MemoryInjection} {b : MemByte}
+    (h : ∀ a ∈ b.ids, inj.map a = some a) : MemByte.IsRefinedBy inj b b := by
+  intro i hi
+  exact MemBit.isRefinedBy_self_of_idOn fun a ha =>
+    h a (List.mem_flatMap.mpr ⟨i, List.mem_range.mpr hi, ha⟩)
+
+theorem isRefinedByBits_self_of_idOn {inj : MemoryInjection} :
+    ∀ {bs : List MemBit}, (∀ b ∈ bs, ∀ a ∈ b.ids, inj.map a = some a) →
+      RegisterValue.IsRefinedByBits inj bs bs
+  | [], _ => trivial
+  | b :: bs, h => ⟨MemBit.isRefinedBy_self_of_idOn (h b (by simp)),
+      isRefinedByBits_self_of_idOn fun b' hb' => h b' (by simp [hb'])⟩
+
+mutual
+/-- The allocation ids the value's pointers (and pointer fragments) refer to. -/
+def RegisterValue.ptrIds : RegisterValue → List AllocId
+  | .ptr _ (.value p) => p.prov.ids
+  | .byte _ bits => bits.flatMap MemBit.ids
+  | .vector _ es | .array _ es | .struct _ _ es => RegisterValue.ptrIdsList es
+  | _ => []
+def RegisterValue.ptrIdsList : List RegisterValue → List AllocId
+  | [] => []
+  | v :: vs => RegisterValue.ptrIds v ++ RegisterValue.ptrIdsList vs
+end
+
+mutual
+theorem RegisterValue.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ (v : RegisterValue), (∀ a ∈ v.ptrIds, inj.map a = some a) → RegisterValue.IsRefinedBy inj v v
+  | .bv w x, _ => by cases x using PoisonOr.casesOn' <;> simp [RegisterValue.IsRefinedBy]
+  | .float ft x, _ => by cases x using PoisonOr.casesOn' <;> simp [RegisterValue.IsRefinedBy]
+  | .void, _ => trivial
+  | .ptr as x, h => by
+    cases x using PoisonOr.casesOn' with
+    | poison => simp [RegisterValue.IsRefinedBy]
+    | value p =>
+      simp only [RegisterValue.IsRefinedBy, true_and]
+      exact ⟨⟨rfl, rfl⟩, Provenance.isRefinedBy_self_of_idOn (by simpa [RegisterValue.ptrIds] using h)⟩
+  | .byte w bits, h => ⟨rfl, isRefinedByBits_self_of_idOn fun b hb a ha =>
+      h a (by simp only [RegisterValue.ptrIds, List.mem_flatMap]; exact ⟨b, hb, ha⟩)⟩
+  | .vector t es, h => ⟨rfl, RegisterValue.isRefinedByList_self_of_idOn es (by simpa [RegisterValue.ptrIds] using h)⟩
+  | .array t es, h => ⟨rfl, RegisterValue.isRefinedByList_self_of_idOn es (by simpa [RegisterValue.ptrIds] using h)⟩
+  | .struct p ts es, h => ⟨rfl, rfl, RegisterValue.isRefinedByList_self_of_idOn es (by simpa [RegisterValue.ptrIds] using h)⟩
+theorem RegisterValue.isRefinedByList_self_of_idOn {inj : MemoryInjection} :
+    ∀ (vs : List RegisterValue), (∀ a ∈ RegisterValue.ptrIdsList vs, inj.map a = some a) →
+      RegisterValue.IsRefinedByList inj vs vs
+  | [], _ => trivial
+  | v :: vs, h =>
+    ⟨RegisterValue.isRefinedBy_self_of_idOn v fun a ha => h a (by simp [RegisterValue.ptrIdsList, ha]),
+     RegisterValue.isRefinedByList_self_of_idOn vs fun a ha => h a (by simp [RegisterValue.ptrIdsList, ha])⟩
+end
+
+/-- The allocation ids an event's values point into: the objects it exposes to the environment. -/
+def TraceEvent.ptrIds : TraceEvent → List AllocId
+  | .volatileLoad _ _ bs | .volatileStore _ _ bs => bs.toList.flatMap MemByte.ids
+  | .externalCall _ args => RegisterValue.ptrIdsList args
+
+theorem TraceEvent.isRefinedBy_self_of_idOn {inj : MemoryInjection} {e : TraceEvent}
+    (h : MemoryInjection.IdOn inj e.ptrIds) : TraceEvent.IsRefinedBy inj e e := by
+  cases e with
+  | externalCall n args => exact ⟨rfl, RegisterValue.isRefinedByList_self_of_idOn args h⟩
+  | volatileLoad as addr bs | volatileStore as addr bs =>
+    refine ⟨rfl, rfl, rfl, fun i hi => MemByte.isRefinedBy_self_of_idOn fun a ha => h a ?_⟩
+    simp only [TraceEvent.ptrIds, List.mem_flatMap]
+    refine ⟨_, ?_, ha⟩
+    simp only [Array.getD, dif_pos hi]
+    exact Array.getElem_mem_toList ..
+
 end LeanNanoLlvm.Semantics
 
 namespace LeanNanoLlvm.Refinement
@@ -183,6 +286,100 @@ theorem Config.IsRefinedBy.of_event_step_both {callerIds : List AllocId} {cX cX'
         rw [streamTake_succ, hT0']
         exact liftAb _ hab
 
+/-! ### Growing the caller's objects
+
+The relation over more caller objects (`ids'`) implies it over fewer: the injections it gives are
+the identity on more objects and it compares more of the final memory. -/
+
+theorem MemoryInjection.IdOn.mono_ids {inj : MemoryInjection} {ids ids' : List AllocId}
+    (h : inj.IdOn ids') (hsub : ∀ a ∈ ids, a ∈ ids') : inj.IdOn ids :=
+  fun a ha => h a (hsub a ha)
+
+theorem MemoryState.IsRefinedBy.mono_ids {inj : MemoryInjection} {ids ids' : List AllocId}
+    {mX mY : MemoryState} (h : MemoryState.IsRefinedBy inj ids' mX mY)
+    (hsub : ∀ a ∈ ids, a ∈ ids') : MemoryState.IsRefinedBy inj ids mX mY :=
+  fun a ha => h a (hsub a ha)
+
+theorem Config.AbortsBefore.mono_ids {ids ids' : List AllocId} {cX : Config} {t : List TraceEvent}
+    (h : Config.AbortsBefore ids' cX t) (hsub : ∀ a ∈ ids, a ∈ ids') :
+    Config.AbortsBefore ids cX t := by
+  obtain ⟨trX, p, q, inj, he, hid, hab, hr⟩ := h
+  exact ⟨trX, p, q, inj, he, MemoryInjection.IdOn.mono_ids hid hsub, hab, hr⟩
+
+/-- The event-step rule over more caller objects: both sides make the same event `e`, which
+refines itself under every injection that is the identity on `ids'` (a superset of `callerIds`),
+and the rest is refined relative to `ids'`. -/
+theorem Config.IsRefinedBy.of_event_step_sub {callerIds ids' : List AllocId} {cX cX' cY' : Config}
+    {stY : MachineState} {e : TraceEvent}
+    (hsub : ∀ a ∈ callerIds, a ∈ ids')
+    (hX : Step cX (some e) cX')
+    (hY : ∀ ev c', Step (.running stY) ev c' → ev = some e ∧ c'.erase = cY'.erase)
+    (he : ∀ inj, MemoryInjection.IdOn inj ids' → TraceEvent.IsRefinedBy inj e e)
+    (h : Config.IsRefinedBy ids' cX' cY') :
+    Config.IsRefinedBy callerIds cX (.running stY) := by
+  have liftAb : ∀ t, Config.AbortsBefore ids' cX' t → Config.AbortsBefore callerIds cX (e :: t) := by
+    rintro t ⟨trX, p, q, inj, rfl, hid, hab, hr⟩
+    exact ⟨e :: trX, e :: p, q, inj, rfl, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using AbortsAfter.of_step hX hab,
+      ⟨he inj hid, hr⟩⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro t hab
+    obtain ⟨ev, c', t', hs, hab', rfl⟩ := hab.running_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases AbortsAfter.of_erase hce hab' with h1 | h1
+    · simpa using liftAb t' (h.1 t' h1)
+    · simpa using (liftAb [] (h.1 [] h1)).append t'
+  · intro t r m hT
+    cases hT with
+    | step hs hrest =>
+      obtain ⟨rfl, hce⟩ := hY _ _ hs
+      rcases h.2.1 _ r m (Terminates.of_erase hce hrest) with
+        ⟨trX, rX, mX, inj, hid, hTX, htr, hv, hm⟩ | hab
+      · left
+        exact ⟨e :: trX, rX, mX, inj, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using StarStep.step hX hTX,
+          ⟨he inj hid, htr⟩, hv, MemoryState.IsRefinedBy.mono_ids hm hsub⟩
+      · right; simpa using liftAb _ hab
+  · intro t hd
+    obtain ⟨ev, c', t', hs, hd', rfl⟩ := hd.running_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases h.2.2.1 t' (DivergesAfter.of_erase hce hd') with ⟨trX, inj, hid, hdX, htr⟩ | hab
+    · left
+      exact ⟨e :: trX, inj, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using DivergesAfter.of_step hX hdX,
+        ⟨he inj hid, htr⟩⟩
+    · right; simpa using liftAb t' hab
+  · intro T hr
+    obtain ⟨ev, c', hs, hcase⟩ := hr.step_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases hcase with ⟨h0, _⟩ | ⟨hT0, hr'⟩
+    · cases h0
+    · have hT0' : T 0 = e := (Option.some.inj hT0).symm
+      rcases h.2.2.2 _ (Reacts.of_erase hce hr') with ⟨TX, hrX, hst⟩ | ⟨n, hab⟩
+      · left
+        refine ⟨streamCons e TX, Reacts.of_step_event hX hrX, ?_⟩
+        intro n
+        cases n with
+        | zero => exact ⟨.id, MemoryInjection.id_idOn _, trivial⟩
+        | succ n =>
+          obtain ⟨inj, hid, htr⟩ := hst n
+          refine ⟨inj, MemoryInjection.IdOn.mono_ids hid hsub, ?_⟩
+          rw [streamTake_succ, streamTake_succ, hT0']
+          exact ⟨he inj hid, htr⟩
+      · right
+        refine ⟨n + 1, ?_⟩
+        rw [streamTake_succ, hT0']
+        exact liftAb _ hab
+
+/-- The event-step rule for any event: after it, the objects it exposes (`e.ptrIds`) are shared
+with the environment, and the rest is refined with them among the caller's objects. -/
+theorem Config.IsRefinedBy.of_event_step_escape {callerIds : List AllocId} {cX cX' cY' : Config}
+    {stY : MachineState} {e : TraceEvent}
+    (hX : Step cX (some e) cX')
+    (hY : ∀ ev c', Step (.running stY) ev c' → ev = some e ∧ c'.erase = cY'.erase)
+    (h : Config.IsRefinedBy (callerIds ++ e.ptrIds) cX' cY') :
+    Config.IsRefinedBy callerIds cX (.running stY) :=
+  Config.IsRefinedBy.of_event_step_sub (fun a ha => List.mem_append_left _ ha) hX hY
+    (fun _ hid => TraceEvent.isRefinedBy_self_of_idOn
+      (MemoryInjection.IdOn.mono_ids hid fun a ha => List.mem_append_right _ ha)) h
+
 /-- The same with both steps by the interpreter: the source's (default oracle), and the target's
 only step (choice-free, the same for every oracle), emitting the same event. -/
 theorem Config.IsRefinedBy.of_exec_event_both {callerIds : List AllocId} {stX stY : MachineState}
@@ -225,5 +422,30 @@ theorem Config.IsRefinedBy.of_exec_event_both_ptrFree {callerIds : List AllocId}
     Config.IsRefinedBy callerIds (.running stX) (.running stY) :=
   Config.IsRefinedBy.of_exec_event_both hwf hevX hcf hdet hevY
     (fun inj _ => TraceEvent.isRefinedBy_self_of_ptrFree hpf inj) h
+
+/-- `of_exec_event_both` for any event: the rest is refined with the objects the event exposes
+among the caller's (`of_event_step_escape`). -/
+theorem Config.IsRefinedBy.of_exec_event_both_escape {callerIds : List AllocId}
+    {stX stY : MachineState} {e : TraceEvent}
+    (hwf : Config.WellFormed (.running stX))
+    (hevX : (execStep default (.running stX)).1 = some e)
+    (hcf : (Config.running stY).nextChoiceFree = true)
+    (hdet : ∀ o, ((execStep o (.running stY)).1, (execStep o (.running stY)).2.1) =
+      ((execStep default (.running stY)).1, (execStep default (.running stY)).2.1))
+    (hevY : (execStep default (.running stY)).1 = some e)
+    (h : Config.WellFormed (execStep default (.running stX)).2.1 →
+      Config.IsRefinedBy (callerIds ++ e.ptrIds) (execStep default (.running stX)).2.1
+      (execStep default (.running stY)).2.1) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  have hs := execStep_sound (o := default) (ev := (execStep default (.running stX)).1)
+    (c' := (execStep default (.running stX)).2.1) (o' := (execStep default (.running stX)).2.2) hwf rfl
+  have hwf' := Step.preserves_wf hwf hs
+  rw [hevX] at hs
+  refine Config.IsRefinedBy.of_event_step_escape hs (fun ev c' hsY => ?_) (h hwf')
+  obtain ⟨o, hev', hce⟩ := Step.exec_complete hcf hsY
+  obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
+  rw [h1] at hev'
+  rw [h2] at hce
+  exact ⟨by rw [← hev']; exact hevY, hce.symm⟩
 
 end LeanNanoLlvm.Refinement

@@ -893,10 +893,11 @@ private def stepByExec (which : String) : TacticM Bool := do
         let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]
         let ev ← withTransparency .default <| whnf (← mkAppM ``Prod.fst #[ex])
         unless ev.isAppOfArity ``Option.some 2 do throwError "stepByExec: the source emits no event"
+        -- any event: the objects it exposes join the caller's for the rest (`…_escape`)
         let lem ← mkConstWithFreshMVarLevels
-          `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_both_ptrFree
+          `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_both_escape
         let gs ← g.apply lem
-        -- the goals: hwf, hevX (`… = some ?e`), hcf, hdet, hevY, hpf, the continuation
+        -- the goals: hwf, hevX (`… = some ?e`), hcf, hdet, hevY, the continuation
         let hwf := gs.head!
         try hwf.assumption
         catch _ =>
@@ -917,7 +918,7 @@ private def stepByExec (which : String) : TacticM Bool := do
     if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
       IO.eprintln s!"stepByExec {which}: goals {← (← getGoals).mapM fun g => g.getTag}"
     -- the side conditions come first, in order; the continuation is the last goal
-    let n := if which == "left" then 1 else if which == "event" then 5 else 3
+    let n := if which == "left" then 1 else if which == "event" then 4 else 3
     let gs ← getGoals
     if gs.length < n + 1 then throwError "stepByExec: unexpected goals"
     for g in gs.take n do closeByKernelRfl g

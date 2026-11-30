@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` runs
-out of heartbeats on these calls. -/
-def alive2_832_claim : Prop :=
-  ll_refines% "define ptr @src(i8 %arg) {
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_832 :
+    ll_refines% "define ptr @src(i8 %arg) {
 bb:
   %tmp = icmp ne i8 %arg, 0
   br i1 %tmp, label %bb1, label %bb3
@@ -54,6 +54,7 @@ bb5:
 
 declare ptr @f()
 declare ptr @h(ptr)
-"
+" := by
+  llvm_refine
 
 end LeanNanoLlvm.Tests.Alive2Issues
