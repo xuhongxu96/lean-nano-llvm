@@ -682,17 +682,9 @@ private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Op
   | some e => return if e.hasFVar && !e.hasMVar then some e else none
   | none => return none
 
-/-- When a `condBr` is stuck because its condition is a symbolic `i1` value `e`, case-split on
-    `e = 0#1 ∨ e = 1#1`, rewrite `e` in the goal so the branch can be taken, and keep the case as
-    a named hypothesis (normalized from `BitVec.ofBool b = _` to a statement about `b`). -/
-private def trySplitBranchValue (actX actY : NextAction) (side : ForallSide := {}) : TacticM Bool := do
-  let isCondBr : NextAction → Bool
-    | .term nm => nm == ``AST.Terminator.condBr
-    | _ => false
-  let mut e? : Option Expr := none
-  if isCondBr actX then e? ← condBrValue? true
-  if e?.isNone && isCondBr actY then e? ← condBrValue? false side
-  let some e := e? | return false
+/-- Case-split the goal on a symbolic `BitVec 1` value `e` (`e = 0#1 ∨ e = 1#1`), rewriting `e` in
+the goal so the step that depends on it can evaluate, and keeping the case as a named hypothesis. -/
+private def splitOnBit1 (e : Expr) : TacticM Bool := do
   let s ← saveState
   try
     let g0 ← getMainGoal
@@ -732,6 +724,20 @@ private def trySplitBranchValue (actX actY : NextAction) (side : ForallSide := {
   catch _ =>
     restoreState s
     return false
+
+
+/-- When a `condBr` is stuck because its condition is a symbolic `i1` value `e`, case-split on
+    `e = 0#1 ∨ e = 1#1`, rewrite `e` in the goal so the branch can be taken, and keep the case as
+    a named hypothesis (normalized from `BitVec.ofBool b = _` to a statement about `b`). -/
+private def trySplitBranchValue (actX actY : NextAction) (side : ForallSide := {}) : TacticM Bool := do
+  let isCondBr : NextAction → Bool
+    | .term nm => nm == ``AST.Terminator.condBr
+    | _ => false
+  let mut e? : Option Expr := none
+  if isCondBr actX then e? ← condBrValue? true
+  if e?.isNone && isCondBr actY then e? ← condBrValue? false side
+  let some e := e? | return false
+  splitOnBit1 e
 
 /-- Handle nondeterministic `freeze` on `.poison` (peeling target via `of_freeze_poison_right` first,
     then matching source via `freeze_bv_poison_step`). -/
@@ -800,6 +806,10 @@ private partial def deepWhnfSpine (e : Expr) (depth : Nat) : MetaM Expr := do
     out := out.set! i (← deepWhnfSpine args[i]! (depth - 1))
   return mkAppN f out
 
+/-- Whether the interpreter fallback took a step in the current `llvm_symexec` (only such runs
+can leave a goal outside the goal list; see the safety net at the end of `llvm_symexec`). -/
+initialize execFallbackUsed : IO.Ref Bool ← IO.mkRef false
+
 /-- Make a successor computed by the interpreter visible: replace `(execStep default c).2.1` in
 the goal by its weak head normal form (a `Config` constructor; its fields stay as they are). -/
 private def revealExecSuccessor : TacticM Unit := do
@@ -863,7 +873,7 @@ private def stepByExec (which : String) : TacticM Bool := do
     match which with
     | "left" =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_left
-      evalStep (← `(tactic| refine $l:ident (by assumption) ?_ ?_))
+      evalStep (← `(tactic| refine $l:ident (by first | assumption | exact hwfMem) ?_ ?_))
     | "right" =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_right
       evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
@@ -882,7 +892,10 @@ private def stepByExec (which : String) : TacticM Bool := do
         let gs ← g.apply lem
         -- the goals: hwf, hevX (`… = some ?e`), hcf, hdet, hevY, hpf, the continuation
         let hwf := gs.head!
-        hwf.assumption
+        try hwf.assumption
+        catch _ =>
+          let some d := (← getLCtx).findFromUserName? `hwfMem | throwError "stepByExec: no hwfMem"
+          hwf.assign d.toExpr
         let hevX := gs[1]!
         let hevTy ← instantiateMVars (← hevX.getType)
         let rhs := hevTy.getArg! 2
@@ -904,7 +917,12 @@ private def stepByExec (which : String) : TacticM Bool := do
     for g in gs.take n do closeByKernelRfl g
     setGoals (gs.drop n)
     revealExecSuccessor
+    -- the source's successor is well formed (for its next interpreter step)
+    if which == "left" || which == "event" then
+      let nm := (← getMainDecl).lctx.getUnusedName `hwf_exec
+      evalStep (← `(tactic| intro $(mkIdent nm):ident))
     simpAfterStep
+    execFallbackUsed.set true
     if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then IO.eprintln s!"stepByExec {which}: ok"
     return true
   catch e =>
@@ -1003,6 +1021,19 @@ private def stepAvoids (act : NextAction) : TacticM Bool := do
     if ← trySplitOneBoolBv then return true
     trySplitIte
 
+/-- A stuck step that depends on a symbolic `i1` value already computed (e.g. `llvm.assume` of a
+comparison): split on the first such value stored in the goal, `.bv 1 (.value b)` with `b`
+mentioning variables, so the step can evaluate in each case. -/
+private def trySplitStoredBit1 : TacticM Bool := do
+  if (← IO.getEnv "LNL_SYMEXEC_NO_BIT1").isSome then return false
+  let tgt ← instantiateMVars (← getMainTarget)
+  let isBit1Val (x : Expr) : Bool :=
+    x.isAppOfArity ``PoisonOr.value 2 && (x.getArg! 0).isAppOfArity ``BitVec 1 &&
+      ((x.getArg! 0).getArg! 0) == mkNatLit 1 && (x.getArg! 1).hasFVar &&
+      !(x.getArg! 1).isFVar && !(x.getArg! 1).hasMVar
+  let some v := tgt.find? isBit1Val | return false
+  splitOnBit1 (v.getArg! 1)
+
 /-- The last resorts when no step lemma and no split applies: the generic interpreter step on the
 source, then on the target; failing both, split a symbolic value into poison or a value, which may
 let the interpreter step evaluate next time. -/
@@ -1025,7 +1056,9 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
       return true
   -- both sides emit an event (an external call): stepped together
   if isStep actX && isStep actY && (← stepByExec "event") then return true
-  if isStep actX || isStep actY then return ← trySplitOnePoisonOr
+  if isStep actX || isStep actY then
+    if ← trySplitOnePoisonOr then return true
+    return ← trySplitStoredBit1
   return false
 
 /-- Fuel-bounded symbolic execution loop on all open `Config.IsRefinedBy` goals. -/
@@ -1132,14 +1165,25 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
     and nondeterministic `freeze`, closes `.ub` / `unreachable` / `condBr poison` / `switch poison`
     goals immediately, and reduces `.halted` vs `.halted` to `RegisterValue.IsRefinedBy .id retX retY`. -/
 elab "llvm_symexec" : tactic => do
+  let before := (← getMCtx).decls
+  let outer ← execFallbackUsed.get
+  execFallbackUsed.set false
   symexecLoop 128
-  if (← IO.getEnv "LNL_SYMEXEC_LOST").isSome then
-    let goals ← getGoals
-    let mctx ← getMCtx
-    for (m, d) in mctx.decls do
-      if !(← m.isAssigned) && !(← m.isDelayedAssigned) && !goals.contains m then
-        if (← instantiateMVars d.type).isAppOf ``Config.IsRefinedBy then
-          IO.eprintln s!"LOST goal {d.userName} kind={repr d.kind}"
+  let used ← execFallbackUsed.get
+  execFallbackUsed.set (outer || used)
+  -- A refinement goal created by the run that is neither solved nor among the goals (dropped by
+  -- a step that replaced the goal list) is put back, so it is reported as an unsolved goal.
+  let goals ← getGoals
+  let mut lost : List MVarId := []
+  if used then
+    for (m, d) in (← getMCtx).decls do
+      if before.contains m || goals.contains m then continue
+      if !d.kind.isSyntheticOpaque then continue
+      if (← m.isAssigned) || (← m.isDelayedAssigned) then continue
+      if (← instantiateMVars d.type).isAppOf ``Config.IsRefinedBy then
+        if (← IO.getEnv "LNL_SYMEXEC_LOST").isSome then IO.eprintln s!"LOST goal {d.userName}"
+        lost := lost ++ [m]
+  unless lost.isEmpty do setGoals (goals ++ lost)
   if (← IO.getEnv "LNL_SYMEXEC_STUCK").isSome then
     let desc : NextAction → String
       | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {(n.componentsRev.headD .anonymous).toString}"

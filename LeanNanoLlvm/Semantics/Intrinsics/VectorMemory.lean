@@ -612,22 +612,24 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
     (h : evalVecMemWrite? dl cfg mem name argVals argAttrs = some (.ok mem')) :
     MemoryState.WellFormed mem' := by
   unfold evalVecMemWrite? at h
-  split at h
-  · injection h with h; split at h
+  by_cases hc0 : (strHasPrefix name "llvm.masked.store" || strHasPrefix name "llvm.masked.compressstore") = true
+  · rw [if_pos hc0] at h; injection h with h; split at h
     · dsimp only at h; split at h
       · cases h
       · cases hc : collectMaskedWrites dl _ _ _ _ _ _ _ _ with
         | error e => rw [hc] at h; cases h
         | ok ws => rw [hc] at h; exact execStoreList_preserves_wf hwf h
     · cases h
-  · split at h
-    · injection h with h; split at h
+  · rw [if_neg hc0] at h
+    by_cases hc1 : (strHasPrefix name "llvm.masked.scatter") = true
+    · rw [if_pos hc1] at h; injection h with h; split at h
       · cases hc : collectScatterWrites _ _ _ _ _ with
         | error e => rw [hc] at h; cases h
         | ok ws => rw [hc] at h; exact execStoreList_preserves_wf hwf h
       · cases h
-    · split at h
-      · injection h with h; split at h
+    · rw [if_neg hc1] at h
+      by_cases hc2 : (strHasPrefix name "llvm.vp.store") = true
+      · rw [if_pos hc2] at h; injection h with h; split at h
         · dsimp only at h; split at h
           · cases h
           · cases hc : collectMaskedWrites dl _ _ _ _ _ _ _ _ with
@@ -635,8 +637,9 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
             | ok ws => rw [hc] at h; exact execStoreList_preserves_wf hwf h
         · cases h
         · cases h
-      · split at h
-        · injection h with h; split at h
+      · rw [if_neg hc2] at h
+        by_cases hc3 : (strHasPrefix name "llvm.vp.scatter") = true
+        · rw [if_pos hc3] at h; injection h with h; split at h
           · dsimp only at h; split at h
             · cases h
             · cases hc : collectScatterWrites _ _ _ _ _ with
@@ -644,8 +647,9 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
               | ok ws => rw [hc] at h; exact execStoreList_preserves_wf hwf h
           · cases h
           · cases h
-        · split at h
-          · injection h with h; split at h
+        · rw [if_neg hc3] at h
+          by_cases hc4 : (strHasPrefix name "llvm.experimental.vp.strided.store") = true
+          · rw [if_pos hc4] at h; injection h with h; split at h
             · dsimp only at h; split at h
               · cases h
               · split at h
@@ -653,8 +657,9 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
                 · exact execStoreList_preserves_wf hwf h
             · cases h
             · cases h
-          · split at h
-            · injection h with h; split at h
+          · rw [if_neg hc4] at h
+            by_cases hc5 : (strHasPrefix name "llvm.matrix.column.major.store") = true
+            · rw [if_pos hc5] at h; injection h with h; split at h
               · dsimp only at h; split at h
                 · cases h
                 · split at h
@@ -667,13 +672,14 @@ theorem evalVecMemWrite?_preserves_wf {dl cfg mem name argVals argAttrs mem'}
               · cases h
               · cases h
               · cases h
-            · split at h
-              · injection h with h; split at h
+            · rw [if_neg hc5] at h
+              by_cases hc6 : (strHasPrefix name "llvm.experimental.vector.histogram.") = true
+              · rw [if_pos hc6] at h; injection h with h; split at h
                 · dsimp only at h
                   cases hc : evalVecMemWrite?.collectPtrs _ _ _ _ _ with
                   | error e => rw [hc] at h; cases h
                   | ok ps => rw [hc] at h; exact execHistogramLoop_preserves_wf hwf h
                 · cases h
-              · cases h
+              · rw [if_neg hc6] at h; cases h
 
 end LeanNanoLlvm.Semantics

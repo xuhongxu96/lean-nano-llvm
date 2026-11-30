@@ -80,16 +80,19 @@ theorem Config.IsRefinedBy.of_erase_right {callerIds : List AllocId} {cX cY cY0 
   · intro T hr
     exact h.2.2.2 T (Reacts.of_erase he hr)
 
-/-- The source's step by the interpreter (default oracle), when it is silent. -/
+/-- The source's step by the interpreter (default oracle), when it is silent. The successor's
+memory is well formed again (`Step.preserves_wf`), for the source's next step. -/
 theorem Config.IsRefinedBy.of_exec_left {callerIds : List AllocId} {st : MachineState} {cY : Config}
-    (hwf : MemoryState.WellFormed st.memory)
+    (hwf : Config.WellFormed (.running st))
     (hev : (execStep default (.running st)).1 = none)
-    (h : Config.IsRefinedBy callerIds (execStep default (.running st)).2.1 cY) :
+    (h : Config.WellFormed (execStep default (.running st)).2.1 →
+      Config.IsRefinedBy callerIds (execStep default (.running st)).2.1 cY) :
     Config.IsRefinedBy callerIds (.running st) cY := by
   have hs := execStep_sound (o := default) (ev := (execStep default (.running st)).1)
     (c' := (execStep default (.running st)).2.1) (o' := (execStep default (.running st)).2.2) hwf rfl
+  have hwf' := Step.preserves_wf hwf hs
   rw [hev] at hs
-  exact Config.IsRefinedBy.of_step_left hs h
+  exact Config.IsRefinedBy.of_step_left hs (h hwf')
 
 /-- The target's only step: choice-free, the same for every oracle. -/
 theorem Config.IsRefinedBy.of_exec_right {callerIds : List AllocId} {cX : Config} {st : MachineState}
@@ -184,20 +187,22 @@ theorem Config.IsRefinedBy.of_event_step_both {callerIds : List AllocId} {cX cX'
 only step (choice-free, the same for every oracle), emitting the same event. -/
 theorem Config.IsRefinedBy.of_exec_event_both {callerIds : List AllocId} {stX stY : MachineState}
     {e : TraceEvent}
-    (hwf : MemoryState.WellFormed stX.memory)
+    (hwf : Config.WellFormed (.running stX))
     (hevX : (execStep default (.running stX)).1 = some e)
     (hcf : (Config.running stY).nextChoiceFree = true)
     (hdet : ∀ o, ((execStep o (.running stY)).1, (execStep o (.running stY)).2.1) =
       ((execStep default (.running stY)).1, (execStep default (.running stY)).2.1))
     (hevY : (execStep default (.running stY)).1 = some e)
     (he : ∀ inj, MemoryInjection.IdOn inj callerIds → TraceEvent.IsRefinedBy inj e e)
-    (h : Config.IsRefinedBy callerIds (execStep default (.running stX)).2.1
+    (h : Config.WellFormed (execStep default (.running stX)).2.1 →
+      Config.IsRefinedBy callerIds (execStep default (.running stX)).2.1
       (execStep default (.running stY)).2.1) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
   have hs := execStep_sound (o := default) (ev := (execStep default (.running stX)).1)
     (c' := (execStep default (.running stX)).2.1) (o' := (execStep default (.running stX)).2.2) hwf rfl
+  have hwf' := Step.preserves_wf hwf hs
   rw [hevX] at hs
-  refine Config.IsRefinedBy.of_event_step_both hs (fun ev c' hsY => ?_) he h
+  refine Config.IsRefinedBy.of_event_step_both hs (fun ev c' hsY => ?_) he (h hwf')
   obtain ⟨o, hev', hce⟩ := Step.exec_complete hcf hsY
   obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
   rw [h1] at hev'
@@ -207,14 +212,15 @@ theorem Config.IsRefinedBy.of_exec_event_both {callerIds : List AllocId} {stX st
 /-- `of_exec_event_both` for an event without pointers. -/
 theorem Config.IsRefinedBy.of_exec_event_both_ptrFree {callerIds : List AllocId}
     {stX stY : MachineState} {e : TraceEvent}
-    (hwf : MemoryState.WellFormed stX.memory)
+    (hwf : Config.WellFormed (.running stX))
     (hevX : (execStep default (.running stX)).1 = some e)
     (hcf : (Config.running stY).nextChoiceFree = true)
     (hdet : ∀ o, ((execStep o (.running stY)).1, (execStep o (.running stY)).2.1) =
       ((execStep default (.running stY)).1, (execStep default (.running stY)).2.1))
     (hevY : (execStep default (.running stY)).1 = some e)
     (hpf : e.ptrFree = true)
-    (h : Config.IsRefinedBy callerIds (execStep default (.running stX)).2.1
+    (h : Config.WellFormed (execStep default (.running stX)).2.1 →
+      Config.IsRefinedBy callerIds (execStep default (.running stX)).2.1
       (execStep default (.running stY)).2.1) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) :=
   Config.IsRefinedBy.of_exec_event_both hwf hevX hcf hdet hevY

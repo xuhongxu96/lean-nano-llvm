@@ -36,21 +36,36 @@ inductive MathFn where
   | pow | atan2 | powi | sincos | sincospi | modf | lrint | llrint | lround | llround
 deriving DecidableEq, Repr
 
-/-- Each intrinsic's name prefix, up to the type suffix (the dot keeps `llvm.exp.` from
-matching `llvm.exp2.f32`). Matched byte-wise (`strHasPrefix`), which keeps the dispatch cheap
-when the kernel evaluates it. -/
-def mathFnTable : List (String × MathFn) :=
-  [("llvm.sin.", .sin), ("llvm.cos.", .cos), ("llvm.tan.", .tan), ("llvm.asin.", .asin),
-   ("llvm.acos.", .acos), ("llvm.atan.", .atan), ("llvm.sinh.", .sinh), ("llvm.cosh.", .cosh),
-   ("llvm.tanh.", .tanh), ("llvm.exp.", .exp), ("llvm.exp2.", .exp2), ("llvm.exp10.", .exp10),
-   ("llvm.log.", .log), ("llvm.log2.", .log2), ("llvm.log10.", .log10), ("llvm.pow.", .pow),
-   ("llvm.atan2.", .atan2), ("llvm.powi.", .powi), ("llvm.sincos.", .sincos),
-   ("llvm.sincospi.", .sincospi), ("llvm.modf.", .modf), ("llvm.lrint.", .lrint),
-   ("llvm.llrint.", .llrint), ("llvm.lround.", .lround), ("llvm.llround.", .llround)]
-
-/-- The intrinsic of this file `name` names, if any. -/
+/-- The intrinsic of this file `name` names, if any: its name prefix up to the type suffix (the
+dot keeps `llvm.exp.` from matching `llvm.exp2.f32`), tested byte-wise (`strHasPrefix`), which
+keeps the dispatch cheap when the kernel evaluates it. -/
 def mathFn? (name : String) : Option MathFn :=
-  if strHasPrefix name "llvm." then (mathFnTable.find? fun (p, _) => strHasPrefix name p).map (·.2)
+  if !(strHasPrefix name "llvm.") then none
+  else if strHasPrefix name "llvm.sin." then some .sin
+  else if strHasPrefix name "llvm.cos." then some .cos
+  else if strHasPrefix name "llvm.tan." then some .tan
+  else if strHasPrefix name "llvm.asin." then some .asin
+  else if strHasPrefix name "llvm.acos." then some .acos
+  else if strHasPrefix name "llvm.atan." then some .atan
+  else if strHasPrefix name "llvm.sinh." then some .sinh
+  else if strHasPrefix name "llvm.cosh." then some .cosh
+  else if strHasPrefix name "llvm.tanh." then some .tanh
+  else if strHasPrefix name "llvm.exp." then some .exp
+  else if strHasPrefix name "llvm.exp2." then some .exp2
+  else if strHasPrefix name "llvm.exp10." then some .exp10
+  else if strHasPrefix name "llvm.log." then some .log
+  else if strHasPrefix name "llvm.log2." then some .log2
+  else if strHasPrefix name "llvm.log10." then some .log10
+  else if strHasPrefix name "llvm.pow." then some .pow
+  else if strHasPrefix name "llvm.atan2." then some .atan2
+  else if strHasPrefix name "llvm.powi." then some .powi
+  else if strHasPrefix name "llvm.sincos." then some .sincos
+  else if strHasPrefix name "llvm.sincospi." then some .sincospi
+  else if strHasPrefix name "llvm.modf." then some .modf
+  else if strHasPrefix name "llvm.lrint." then some .lrint
+  else if strHasPrefix name "llvm.llrint." then some .llrint
+  else if strHasPrefix name "llvm.lround." then some .lround
+  else if strHasPrefix name "llvm.llround." then some .llround
   else none
 
 /-- The one-operand libm functions. -/
