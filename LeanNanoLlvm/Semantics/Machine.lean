@@ -11,13 +11,48 @@ namespace LeanNanoLlvm.Semantics
 
 open AST
 
+/-! ### Objects values point into -/
+
+/-- The allocation ids a provenance refers to. -/
+def Provenance.ids : Provenance → List AllocId
+  | .nullary => []
+  | .concrete a => [a]
+  | .wildcard _ k _ => k.toList
+
+/-- The allocation ids of a bit's pointer fragment. -/
+def MemBit.ids : MemBit → List AllocId
+  | .concrete _ (some (p, _)) => p.ids
+  | _ => []
+
+/-- The allocation ids of a byte's pointer fragments. -/
+def MemByte.ids (b : MemByte) : List AllocId :=
+  (List.range 8).flatMap fun i => (b.getBit i).ids
+
+mutual
+/-- The allocation ids the value's pointers (and pointer fragments) refer to. -/
+def RegisterValue.ptrIds : RegisterValue → List AllocId
+  | .ptr _ (.value p) => p.prov.ids
+  | .byte _ bits => bits.flatMap MemBit.ids
+  | .vector _ es | .array _ es | .struct _ _ es => RegisterValue.ptrIdsList es
+  | _ => []
+def RegisterValue.ptrIdsList : List RegisterValue → List AllocId
+  | [] => []
+  | v :: vs => RegisterValue.ptrIds v ++ RegisterValue.ptrIdsList vs
+end
+
 /-! ### Observable Events & Trace Refinement -/
 
-/-- Observable machine events emitted by small-step transitions (volatile I/O, external calls). -/
+/-- What an external call can observe of memory: the contents of the objects it can reach
+(`MachineState.extSeen`), as `(object, bytes)`. -/
+abbrev Seen := List (AllocId × Array MemByte)
+
+/-- Observable machine events emitted by small-step transitions (volatile I/O, external calls).
+An external call carries what it can observe of memory (`seen`), so an environment may depend on
+it, and a refinement must preserve it. -/
 inductive TraceEvent : Type where
   | volatileLoad  (addrSpace : Nat) (addr : Nat) (bytes : Array MemByte)
   | volatileStore (addrSpace : Nat) (addr : Nat) (bytes : Array MemByte)
-  | externalCall  (name : String) (args : List RegisterValue)
+  | externalCall  (name : String) (args : List RegisterValue) (seen : Seen)
 deriving DecidableEq
 
 /-- Byte-array refinement under a `MemoryInjection` (equal length, pointwise `MemByte.IsRefinedBy`). -/
@@ -38,26 +73,55 @@ theorem ByteArrayIsRefinedBy.trans {f g : MemoryInjection} {b1 b2 b3 : Array Mem
     ByteArrayIsRefinedBy (f.comp g) b1 b3 :=
   ⟨h12.1.trans h23.1, fun i hi => MemByte.IsRefinedBy.trans (h12.2 i hi) (h23.2 i (by rw [← h12.1]; exact hi))⟩
 
+/-- What external calls observe, refined pointwise: related objects (`inj`), refined bytes. -/
+def SeenIsRefinedBy (inj : MemoryInjection) : Seen → Seen → Prop
+  | [], [] => True
+  | (aX, bX) :: rX, (aY, bY) :: rY =>
+    inj.map aX = some aY ∧ ByteArrayIsRefinedBy inj bX bY ∧ SeenIsRefinedBy inj rX rY
+  | _, _ => False
+
+theorem SeenIsRefinedBy.refl : ∀ (s : Seen), SeenIsRefinedBy .id s s
+  | [] => trivial
+  | (_, b) :: r => ⟨rfl, ByteArrayIsRefinedBy.refl b, SeenIsRefinedBy.refl r⟩
+
+theorem SeenIsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) :
+    ∀ {s1 s2 : Seen}, SeenIsRefinedBy f s1 s2 → SeenIsRefinedBy g s1 s2
+  | [], [], _ => trivial
+  | (_, _) :: _, (_, _) :: _, h => ⟨hext _ _ h.1, ByteArrayIsRefinedBy.mono hext h.2.1,
+      SeenIsRefinedBy.mono hext h.2.2⟩
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+theorem SeenIsRefinedBy.trans {f g : MemoryInjection} :
+    ∀ {s1 s2 s3 : Seen}, SeenIsRefinedBy f s1 s2 → SeenIsRefinedBy g s2 s3 →
+      SeenIsRefinedBy (f.comp g) s1 s3
+  | [], [], [], _, _ => trivial
+  | (_, _) :: _, (_, _) :: _, (_, _) :: _, h12, h23 =>
+    ⟨by simp [MemoryInjection.comp, h12.1, h23.1], ByteArrayIsRefinedBy.trans h12.2.1 h23.2.1,
+     SeenIsRefinedBy.trans h12.2.2 h23.2.2⟩
+  | [], [], _ :: _, _, h | _ :: _, _ :: _, [], _, h => False.elim h
+  | [], _ :: _, _, h, _ | _ :: _, [], _, h, _ => False.elim h
+
 /-- Observable event refinement under a `MemoryInjection`. -/
 def TraceEvent.IsRefinedBy (inj : MemoryInjection) : TraceEvent → TraceEvent → Prop
   | .volatileLoad asX addrX bsX, .volatileLoad asY addrY bsY =>
       asX = asY ∧ addrX = addrY ∧ ByteArrayIsRefinedBy inj bsX bsY
   | .volatileStore asX addrX bsX, .volatileStore asY addrY bsY =>
       asX = asY ∧ addrX = addrY ∧ ByteArrayIsRefinedBy inj bsX bsY
-  | .externalCall nX argsX, .externalCall nY argsY =>
-      nX = nY ∧ RegisterValue.IsRefinedByList inj argsX argsY
+  | .externalCall nX argsX seenX, .externalCall nY argsY seenY =>
+      nX = nY ∧ RegisterValue.IsRefinedByList inj argsX argsY ∧ SeenIsRefinedBy inj seenX seenY
   | _, _ => False
 
 theorem TraceEvent.IsRefinedBy.refl : ∀ (e : TraceEvent), TraceEvent.IsRefinedBy .id e e
   | .volatileLoad _ _ bs => ⟨rfl, rfl, ByteArrayIsRefinedBy.refl bs⟩
   | .volatileStore _ _ bs => ⟨rfl, rfl, ByteArrayIsRefinedBy.refl bs⟩
-  | .externalCall _ args => ⟨rfl, RegisterValue.IsRefinedByList.refl args⟩
+  | .externalCall _ args seen => ⟨rfl, RegisterValue.IsRefinedByList.refl args, SeenIsRefinedBy.refl seen⟩
 
 theorem TraceEvent.IsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) :
     ∀ {e1 e2 : TraceEvent}, TraceEvent.IsRefinedBy f e1 e2 → TraceEvent.IsRefinedBy g e1 e2
   | .volatileLoad _ _ _, .volatileLoad _ _ _, h => ⟨h.1, h.2.1, ByteArrayIsRefinedBy.mono hext h.2.2⟩
   | .volatileStore _ _ _, .volatileStore _ _ _, h => ⟨h.1, h.2.1, ByteArrayIsRefinedBy.mono hext h.2.2⟩
-  | .externalCall _ _, .externalCall _ _, h => ⟨h.1, RegisterValue.IsRefinedByList.mono hext h.2⟩
+  | .externalCall _ _ _, .externalCall _ _ _, h =>
+    ⟨h.1, RegisterValue.IsRefinedByList.mono hext h.2.1, SeenIsRefinedBy.mono hext h.2.2⟩
   | .volatileLoad .., .volatileStore .., h
   | .volatileLoad .., .externalCall .., h
   | .volatileStore .., .volatileLoad .., h
@@ -73,8 +137,9 @@ theorem TraceEvent.IsRefinedBy.trans {f g : MemoryInjection} :
       ⟨h12.1.trans h23.1, h12.2.1.trans h23.2.1, ByteArrayIsRefinedBy.trans h12.2.2 h23.2.2⟩
   | .volatileStore _ _ _, .volatileStore _ _ _, .volatileStore _ _ _, h12, h23 =>
       ⟨h12.1.trans h23.1, h12.2.1.trans h23.2.1, ByteArrayIsRefinedBy.trans h12.2.2 h23.2.2⟩
-  | .externalCall _ _, .externalCall _ _, .externalCall _ _, h12, h23 =>
-      ⟨h12.1.trans h23.1, RegisterValue.IsRefinedByList.trans h12.2 h23.2⟩
+  | .externalCall _ _ _, .externalCall _ _ _, .externalCall _ _ _, h12, h23 =>
+      ⟨h12.1.trans h23.1, RegisterValue.IsRefinedByList.trans h12.2.1 h23.2.1,
+       SeenIsRefinedBy.trans h12.2.2 h23.2.2⟩
   | .volatileLoad .., .volatileStore .., _, h12, _
   | .volatileLoad .., .externalCall .., _, h12, _
   | .volatileStore .., .volatileLoad .., _, h12, _
@@ -185,8 +250,8 @@ def jumpTo : CallFrame → BlockId → Code → (InstructionId × Terminator) �
 
 end CallFrame
 
-/-- One call to an external function: its name and argument values. -/
-abbrev ExtCall := String × List RegisterValue
+/-- One call to an external function: its name, argument values, and what it observes of memory. -/
+abbrev ExtCall := String × List RegisterValue × Seen
 
 /-- The environment of the functions a module only declares (with `SemanticsConfig.extCalls`):
 given the external calls made so far, the current one last, the value the call returns and the
@@ -248,6 +313,14 @@ def withFramesAndMemory : MachineState → List CallFrame → MemoryState → Ma
 def withMemory : MachineState → MemoryState → MachineState
   | ⟨frames, _, cfg, dl, fns, decls, ext, hist⟩, mem' =>
     ⟨frames, mem', cfg, dl, fns, decls, ext, hist⟩
+
+/-- What an external call with arguments `argVals` observes of memory `mem`: the contents of the
+objects its pointer arguments point into, and of those that earlier external calls could reach
+(they escaped to the environment), each once, in order of first exposure. -/
+def extSeen (st : MachineState) (mem : MemoryState) (argVals : List RegisterValue) : Seen :=
+  let ids := ((st.extHistory.flatMap fun c => RegisterValue.ptrIdsList c.2.1) ++
+    RegisterValue.ptrIdsList argVals).eraseDups
+  ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes)
 
 end MachineState
 

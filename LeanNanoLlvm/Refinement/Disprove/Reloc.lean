@@ -2783,6 +2783,54 @@ theorem RelocRunE.outcomes {k0 : AllocId} {N : Nat} {c : Config} {v : RegisterVa
     · simp only [relocCfg, Config.halted.injEq] at h
       exact ⟨htr, β', h.1⟩
 
+/-- `true` only if no injection relates the bits: a concrete source bit against a different
+concrete bit (neither a pointer fragment), or against a non-concrete one. -/
+def bitNotRefinesB : MemBit → MemBit → Bool
+  | .concrete x none, .concrete y none => x != y
+  | .concrete _ _, .poison | .concrete _ _, .undef => true
+  | _, _ => false
+
+theorem not_bitIsRefinedBy_of_bitNotRefinesB {bX bY : MemBit} (h : bitNotRefinesB bX bY = true)
+    (inj : MemoryInjection) : ¬ MemBit.IsRefinedBy inj bX bY := by
+  cases bX with
+  | concrete x px =>
+    cases bY with
+    | concrete y py =>
+      cases px <;> cases py <;> simp_all [bitNotRefinesB, MemBit.IsRefinedBy]
+    | _ => simp [MemBit.IsRefinedBy]
+  | _ => simp [bitNotRefinesB] at h
+
+/-- `true` only if no injection relates the byte arrays: different sizes, or a differing bit. -/
+def bytesNotRefinesB (bX bY : Array MemByte) : Bool :=
+  bX.size != bY.size || (List.range bX.size).any fun i => (List.range 8).any fun j =>
+    bitNotRefinesB ((bX.getD i MemByte.poison).getBit j) ((bY.getD i MemByte.poison).getBit j)
+
+theorem not_byteArrayIsRefinedBy_of_bytesNotRefinesB {bX bY : Array MemByte}
+    (h : bytesNotRefinesB bX bY = true) (inj : MemoryInjection) : ¬ ByteArrayIsRefinedBy inj bX bY := by
+  intro ⟨hs, hb⟩
+  simp only [bytesNotRefinesB, Bool.or_eq_true, bne_iff_ne, ne_eq, List.any_eq_true,
+    List.mem_range] at h
+  rcases h with h | ⟨i, hi, j, hj, hbit⟩
+  · exact h hs
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB hbit inj (hb i hi j hj)
+
+/-- `true` only if no injection relates what two external calls observe. -/
+def seenNotRefinesB : Seen → Seen → Bool
+  | [], [] => false
+  | (_, bX) :: rX, (_, bY) :: rY => bytesNotRefinesB bX bY || seenNotRefinesB rX rY
+  | _, _ => true
+
+theorem not_seenIsRefinedBy_of_seenNotRefinesB :
+    ∀ {sX sY : Seen}, seenNotRefinesB sX sY = true → ∀ inj, ¬ SeenIsRefinedBy inj sX sY
+  | [], [], h, _, _ => by simp [seenNotRefinesB] at h
+  | [], _ :: _, _, _, hr => hr
+  | _ :: _, [], _, _, hr => hr
+  | (_, bX) :: rX, (_, bY) :: rY, h, inj, hr => by
+    simp only [seenNotRefinesB, Bool.or_eq_true] at h
+    rcases h with h | h
+    · exact not_byteArrayIsRefinedBy_of_bytesNotRefinesB h inj hr.2.1
+    · exact not_seenIsRefinedBy_of_seenNotRefinesB h inj hr.2.2
+
 mutual
 /-- `true` only if no injection relates the event lists (decided by evaluation). -/
 def traceNotRefinesB : List TraceEvent → List TraceEvent → Bool
@@ -2790,7 +2838,8 @@ def traceNotRefinesB : List TraceEvent → List TraceEvent → Bool
   | eX :: rX, eY :: rY => eventNotRefinesB eX eY || traceNotRefinesB rX rY
   | _, _ => true
 def eventNotRefinesB : TraceEvent → TraceEvent → Bool
-  | .externalCall nX aX, .externalCall nY aY => nX != nY || notRefinesListB aX aY
+  | .externalCall nX aX sX, .externalCall nY aY sY =>
+    nX != nY || notRefinesListB aX aY || seenNotRefinesB sX sY
   | .externalCall .., _ | _, .externalCall .. => true
   | _, _ => false
 end
@@ -2807,14 +2856,15 @@ theorem not_traceRefinedBy_of_traceNotRefinesB :
     rcases h with h | h
     · obtain ⟨hev, _⟩ := hr
       cases eX with
-      | externalCall nX aX =>
+      | externalCall nX aX sX =>
         cases eY with
-        | externalCall nY aY =>
+        | externalCall nY aY sY =>
           simp only [eventNotRefinesB, Bool.or_eq_true, bne_iff_ne, ne_eq] at h
           simp only [TraceEvent.IsRefinedBy] at hev
-          rcases h with h | h
+          rcases h with (h | h) | h
           · exact h hev.1
-          · exact not_isRefinedByList_of_notRefinesListB aX aY h inj hev.2
+          · exact not_isRefinedByList_of_notRefinesListB aX aY h inj hev.2.1
+          · exact not_seenIsRefinedBy_of_seenNotRefinesB h inj hev.2.2
         | _ => simp [TraceEvent.IsRefinedBy] at hev
       | _ => cases eY <;> simp_all [eventNotRefinesB, TraceEvent.IsRefinedBy]
     · exact not_traceRefinedBy_of_traceNotRefinesB rX rY h inj hr.2

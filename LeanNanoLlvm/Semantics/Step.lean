@@ -172,10 +172,12 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
       | .error (.immediateUB msg) => (none, .ub msg)
       | _ =>
         if st.config.extCalls then
-          let hist := st.extHistory ++ [(fid.toString, argVals)]
+          -- the call observes the objects it can reach (`extSeen`); the environment may depend on it
+          let seen := st.extSeen mem argVals
+          let hist := st.extHistory ++ [(fid.toString, argVals, seen)]
           let mem' := (st.ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
           let st' := { st with extHistory := hist }
-          let ev := some (TraceEvent.externalCall fid.toString argVals)
+          let ev := some (TraceEvent.externalCall fid.toString argVals seen)
           match retTy with
           | .void => (ev, finishVoidInstr st' frame callers rest mem')
           | .ret ty =>

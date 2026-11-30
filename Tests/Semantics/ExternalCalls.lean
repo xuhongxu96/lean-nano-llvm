@@ -2,6 +2,7 @@ import LeanNanoLlvm.AST
 import LeanNanoLlvm.Tactic
 import LeanNanoLlvm.Semantics
 import LeanNanoLlvm.Refinement.Refinement
+import LeanNanoLlvm.Refinement.LlText
 import Tests.Semantics.Helpers
 
 /-! Semantics tests: calls to declared-only (external) functions (`SemanticsConfig.extCalls`).
@@ -40,7 +41,7 @@ def extRun (cfg : SemanticsConfig) (ext : ExtEnv) (x : BitVec 32) :
 /-- The environment returns the number of earlier calls plus the argument. -/
 def countingExt : ExtEnv where
   result h := match h.getLast? with
-    | some (_, [.bv 32 (.value a)]) => .bv 32 (.value (a + BitVec.ofNat 32 h.length))
+    | some (_, [.bv 32 (.value a)], _) => .bv 32 (.value (a + BitVec.ofNat 32 h.length))
     | _ => .void
 
 /-- Off by default: a call to a declared-only function is a static error. -/
@@ -53,7 +54,7 @@ theorem ext_call_off_is_static_error :
 /-- On: both calls are events (with their arguments), and the second call sees the history. -/
 theorem ext_call_results_from_environment :
     (extRun .alive2 countingExt 5).1 =
-      [.externalCall "ext" [.bv 32 (.value 5)], .externalCall "ext" [.bv 32 (.value 6)]] ∧
+      [.externalCall "ext" [.bv 32 (.value 5)] [], .externalCall "ext" [.bv 32 (.value 6)] []] ∧
     (match (extRun .alive2 countingExt 5).2 with
      | .halted v _ => decide (v = .bv 32 (.value 8))
      | _ => false) = true := by
@@ -97,3 +98,42 @@ theorem ext_call_noundef_poison_result_is_ub :
   decide +kernel
 
 end
+
+/-! An external call observes the memory its pointer arguments reach (`MachineState.extSeen`): the
+environment may depend on it (here: the call returns the first byte of the object its argument
+points into), and the event records it, so a refinement must preserve it. -/
+
+def peekModule : AST.TopLevel := ll_mod% "@v = global i32 7
+declare i32 @peek(ptr)
+define i32 @f() {
+  %r = call i32 @peek(ptr @v)
+  ret i32 %r
+}
+"
+
+/-- The environment returns the first observed byte (zero-extended). -/
+def peekExt : ExtEnv where
+  result h := match h.getLast? with
+    | some (_, _, (_, bs) :: _) =>
+      let b := bs.getD 0 MemByte.poison
+      .bv 32 (.value (BitVec.ofNat 32 ((List.range 8).foldl (fun acc i =>
+        match b.getBit i with | .concrete true _ => acc + 2 ^ i | _ => acc) 0)))
+    | _ => .void
+
+def peekRun : List TraceEvent × Config :=
+  match peekModule.entities.findSome? (fun | .definition d => some d | _ => none) with
+  | some d =>
+    let env := Refinement.RefinementEnv.ofTopLevel peekModule .alive2
+    let mem := moduleMem peekModule .alive2
+    let r := runSteps 100 default (initCallConfig env.cfg env.dl mem env.fns env.decls d [] peekExt)
+    (r.1, r.2.1)
+  | none => ([], .staticError "")
+
+theorem ext_call_observes_pointed_memory :
+    (match peekRun.2 with
+     | .halted v _ => decide (v = .bv 32 (.value 7))
+     | _ => false) = true ∧
+    (match peekRun.1 with
+     | [.externalCall "peek" _ [(_, bs)]] => bs.size == 4
+     | _ => false) = true := by
+  decide +kernel

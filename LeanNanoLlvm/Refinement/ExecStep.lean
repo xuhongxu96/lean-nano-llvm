@@ -47,15 +47,18 @@ theorem RegisterValue.isRefinedByList_self_of_ptrFree (inj : MemoryInjection) :
       RegisterValue.isRefinedByList_self_of_ptrFree inj vs h.2⟩
 end
 
-/-- An external call whose arguments carry no pointer. -/
+/-- An external call whose arguments carry no pointer and that observes no memory. -/
 def TraceEvent.ptrFree : TraceEvent → Bool
-  | .externalCall _ args => RegisterValue.ptrFreeList args
+  | .externalCall _ args seen => RegisterValue.ptrFreeList args && seen.isEmpty
   | _ => false
 
 theorem TraceEvent.isRefinedBy_self_of_ptrFree {e : TraceEvent} (h : e.ptrFree = true)
     (inj : MemoryInjection) : TraceEvent.IsRefinedBy inj e e := by
   cases e with
-  | externalCall n args => exact ⟨rfl, RegisterValue.isRefinedByList_self_of_ptrFree inj args h⟩
+  | externalCall n args seen =>
+    simp only [TraceEvent.ptrFree, Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨h1, rfl⟩ := h
+    exact ⟨rfl, RegisterValue.isRefinedByList_self_of_ptrFree inj args h1, trivial⟩
   | _ => simp [TraceEvent.ptrFree] at h
 
 /-! ## Events that refine themselves on the objects they point into
@@ -65,12 +68,6 @@ including pointer fragments in bytes). Under an injection that is the identity o
 the event refines itself. After an external event, the objects it exposes are shared with the
 environment, so the refinement goes on with them among the caller's (`of_event_step_escape`). -/
 
-/-- The allocation ids a provenance refers to. -/
-def Provenance.ids : Provenance → List AllocId
-  | .nullary => []
-  | .concrete a => [a]
-  | .wildcard _ k _ => k.toList
-
 theorem Provenance.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
     ∀ {p : Provenance}, (∀ a ∈ p.ids, inj.map a = some a) → Provenance.IsRefinedBy inj p p
   | .nullary, _ => trivial
@@ -78,21 +75,12 @@ theorem Provenance.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
   | .wildcard _ none _, _ => trivial
   | .wildcard _ (some a) _, h => h a (by simp [Provenance.ids])
 
-/-- The allocation ids of a bit's pointer fragment. -/
-def MemBit.ids : MemBit → List AllocId
-  | .concrete _ (some (p, _)) => p.ids
-  | _ => []
-
 theorem MemBit.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
     ∀ {b : MemBit}, (∀ a ∈ b.ids, inj.map a = some a) → MemBit.IsRefinedBy inj b b
   | .poison, _ => trivial
   | .undef, _ => trivial
   | .concrete _ none, _ => ⟨rfl, trivial⟩
   | .concrete _ (some (p, _)), h => ⟨rfl, rfl, Provenance.isRefinedBy_self_of_idOn h⟩
-
-/-- The allocation ids of a byte's pointer fragments. -/
-def MemByte.ids (b : MemByte) : List AllocId :=
-  (List.range 8).flatMap fun i => (b.getBit i).ids
 
 theorem MemByte.isRefinedBy_self_of_idOn {inj : MemoryInjection} {b : MemByte}
     (h : ∀ a ∈ b.ids, inj.map a = some a) : MemByte.IsRefinedBy inj b b := by
@@ -106,18 +94,6 @@ theorem isRefinedByBits_self_of_idOn {inj : MemoryInjection} :
   | [], _ => trivial
   | b :: bs, h => ⟨MemBit.isRefinedBy_self_of_idOn (h b (by simp)),
       isRefinedByBits_self_of_idOn fun b' hb' => h b' (by simp [hb'])⟩
-
-mutual
-/-- The allocation ids the value's pointers (and pointer fragments) refer to. -/
-def RegisterValue.ptrIds : RegisterValue → List AllocId
-  | .ptr _ (.value p) => p.prov.ids
-  | .byte _ bits => bits.flatMap MemBit.ids
-  | .vector _ es | .array _ es | .struct _ _ es => RegisterValue.ptrIdsList es
-  | _ => []
-def RegisterValue.ptrIdsList : List RegisterValue → List AllocId
-  | [] => []
-  | v :: vs => RegisterValue.ptrIds v ++ RegisterValue.ptrIdsList vs
-end
 
 mutual
 theorem RegisterValue.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
@@ -145,15 +121,41 @@ theorem RegisterValue.isRefinedByList_self_of_idOn {inj : MemoryInjection} :
      RegisterValue.isRefinedByList_self_of_idOn vs fun a ha => h a (by simp [RegisterValue.ptrIdsList, ha])⟩
 end
 
-/-- The allocation ids an event's values point into: the objects it exposes to the environment. -/
+/-- The allocation ids of what an external call observes: the objects, and those their bytes'
+pointer fragments refer to. -/
+def Seen.ids (s : Seen) : List AllocId :=
+  s.flatMap fun (a, bs) => a :: bs.toList.flatMap MemByte.ids
+
+theorem byteArray_isRefinedBy_self_of_idOn {inj : MemoryInjection} {bs : Array MemByte}
+    (h : ∀ a ∈ bs.toList.flatMap MemByte.ids, inj.map a = some a) : ByteArrayIsRefinedBy inj bs bs := by
+  refine ⟨rfl, fun i hi => MemByte.isRefinedBy_self_of_idOn fun a ha => h a ?_⟩
+  simp only [List.mem_flatMap]
+  refine ⟨_, ?_, ha⟩
+  simp only [Array.getD, dif_pos hi]
+  exact Array.getElem_mem_toList ..
+
+theorem seen_isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ {s : Seen}, MemoryInjection.IdOn inj (Seen.ids s) → SeenIsRefinedBy inj s s
+  | [], _ => trivial
+  | (a, bs) :: r, h =>
+    ⟨h a (by simp [Seen.ids]),
+     byteArray_isRefinedBy_self_of_idOn fun b hb => h b (by simp [Seen.ids, hb]),
+     seen_isRefinedBy_self_of_idOn fun b hb => h b (by
+       simp only [Seen.ids, List.flatMap_cons, List.mem_append]; exact Or.inr hb)⟩
+
+/-- The allocation ids an event's values point into, and what it observes: the objects it exposes
+to the environment. -/
 def TraceEvent.ptrIds : TraceEvent → List AllocId
   | .volatileLoad _ _ bs | .volatileStore _ _ bs => bs.toList.flatMap MemByte.ids
-  | .externalCall _ args => RegisterValue.ptrIdsList args
+  | .externalCall _ args seen => RegisterValue.ptrIdsList args ++ Seen.ids seen
 
 theorem TraceEvent.isRefinedBy_self_of_idOn {inj : MemoryInjection} {e : TraceEvent}
     (h : MemoryInjection.IdOn inj e.ptrIds) : TraceEvent.IsRefinedBy inj e e := by
   cases e with
-  | externalCall n args => exact ⟨rfl, RegisterValue.isRefinedByList_self_of_idOn args h⟩
+  | externalCall n args seen =>
+    exact ⟨rfl, RegisterValue.isRefinedByList_self_of_idOn args fun a ha =>
+        h a (List.mem_append_left _ ha),
+      seen_isRefinedBy_self_of_idOn fun a ha => h a (List.mem_append_right _ ha)⟩
   | volatileLoad as addr bs | volatileStore as addr bs =>
     refine ⟨rfl, rfl, rfl, fun i hi => MemByte.isRefinedBy_self_of_idOn fun a ha => h a ?_⟩
     simp only [TraceEvent.ptrIds, List.mem_flatMap]
