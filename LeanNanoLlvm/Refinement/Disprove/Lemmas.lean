@@ -132,7 +132,7 @@ theorem Config.IsRefinedBy.not_of_halted_float {callerIds : List AllocId}
 /-- Refute `x ⊒ y` by exhibiting a single well-formed concrete argument list on empty memory. -/
 theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
     (args : List RegisterValue)
-    (hargs : Semantics.Definition.ArgValuesWellFormed x args)
+    (hargs : Semantics.Definition.ArgValuesWellFormed SemanticsConfig.modern.vscale x args)
     (hnot : ¬ Config.IsRefinedBy ({} : MemoryState).allocIds
       (initCallConfig .modern .default64LE {} ∅ ∅ x args)
       (initCallConfig .modern .default64LE {} ∅ ∅ y args)) :
@@ -145,7 +145,7 @@ memory (the empty one, or a module's globals, `moduleMem`), an external environm
 well-formed argument list. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
 theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST.Definition}
     {ext : ExtEnv} {initMem : MemoryState} (hwf : initMem.WellFormed) (args : List RegisterValue)
-    (hargs : Semantics.Definition.ArgValuesWellFormed x args)
+    (hargs : Semantics.Definition.ArgValuesWellFormed env.cfg.vscale x args)
     (hnot : ¬ Config.IsRefinedBy initMem.allocIds
       (initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext)
       (initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext)) :

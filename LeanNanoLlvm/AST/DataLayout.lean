@@ -160,6 +160,14 @@ def typeLayout (dl : DataLayout) : LlvmType → Nat × Nat
         (alignTo rawEnd sAlign * 8, sAlign)
   | .named _ => (0, 1)
   | .function .. => (0, 1)
+  -- LLVM's known-minimum layout (`vscale = 1`): a scalable vector's alignment is that of its
+  -- minimum; its size is only known once instantiated (`LlvmType.atVScale`)
+  | .scalableVector n elem =>
+      match dl.typeLayout elem with
+      | (elemBits, _) =>
+        let bits := n * elemBits
+        let bytes := (bits + 7) / 8
+        (bits, nextPow2 (max 1 bytes))
 
 /--
 Compute `(fieldByteOffsets, rawEndOffset, maxFieldABIAlign)` for a struct's fields.

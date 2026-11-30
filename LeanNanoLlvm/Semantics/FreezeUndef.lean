@@ -382,7 +382,8 @@ def genUndefZeroExec (dl : DataLayout) : LlvmType → Except ExecError RegisterV
     match genUndefZeroListExec dl fields with
     | .ok fs => .ok (.struct packed fields fs)
     | .error e => .error e
-  | .function .. | .named _ => .error (.staticError "Cannot create undef of function or unresolved named type")
+  | .function .. | .named _ | .scalableVector .. =>
+    .error (.staticError "Cannot create undef of function, unresolved named or uninstantiated scalable type")
 
 def genUndefZeroListExec (dl : DataLayout) : List LlvmType → Except ExecError (List RegisterValue)
   | [] => .ok []
@@ -443,7 +444,8 @@ def genUndefNondetExec (dl : DataLayout) : LlvmType → OracleState → Except E
     match genUndefListExec dl fields o with
     | .ok (fs, o') => .ok (.struct packed fields fs, o')
     | .error e => .error e
-  | .function .., _ | .named _, _ => .error (.staticError "Cannot create undef of function or unresolved named type")
+  | .function .., _ | .named _, _ | .scalableVector .., _ =>
+    .error (.staticError "Cannot create undef of function, unresolved named or uninstantiated scalable type")
 
 def genUndefListExec (dl : DataLayout) : List LlvmType → OracleState → Except ExecError (List RegisterValue × OracleState)
   | [], o => .ok ([], o)
@@ -512,7 +514,7 @@ private theorem genUndefZeroExec_sound (dl : DataLayout) (cfg : SemanticsConfig)
     | ok fs =>
       rw [hf] at h; cases h
       exact UndefValRel.struct packed fields fs (genUndefZeroListExec_sound dl cfg fields hf)
-  | .function .., _, h | .named _, _, h => by unfold genUndefZeroExec at h; cases h
+  | .function .., _, h | .named _, _, h | .scalableVector .., _, h => by unfold genUndefZeroExec at h; cases h
 
 private theorem genUndefZeroListExec_sound (dl : DataLayout) (cfg : SemanticsConfig) :
     ∀ (ts : List LlvmType) {vs : List RegisterValue},
@@ -611,7 +613,8 @@ private theorem genUndefNondetExec_sound (dl : DataLayout) (cfg : SemanticsConfi
     | ok p =>
       rw [hl] at h; cases h
       exact UndefValRel.struct packed fields p.1 (genUndefListExec_sound dl cfg hne fields o hl)
-  | .function .., _, _, _, h | .named _, _, _, _, h => by unfold genUndefNondetExec at h; cases h
+  | .function .., _, _, _, h | .named _, _, _, _, h | .scalableVector .., _, _, _, h => by
+    unfold genUndefNondetExec at h; cases h
 
 private theorem genUndefListExec_sound (dl : DataLayout) (cfg : SemanticsConfig)
     (hne : cfg.undefMode ≠ .zero) :

@@ -1,6 +1,7 @@
 import LeanNanoLlvm.AST.Lexer
 import LeanNanoLlvm.AST.Resolve
 import LeanNanoLlvm.AST.DataLayout
+import LeanNanoLlvm.AST.VScale
 
 /-!
 # Standalone `.ll` Text Parser
@@ -127,7 +128,9 @@ structure PState where
   denormGrps   : List (Nat × Option DenormalMode × Option DenormalMode) := []
   /-- `vscale_range` of attribute groups: group, min, max. -/
   vscaleGrps   : List (Nat × Nat × Nat) := []
-  vscale       : Nat := 4
+  /-- Whether a scalable vector type was parsed since the current function's header began: the
+  function's `hasScalable`. -/
+  sawScalable  : Bool := false
   /-- Named type definitions seen so far, as `(name, type, type at vscale = 1)`, used only to
   compute LLVM's recorded alignment for memory operations on scalable types. -/
   typeDefs     : List (LocalId × LlvmType × LlvmType) := []
@@ -266,8 +269,11 @@ def parseType : Nat → ParseM LlvmType
         | tok => throw s!"parse error: expected vector length, got {repr tok}"
       let elem ← parseType fuel
       expect .rangle "vector type"
-      let vscale := (← get).vscale
-      return .vector (if isScalable then n * vscale else n) elem
+      if isScalable then
+        -- kept scalable: instantiated to the machine's `vscale` when it runs
+        modify fun st => { st with sawScalable := true }
+        return .scalableVector n elem
+      return .vector n elem
     | .lbrack =>
       -- Array `[N x T]`
       let n ← parseNatTok "array length"
@@ -792,7 +798,8 @@ def parseExp : Nat → ParseM Exp
       let maskTy ← parseType fuel
       let maskExp ← parseExp fuel
       expect .rparen "shufflevector constexpr"
-      let maskLen := match maskTy with | .vector n _ => n | _ => 1
+      -- a scalable mask is stored for the known minimum (instantiation repeats it)
+      let maskLen := match maskTy with | .vector n _ | .scalableVector n _ => n | _ => 1
       let mask : List (Option Nat) := match maskExp with
         | .vector es => es.map fun (_, e) => match e with | .int k => some k.toNat | _ => none
         | .zeroinitializer => List.replicate maskLen (some 0)
@@ -1057,19 +1064,15 @@ def parseCallingConv : ParseM String := do
 
 /-- Parse a type and, if it contains scalable vectors, also LLVM's alignment for it: the alignment
 of its known-minimum layout (`vscale = 1`), which LLVM's parser records on `alloca`/`load`/`store`
-without an explicit `align` (the semantic type itself is expanded with the configured `vscale`). -/
+without an explicit `align`. -/
 private def parseTypeScalableAlign (fuel : Nat) (pref : Bool := false) :
     ParseM (LlvmType × Option Nat) := do
-  let st0 ← get
-  set { st0 with vscale := 1 }
-  let tyMin ← parseType fuel
-  modify fun st => { st with pos := st0.pos, vscale := st0.vscale }
   let ty ← parseType fuel
   let defs := (← get).typeDefs
   let resolve (defs : List (LocalId × LlvmType)) (t : LlvmType) :=
     (resolveType defs 8 t).toOption.getD t
-  let tyMin := resolve (defs.map fun (n, _, m) => (n, m)) tyMin
   let tyFull := resolve (defs.map fun (n, f, _) => (n, f)) ty
+  let tyMin := tyFull.atVScale 1
   if decide (tyMin = tyFull) then return (ty, none)
   else return (ty, some (if pref then DataLayout.default64LE.typePrefAlign tyMin
     else DataLayout.default64LE.typeABIAlign tyMin))
@@ -1363,7 +1366,8 @@ private def parseOtherInstruction (fuel : Nat) (isTail : Bool) (opTok : Tok) : P
     let v2 ← parseExp fuel
     expect .comma "shufflevector"
     let maskTy ← parseType fuel -- mask vector type `<M x i32>`
-    let maskLen : Nat := match maskTy with | .vector m _ => m | _ => 0
+    -- a scalable mask is stored for the known minimum (instantiation repeats it)
+    let maskLen : Nat := match maskTy with | .vector m _ | .scalableVector m _ => m | _ => 0
     let maskExp ← parseExp fuel
     skipTrailingMetadata fuel
     let mask : List (Option Nat) := match maskExp with
@@ -1884,6 +1888,7 @@ private def skipFnAttrs (fuel : Nat) :
 
 /-- Parse a `declare` or `define` header returning `(Declaration, paramNames)`. -/
 private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) := do
+  modify fun st => { st with sawScalable := false }
   skipLinkageAndCC
   let cc ← parseCallingConv
   skipLinkageAndCC
@@ -1933,6 +1938,7 @@ private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) :=
     callingConv := cc
     personality? := personality?
     vscaleRange? := vscale?
+    hasScalable := (← get).sawScalable
   }
   return (decl, argNames.reverse)
 
@@ -2092,7 +2098,7 @@ def findParamRange (toks : Array Tok) (lo hi : Nat) : Nat × Nat := Id.run do
   return (hi, hi)
 
 /-- Parse an entire LLVM IR `.ll` text module into `ParsedModule`. -/
-def parseLlvmModule (input : String) (vscale : Nat := 4) : Except String ParsedModule := do
+def parseLlvmModule (input : String) : Except String ParsedModule := do
   let (toks, lines) := tokenizeWithLines input
   let fuel := toks.size * 4 + 64
   let initSt : PState := {
@@ -2103,7 +2109,6 @@ def parseLlvmModule (input : String) (vscale : Nat := 4) : Except String ParsedM
     noReturnGrps := prescanNoReturnGroups toks
     denormGrps := prescanDenormGroups toks
     vscaleGrps := prescanVScaleGroups toks
-    vscale := vscale
   }
   let run : ParseM ParsedModule := do
     let mut entities : List TopLevelEntity := []
@@ -2175,12 +2180,8 @@ def parseLlvmModule (input : String) (vscale : Nat := 4) : Except String ParsedM
         if ← tryEatIdent "opaque" then
           entities := .typeDef typeName (.struct false []) :: entities
         else
-          let st0 ← get
-          set { st0 with vscale := 1 }
-          let tyMin ← parseType fuel
-          modify fun st => { st with pos := st0.pos, vscale := st0.vscale }
           let ty ← parseType fuel
-          modify fun st => { st with typeDefs := (typeName, ty, tyMin) :: st.typeDefs }
+          modify fun st => { st with typeDefs := (typeName, ty, ty.atVScale 1) :: st.typeDefs }
           entities := .typeDef typeName ty :: entities
       | .globalId gName =>
         let _ ← bump
@@ -2244,7 +2245,8 @@ def parseLlvmModule (input : String) (vscale : Nat := 4) : Except String ParsedM
           first := false
           blocks := blk :: blocks
         let defn : Definition := {
-          prototype := decl
+          -- the body's types count too
+          prototype := { decl with hasScalable := (← get).sawScalable }
           args := argNames
           blocks := blocks.reverse
         }

@@ -192,7 +192,7 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln usage
       return 4
   let src ← if opts.file == "-" then (← IO.getStdin).readToEnd else IO.FS.readFile opts.file
-  let parsed ← match Parser.parseLlvmModule src opts.cfg.vscale with
+  let parsed ← match Parser.parseLlvmModule src with
     | .ok parsed => pure parsed
     | .error msg =>
       IO.eprintln s!"PARSE_ERROR: {msg}"

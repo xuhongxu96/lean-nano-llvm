@@ -969,7 +969,7 @@ def llubiMain (args : List String) : IO UInt32 := do
     errLine "error: --vscale value must be a power of 2"; return 1
   let src ← if opts.file == "-" then (← IO.getStdin).readToEnd else IO.FS.readFile opts.file
   let modName := if opts.file == "-" then "<stdin>" else opts.file
-  match Parser.parseLlvmModule src opts.vscale with
+  match Parser.parseLlvmModule src with
   | .error msg =>
     errLine s!"llubi: {modName}: error: {msg}"
     return 1

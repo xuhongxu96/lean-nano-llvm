@@ -97,6 +97,7 @@ def PTy.ofLlvmType : LlvmType → PTy
   | .float ft => .float ft
   | .ptr as => .ptr as
   | .vector n e => .vec false n (PTy.ofLlvmType e)
+  | .scalableVector n e => .vec true n (PTy.ofLlvmType e)
   | .array n e => .arr n (PTy.ofLlvmType e)
   | .struct p fs => .struct p (fs.map PTy.ofLlvmType)
   | .named nm => .named nm

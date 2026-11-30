@@ -143,18 +143,18 @@ theorem badDefinitionUnboundRet_not_wellFormed :
   simp [badDefinitionUnboundRet, simp_wellform]
 
 theorem wfDefinition_argValuesWellFormed :
-    Semantics.Definition.ArgValuesWellFormed wfDefinition [RegisterValue.bv 8 (.value (7 : BitVec 8))] := by
-  simp [Semantics.Definition.ArgValuesWellFormed, Semantics.RegisterValue.WellFormedForList,
+    Semantics.Definition.ArgValuesWellFormed SemanticsConfig.modern.vscale wfDefinition [RegisterValue.bv 8 (.value (7 : BitVec 8))] := by
+  simp [Semantics.Definition.ArgValuesWellFormed, AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale, Semantics.RegisterValue.WellFormedForList,
         Semantics.RegisterValue.WellFormedFor, wfDefinition]
 
 theorem wfDefinition_argValuesIllFormed_wrongWidth :
-    ¬ Semantics.Definition.ArgValuesWellFormed wfDefinition [RegisterValue.bv 16 (.value (7 : BitVec 16))] := by
-  simp [Semantics.Definition.ArgValuesWellFormed, Semantics.RegisterValue.WellFormedForList,
+    ¬ Semantics.Definition.ArgValuesWellFormed SemanticsConfig.modern.vscale wfDefinition [RegisterValue.bv 16 (.value (7 : BitVec 16))] := by
+  simp [Semantics.Definition.ArgValuesWellFormed, AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale, Semantics.RegisterValue.WellFormedForList,
         Semantics.RegisterValue.WellFormedFor, wfDefinition]
 
 theorem wfDefinition_argValuesIllFormed_wrongArity :
-    ¬ Semantics.Definition.ArgValuesWellFormed wfDefinition [] := by
-  simp [Semantics.Definition.ArgValuesWellFormed, Semantics.RegisterValue.WellFormedForList, wfDefinition]
+    ¬ Semantics.Definition.ArgValuesWellFormed SemanticsConfig.modern.vscale wfDefinition [] := by
+  simp [Semantics.Definition.ArgValuesWellFormed, AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale, Semantics.RegisterValue.WellFormedForList, wfDefinition]
 
 /-- Width-parametric definition using plain Lean `Nat` antiquotation `i$(w)`. -/
 def addOneDef (w : Nat) : AST.Definition :=

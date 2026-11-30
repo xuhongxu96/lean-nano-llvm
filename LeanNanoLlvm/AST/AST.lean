@@ -88,6 +88,10 @@ inductive LlvmType : Type where
   | struct (packed : Bool) (fields : List LlvmType)
   | named (name : LocalId)
   | function (ret : LlvmRetType) (args : List LlvmType) (isVarArg : Bool := false)
+  /-- A scalable vector `<vscale x minLen x elem>`: `minLen * vscale` lanes, `vscale` a parameter
+  of the machine (`SemanticsConfig.vscale`). Execution instantiates it to a fixed-length vector
+  (`LlvmType.atVScale`); its layout before that is LLVM's known minimum (`vscale = 1`). -/
+  | scalableVector (minLen : Nat) (elem : LlvmType)
 deriving Repr
 
 end
@@ -111,6 +115,7 @@ def LlvmType.beq : LlvmType → LlvmType → Bool
   | .named n1, .named n2 => n1 == n2
   | .function r1 a1 v1, .function r2 a2 v2 =>
       v1 == v2 && LlvmRetType.beq r1 r2 && LlvmType.beqList a1 a2
+  | .scalableVector n1 e1, .scalableVector n2 e2 => n1 == n2 && LlvmType.beq e1 e2
   | _, _ => false
 
 def LlvmType.beqList : List LlvmType → List LlvmType → Bool
@@ -168,15 +173,22 @@ def LlvmType.decEq : (a b : LlvmType) → Decidable (a = b)
       | isFalse hr, _ => isFalse (by intro heq; cases heq; exact hr rfl)
       | _, isFalse ha => isFalse (by intro heq; cases heq; exact ha rfl)
     else isFalse (by intro heq; cases heq; exact hv rfl)
-  | .int _, .byte _ | .int _, .float _ | .int _, .ptr _ | .int _, .vector _ _ | .int _, .array _ _ | .int _, .struct _ _ | .int _, .named _ | .int _, .function _ _ _
-  | .byte _, .int _ | .byte _, .float _ | .byte _, .ptr _ | .byte _, .vector _ _ | .byte _, .array _ _ | .byte _, .struct _ _ | .byte _, .named _ | .byte _, .function _ _ _
-  | .float _, .int _ | .float _, .byte _ | .float _, .ptr _ | .float _, .vector _ _ | .float _, .array _ _ | .float _, .struct _ _ | .float _, .named _ | .float _, .function _ _ _
-  | .ptr _, .int _ | .ptr _, .byte _ | .ptr _, .float _ | .ptr _, .vector _ _ | .ptr _, .array _ _ | .ptr _, .struct _ _ | .ptr _, .named _ | .ptr _, .function _ _ _
-  | .vector _ _, .int _ | .vector _ _, .byte _ | .vector _ _, .float _ | .vector _ _, .ptr _ | .vector _ _, .array _ _ | .vector _ _, .struct _ _ | .vector _ _, .named _ | .vector _ _, .function _ _ _
-  | .array _ _, .int _ | .array _ _, .byte _ | .array _ _, .float _ | .array _ _, .ptr _ | .array _ _, .vector _ _ | .array _ _, .struct _ _ | .array _ _, .named _ | .array _ _, .function _ _ _
-  | .struct _ _, .int _ | .struct _ _, .byte _ | .struct _ _, .float _ | .struct _ _, .ptr _ | .struct _ _, .vector _ _ | .struct _ _, .array _ _ | .struct _ _, .named _ | .struct _ _, .function _ _ _
-  | .named _, .int _ | .named _, .byte _ | .named _, .float _ | .named _, .ptr _ | .named _, .vector _ _ | .named _, .array _ _ | .named _, .struct _ _ | .named _, .function _ _ _
-  | .function _ _ _, .int _ | .function _ _ _, .byte _ | .function _ _ _, .float _ | .function _ _ _, .ptr _ | .function _ _ _, .vector _ _ | .function _ _ _, .array _ _ | .function _ _ _, .struct _ _ | .function _ _ _, .named _ =>
+  | .scalableVector n1 e1, .scalableVector n2 e2 =>
+    if hn : n1 = n2 then
+      match LlvmType.decEq e1 e2 with
+      | isTrue he => isTrue (by rw [hn, he])
+      | isFalse he => isFalse (by intro heq; cases heq; exact he rfl)
+    else isFalse (by intro heq; cases heq; exact hn rfl)
+  | .int _, .byte _ | .int _, .float _ | .int _, .ptr _ | .int _, .vector _ _ | .int _, .array _ _ | .int _, .struct _ _ | .int _, .named _ | .int _, .function _ _ _ | .int _, .scalableVector _ _
+  | .byte _, .int _ | .byte _, .float _ | .byte _, .ptr _ | .byte _, .vector _ _ | .byte _, .array _ _ | .byte _, .struct _ _ | .byte _, .named _ | .byte _, .function _ _ _ | .byte _, .scalableVector _ _
+  | .float _, .int _ | .float _, .byte _ | .float _, .ptr _ | .float _, .vector _ _ | .float _, .array _ _ | .float _, .struct _ _ | .float _, .named _ | .float _, .function _ _ _ | .float _, .scalableVector _ _
+  | .ptr _, .int _ | .ptr _, .byte _ | .ptr _, .float _ | .ptr _, .vector _ _ | .ptr _, .array _ _ | .ptr _, .struct _ _ | .ptr _, .named _ | .ptr _, .function _ _ _ | .ptr _, .scalableVector _ _
+  | .vector _ _, .int _ | .vector _ _, .byte _ | .vector _ _, .float _ | .vector _ _, .ptr _ | .vector _ _, .array _ _ | .vector _ _, .struct _ _ | .vector _ _, .named _ | .vector _ _, .function _ _ _ | .vector _ _, .scalableVector _ _
+  | .array _ _, .int _ | .array _ _, .byte _ | .array _ _, .float _ | .array _ _, .ptr _ | .array _ _, .vector _ _ | .array _ _, .struct _ _ | .array _ _, .named _ | .array _ _, .function _ _ _ | .array _ _, .scalableVector _ _
+  | .struct _ _, .int _ | .struct _ _, .byte _ | .struct _ _, .float _ | .struct _ _, .ptr _ | .struct _ _, .vector _ _ | .struct _ _, .array _ _ | .struct _ _, .named _ | .struct _ _, .function _ _ _ | .struct _ _, .scalableVector _ _
+  | .named _, .int _ | .named _, .byte _ | .named _, .float _ | .named _, .ptr _ | .named _, .vector _ _ | .named _, .array _ _ | .named _, .struct _ _ | .named _, .function _ _ _ | .named _, .scalableVector _ _
+  | .function _ _ _, .int _ | .function _ _ _, .byte _ | .function _ _ _, .float _ | .function _ _ _, .ptr _ | .function _ _ _, .vector _ _ | .function _ _ _, .array _ _ | .function _ _ _, .struct _ _ | .function _ _ _, .named _ | .function _ _ _, .scalableVector _ _
+  | .scalableVector _ _, .int _ | .scalableVector _ _, .byte _ | .scalableVector _ _, .float _ | .scalableVector _ _, .ptr _ | .scalableVector _ _, .vector _ _ | .scalableVector _ _, .array _ _ | .scalableVector _ _, .struct _ _ | .scalableVector _ _, .named _ | .scalableVector _ _, .function _ _ _ =>
     isFalse (by intro h; cases h)
 
 def LlvmType.decEqList : (a b : List LlvmType) → Decidable (a = b)
@@ -294,7 +306,8 @@ mutual
 /-- Returns `true` if `ty` is or recursively contains a `.function` type (disallowed in `undef`). -/
 @[simp]
 def LlvmType.hasFunction : LlvmType → Bool
-  | .function .. | .named _ => true
+  -- (an uninstantiated scalable vector has no values either: see `LlvmType.atVScale`)
+  | .function .. | .named _ | .scalableVector .. => true
   | .vector _ elem => elem.hasFunction
   | .array _ elem => elem.hasFunction
   | .struct _ fields => LlvmType.hasFunctionList fields
@@ -555,6 +568,11 @@ structure Declaration where
   personality? : Option FunctionId := none
   /-- `vscale_range(min, max)`: the function assumes `min ≤ vscale ≤ max` (`max = 0`: unbounded). -/
   vscaleRange? : Option (Nat × Nat) := none
+  /-- Whether a type of the function (its signature, or for a definition, its body) is a scalable
+  vector: the definition is then instantiated to the machine's `vscale` when it runs
+  (`Definition.atVScale`). The parser sets it; without scalable types instantiating is the
+  identity and costs nothing. -/
+  hasScalable : Bool := false
 deriving Repr
 
 abbrev Code := List (InstructionId × Instruction)

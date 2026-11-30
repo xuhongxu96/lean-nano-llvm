@@ -84,11 +84,23 @@ def parse_type(text: str, named: dict[str, str] | None = None) -> tuple[Any, str
     m = re.match(r"ptr(?: addrspace\((\d+)\))?\b", t)
     if m:
         return ["ptr", int(m.group(1) or 0)], t[m.end():]
+    # a scalable vector as Alive2 prints it in a counterexample, at the `vscale` it chose:
+    # `<vscale:2 x 4 x i32>` (8 lanes)
+    m = re.match(r"<\s*vscale:(\d+) x (\d+) x ", t)
+    if m:
+        r = parse_type(t[m.end():], named)
+        if r is None or not r[1].lstrip().startswith(">"):
+            return None
+        return ["vector", int(m.group(1)) * int(m.group(2)), r[0]], r[1].lstrip()[1:]
     for open_, close, kind in (("<", ">", "vector"), ("[", "]", "array")):
         m = re.match(re.escape(open_) + r"\s*(?:vscale x )?(\d+) x ", t)
         if m and not t.startswith("<{"):
             if "vscale x" in m.group(0):
-                return None
+                # a scalable type as written (`<vscale x 4 x i32>`): its lanes depend on vscale
+                r = parse_type(t[m.end():], named)
+                if r is None or not r[1].lstrip().startswith(close):
+                    return None
+                return ["scalable", int(m.group(1)), r[0]], r[1].lstrip()[1:]
             r = parse_type(t[m.end():], named)
             if r is None:
                 return None
@@ -180,6 +192,11 @@ def _project(v: dict[str, Any], decl: Any) -> dict[str, Any] | None:
     t = v.get("ltype")
     if t == decl:
         return v
+    if decl[0] == "scalable":
+        # instantiated at the counterexample's vscale, the declared type is the printed vector
+        if t is not None and t[0] == "vector" and t[1] % decl[1] == 0:
+            return _project(v, ["vector", t[1], decl[2]])
+        return None
     if v["kind"] == "poison" and (t is None or _type_fits(t, decl)):
         return {**v, "ltype": decl}
     if t is None or t[0] != decl[0]:
@@ -214,6 +231,8 @@ def _fits(v: dict[str, Any], decl: Any) -> bool:
 def _type_fits(t: Any, decl: Any) -> bool:
     if t == decl:
         return True
+    if decl[0] == "scalable":
+        return t is not None and t[0] == "vector" and t[1] % decl[1] == 0 and _type_fits(t[2], decl[2])
     if t is None or t[0] != decl[0]:
         return False
     if decl[0] in ("vector", "array"):
@@ -264,6 +283,13 @@ def source_param_types(out: str, fn: str | None = None) -> list[str] | None:
         i += 1
     params = out[m.end():i - 1].strip()
     return _split_top(params) if params else []
+
+
+def counterexample_vscale(out: str) -> int | None:
+    """The `vscale` of the machine of Alive2's counterexample, when it involves scalable vectors
+    (Alive2 prints their types `<vscale:2 x 4 x i32>`); None otherwise."""
+    ks = {int(k) for k in re.findall(r"<\s*vscale:(\d+) x", out)}
+    return ks.pop() if len(ks) == 1 else None
 
 
 def read_counterexample(out: str, src_fn_text: str, fn: str | None = None) -> list[dict[str, Any]] | None:

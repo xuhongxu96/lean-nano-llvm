@@ -1,6 +1,7 @@
 import LeanNanoLlvm.Util.Config
 import LeanNanoLlvm.Util.AssocMap
 import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.AST.VScale
 import LeanNanoLlvm.AST.DataLayout
 import LeanNanoLlvm.AST.Print
 import LeanNanoLlvm.Semantics.Memory
@@ -496,16 +497,18 @@ def mkEntryFrameWithMem (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryS
     (defn : Definition) (argVals : List RegisterValue) (siteAttrs : List (List ValueAttr) := [])
     (visible : List AllocId := []) :
     Except ExecError (CallFrame × MemoryState) :=
-  match mkEntryFrame dl mem defn argVals siteAttrs with
+  -- the function runs at the machine's `vscale`: its scalable vector types are instantiated
+  -- (the identity for a function without them, see `Definition.atVScale`)
+  match mkEntryFrame dl mem (defn.atVScale cfg.vscale) argVals siteAttrs with
   | .error e => .error e
-  | .ok frame => applyByValCopies dl cfg mem defn frame siteAttrs visible
+  | .ok frame => applyByValCopies dl cfg mem (defn.atVScale cfg.vscale) frame siteAttrs visible
 
 theorem mkEntryFrameWithMem_preserves_wf {dl cfg mem defn argVals siteAttrs visible frame' mem'}
     (hwf : MemoryState.WellFormed mem)
     (h : mkEntryFrameWithMem dl cfg mem defn argVals siteAttrs visible = .ok (frame', mem')) :
     MemoryState.WellFormed mem' := by
   unfold mkEntryFrameWithMem at h
-  cases hmk : mkEntryFrame dl mem defn argVals siteAttrs with
+  cases hmk : mkEntryFrame dl mem (defn.atVScale cfg.vscale) argVals siteAttrs with
   | error e => rw [hmk] at h; cases h
   | ok frame => rw [hmk] at h; exact applyByValCopies_preserves_wf hwf h
 
@@ -577,7 +580,7 @@ def externalCallConfig (st : MachineState) (fid : FunctionId) (retTy : LlvmRetTy
     (siteAttrs : List (List ValueAttr) := []) : Config :=
   match st.declarations.get? fid with
   | some d =>
-    match callSignatureMismatch? retTy d.type argVals callTy? with
+    match callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with
     | some msg => .ub msg
     | none =>
       match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with
@@ -623,7 +626,8 @@ def mkCallEntryFrameWithMem (dl : DataLayout) (cfg : SemanticsConfig) (mem : Mem
     (retTy : LlvmRetType) (callArgAttrs : List (List ValueAttr))
     (defn : Definition) (argVals : List RegisterValue) (siteCC : String := "")
     (visible : List AllocId := []) (siteFnTy? : Option LlvmType := none) : Except ExecError (CallFrame × MemoryState) :=
-  match checkCallSignatureAndByVal dl retTy callArgAttrs defn siteCC argVals siteFnTy? with
+  -- the callee's signature at the machine's `vscale`, as the call site's types are
+  match checkCallSignatureAndByVal dl retTy callArgAttrs (defn.atVScale cfg.vscale) siteCC argVals siteFnTy? with
   | .error e => .error e
   | .ok () => mkEntryFrameWithMem dl cfg mem defn argVals callArgAttrs visible
 
@@ -632,7 +636,7 @@ theorem mkCallEntryFrameWithMem_preserves_wf {dl cfg mem retTy callArgAttrs defn
     (h : mkCallEntryFrameWithMem dl cfg mem retTy callArgAttrs defn argVals siteCC visible siteFnTy? = .ok (frame', mem')) :
     MemoryState.WellFormed mem' := by
   unfold mkCallEntryFrameWithMem at h
-  cases hc : checkCallSignatureAndByVal dl retTy callArgAttrs defn siteCC argVals siteFnTy? with
+  cases hc : checkCallSignatureAndByVal dl retTy callArgAttrs (defn.atVScale cfg.vscale) siteCC argVals siteFnTy? with
   | error e => rw [hc] at h; cases h
   | ok u => rw [hc] at h; exact mkEntryFrameWithMem_preserves_wf hwf h
 

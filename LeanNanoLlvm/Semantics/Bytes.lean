@@ -279,7 +279,7 @@ def valueToBytes (dl : DataLayout) (cfg : SemanticsConfig)
         | _ => fieldTys.map RegisterValue.poisonOf
       let arr := Array.replicate storeSize (MemByte.uninitFor cfg)
       valueToBytesStruct dl cfg fieldTys offsets fields arr
-  | .function .. | .named _ => #[]
+  | .function .. | .named _ | .scalableVector .. => #[]  -- (scalable: once instantiated)
 
 def valueToBytesStruct (dl : DataLayout) (cfg : SemanticsConfig) :
     List LlvmType → List Nat → List RegisterValue → Array MemByte → Array MemByte
@@ -339,7 +339,7 @@ def bytesToValue (dl : DataLayout) (cfg : SemanticsConfig)
     | (offsets, _) =>
       match bytesToValueStruct dl cfg bytes fieldTys offsets [] false oracle with
       | (fields, hasU, o') => (.struct packed fieldTys fields, hasU, o')
-  | .function .., oracle | .named _, oracle => (.void, false, oracle)
+  | .function .., oracle | .named _, oracle | .scalableVector .., oracle => (.void, false, oracle)
 
 def bytesToValueStruct (dl : DataLayout) (cfg : SemanticsConfig) (bytes : Array MemByte) :
     List LlvmType → List Nat → List RegisterValue → Bool → OracleState →

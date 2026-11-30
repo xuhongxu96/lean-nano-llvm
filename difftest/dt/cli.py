@@ -379,6 +379,9 @@ def cmd_run_lean(args) -> int:
         cex = (oracle_alive2.read_counterexample(a["output"], sm, sf)
                if a and a.get("output") else None)
         witness = lean_emit.witness_term(cex) if cex is not None else None
+        # the machine of the counterexample: Alive2's `vscale` when scalable vectors are involved
+        # (refutations only; a proof is about our default machine)
+        vs = oracle_alive2.counterexample_vscale(a["output"]) if witness and kind != "prove" else None
         # the counterexample's results of external calls (the environment of the refutation)
         calls = lean_emit.calls_term(oracle_alive2.parse_call_results(a.get("output", ""))) if witness else None
         # and its initial contents of globals
@@ -389,7 +392,7 @@ def cmd_run_lean(args) -> int:
         name = f"case_{p['id']}_{kind.replace('-', '_')}"
         hints = oracle_alive2.parse_target_values(a.get("output", "")) if witness else None
         block = lean_emit.obligation_block(kind, sm, sf, tm, tf, witness=witness, name=name, calls=calls,
-                                           globals_=gl, hints=hints)
+                                           globals_=gl, hints=hints, vscale=vs)
         return base, block
 
     def single(base, block):

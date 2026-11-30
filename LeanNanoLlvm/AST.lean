@@ -1,4 +1,5 @@
 import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.AST.VScale
 import LeanNanoLlvm.AST.DataLayout
 import LeanNanoLlvm.AST.Resolve
 import LeanNanoLlvm.AST.Print

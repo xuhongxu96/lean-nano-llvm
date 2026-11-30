@@ -1259,6 +1259,7 @@ private def certifySourceByOracleRun (env : RefinementEnv) (w : WitnessCtx) (src
 private def unfoldInitConfigs : TacticM Unit := do
   evalTactic (← `(tactic|
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
+      AST.Definition.atVScale_of_hasScalable_false,
       applyByValCopies, applyByValCopies.go, splitPhis,
       RegisterValue.matchesType, byvalDeferredAttrs, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
       withSiteAttrs_nil,
@@ -1337,6 +1338,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   -- Goal 1: ArgValuesWellFormed
   focus (evalTactic (← `(tactic|
     (simp [Semantics.Definition.ArgValuesWellFormed,
+           AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale,
            Semantics.RegisterValue.WellFormedForList,
            Semantics.RegisterValue.WellFormedFor,
            Semantics.RegisterValue.WellFormedForUniform]; done))))

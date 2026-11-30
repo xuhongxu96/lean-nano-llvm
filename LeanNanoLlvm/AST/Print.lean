@@ -40,6 +40,7 @@ def LlvmType.print : LlvmType → String
   | .ptr 0 => "ptr"
   | .ptr as => s!"ptr addrspace({as})"
   | .vector n elem => s!"<{n} x {elem.print}>"
+  | .scalableVector n elem => s!"<vscale x {n} x {elem.print}>"
   | .array n elem => s!"[{n} x {elem.print}]"
   | .struct false fields =>
       let inner := String.intercalate ", " (LlvmType.printList fields)

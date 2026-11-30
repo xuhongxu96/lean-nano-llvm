@@ -217,7 +217,8 @@ private theorem genUndefZeroExec_error_spec (dl : DataLayout) :
     cases hf : genUndefZeroListExec dl fields with
     | ok _ => rw [hf] at h; cases h
     | error e => rw [hf] at h; cases h; exact genUndefZeroListExec_error_spec dl fields hf
-  | .function .., _, h | .named _, _, h => by unfold genUndefZeroExec at h; cases h; exact ⟨rfl, _, rfl⟩
+  | .function .., _, h | .named _, _, h | .scalableVector .., _, h => by
+    unfold genUndefZeroExec at h; cases h; exact ⟨rfl, _, rfl⟩
 
 private theorem genUndefZeroListExec_error_spec (dl : DataLayout) :
     ∀ (ts : List LlvmType) {err : ExecError},
@@ -284,7 +285,8 @@ private theorem genUndefNondetExec_error_spec (dl : DataLayout) :
     cases hl : genUndefListExec dl fields o with
     | ok _ => rw [hl] at h; cases h
     | error e => rw [hl] at h; cases h; exact genUndefListExec_error_spec dl fields o hl
-  | .function .., _, _, h | .named _, _, _, h => by unfold genUndefNondetExec at h; cases h; exact ⟨rfl, _, rfl⟩
+  | .function .., _, _, h | .named _, _, _, h | .scalableVector .., _, _, h => by
+    unfold genUndefNondetExec at h; cases h; exact ⟨rfl, _, rfl⟩
 
 private theorem genUndefListExec_error_spec (dl : DataLayout) :
     ∀ (ts : List LlvmType) (o : OracleState) {err : ExecError},

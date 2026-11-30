@@ -165,7 +165,7 @@ theorem bogus_store_to_caller_mem_not_refines_nop :
   rintro ⟨_, hbeh⟩
   let ptr1 : Pointer := { prov := .concrete 1, addrWidth := 64, addr := 8#64 }
   have hinst := hbeh callerMem1 [.ptr 0 (.value ptr1)] {} callerMem1_wf
-    (by simp [Semantics.Definition.ArgValuesWellFormed, Semantics.RegisterValue.WellFormedForList,
+    (by simp [Semantics.Definition.ArgValuesWellFormed, AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale, Semantics.RegisterValue.WellFormedForList,
               Semantics.RegisterValue.WellFormedFor, nopCallerDef])
   rw [initCallConfig_1 .modern .default64LE callerMem1 nopCallerDef rfl (Or.inl rfl) rfl rfl rfl rfl] at hinst
   rw [initCallConfig_1 .modern .default64LE callerMem1 bogusStoreCallerDef rfl (Or.inl rfl) rfl rfl rfl rfl] at hinst

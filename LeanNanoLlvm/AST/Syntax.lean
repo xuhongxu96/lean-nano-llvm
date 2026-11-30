@@ -34,6 +34,8 @@ mutual
     | .float ft => mkApp (mkConst ``LlvmType.float) (toExpr ft)
     | .ptr as => mkApp (mkConst ``LlvmType.ptr) (toExpr as)
     | .vector n elem => mkApp2 (mkConst ``LlvmType.vector) (toExpr n) (llvmTypeToExpr elem)
+    | .scalableVector n elem =>
+      mkApp2 (mkConst ``LlvmType.scalableVector) (toExpr n) (llvmTypeToExpr elem)
     | .array n elem => mkApp2 (mkConst ``LlvmType.array) (toExpr n) (llvmTypeToExpr elem)
     | .struct packed fields =>
       mkApp2 (mkConst ``LlvmType.struct) (toExpr packed) (llvmTypeListToExpr fields)
@@ -972,7 +974,9 @@ def elabNanoLlvmDeclaration : Syntax → TermElabM Expr
     let ccStr := (ccName.map (·.getString)).getD ""
     mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
       ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
-      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none]
+      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none,
+      -- `hasScalable`: this syntax has no scalable vector types
+      toExpr false]
   | _ => throwUnsupportedSyntax
 
 elab "[llvm-declaration|" p:nanollvm_declaration "]" : term => elabNanoLlvmDeclaration p
@@ -1074,7 +1078,9 @@ def elabNanoLlvmDefinition : Syntax → TermElabM Expr
     let ccStr := (ccName.map (·.getString)).getD ""
     let decl ← mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
       ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
-      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none]
+      ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none,
+      -- `hasScalable`: this syntax has no scalable vector types
+      toExpr false]
     mkAppM ``Definition.mk #[decl, argNameList, blockList]
   | _ => throwUnsupportedSyntax
 

@@ -164,7 +164,8 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
     (retAttrs : List ValueAttr := []) : Option TraceEvent × Config :=
   match st.declarations.get? fid with
   | some d =>
-    match callSignatureMismatch? retTy d.type argVals callTy? with
+    -- the declaration's type at the machine's `vscale`, as the call site's types are
+    match callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with
     | some msg => (none, .ub msg)
     | none =>
       match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with

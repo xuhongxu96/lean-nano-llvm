@@ -111,7 +111,9 @@ structure SemanticsConfig : Type where
   maxStackDepth : Nat := 256
   /-- Maximum allocated bytes across all live objects. -/
   maxMem        : Nat := 1 <<< 28
-  /-- Runtime `vscale` multiplier for scalable vectors `<vscale x N x T>` (default = 4, matching `llubi`). -/
+  /-- The machine's `vscale`: a scalable vector `<vscale x N x T>` has `N * vscale` lanes (functions
+  run instantiated to it, `Definition.atVScale`) and `llvm.vscale` returns it (default 4, as in
+  `llubi`). -/
   vscale        : Nat := 4
   /-- Whether `llvm.fmuladd` fuses multiply-add (like `fma`) or rounds separately. -/
   fuseFMulAdd   : Bool := true

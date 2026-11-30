@@ -74,11 +74,11 @@ theorem definition_signatureCompatible_iff (x y : AST.Definition) :
     Definition.SignatureCompatible x y ↔ x.prototype.type = y.prototype.type := by
   rfl
 
-theorem argValuesWellFormed_of_signatureCompatible {x y : AST.Definition}
+theorem argValuesWellFormed_of_signatureCompatible {x y : AST.Definition} {v : Nat}
     {args : List RegisterValue}
     (hsig : Definition.SignatureCompatible x y)
-    (hargs : Semantics.Definition.ArgValuesWellFormed x args) :
-    Semantics.Definition.ArgValuesWellFormed y args := by
+    (hargs : Semantics.Definition.ArgValuesWellFormed v x args) :
+    Semantics.Definition.ArgValuesWellFormed v y args := by
   unfold Semantics.Definition.ArgValuesWellFormed at hargs ⊢
   rw [← hsig]
   exact hargs
@@ -767,7 +767,7 @@ def Definition.IsRefinedByIn (env : RefinementEnv) (x y : AST.Definition) : Prop
   Definition.SignatureCompatible x y ∧
   ∀ (initMem : MemoryState) (args : List RegisterValue) (ext : ExtEnv),
     MemoryState.WellFormed initMem →
-    Semantics.Definition.ArgValuesWellFormed x args →
+    Semantics.Definition.ArgValuesWellFormed env.cfg.vscale x args →
     -- both run against the same external environment (`SemanticsConfig.extCalls`)
     let cX := initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext
     let cY := initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext

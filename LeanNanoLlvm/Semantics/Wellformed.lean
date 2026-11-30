@@ -1,4 +1,5 @@
 import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.AST.VScale
 import LeanNanoLlvm.Semantics.Operations
 import LeanNanoLlvm.Tactic
 
@@ -393,9 +394,15 @@ def RegisterValue.WellFormedForList : List AST.LlvmType â†’ List RegisterValue â
   | _, _ => False
 end
 
+-- argument well-formedness instantiates the signature's scalable types (`llvm_wf`)
+attribute [simp_wellform] AST.LlvmType.atVScale AST.LlvmType.atVScaleList AST.LlvmRetType.atVScale
+
+/-- `argVals` are well-formed arguments of `defn` on a machine with `vscale`: values of its
+parameter types, with scalable vectors instantiated (`LlvmType.atVScale`). -/
 @[simp_wellform]
-def Definition.ArgValuesWellFormed (defn : AST.Definition) (argVals : List RegisterValue) : Prop :=
-  match defn.prototype.type with
+def Definition.ArgValuesWellFormed (vscale : Nat) (defn : AST.Definition)
+    (argVals : List RegisterValue) : Prop :=
+  match defn.prototype.type.atVScale vscale with
   | .function _ argTys _ => RegisterValue.WellFormedForList argTys argVals
   | _ => False
 

@@ -169,7 +169,8 @@ def poisonOf : LlvmType → RegisterValue
   | .vector n elem => .vector elem (List.replicate n (poisonOf elem))
   | .array n elem => .array elem (List.replicate n (poisonOf elem))
   | .struct packed fields => .struct packed fields (poisonOfList fields)
-  | .function .. | .named _ => .void
+  -- a scalable vector has no value before it is instantiated (`LlvmType.atVScale`)
+  | .function .. | .named _ | .scalableVector .. => .void
 
 def poisonOfList : List LlvmType → List RegisterValue
   | [] => []
@@ -186,7 +187,7 @@ def nullOf (dl : DataLayout) : LlvmType → RegisterValue
   | .vector n elem => .vector elem (List.replicate n (nullOf dl elem))
   | .array n elem => .array elem (List.replicate n (nullOf dl elem))
   | .struct packed fields => .struct packed fields (nullOfList dl fields)
-  | .function .. | .named _ => .void
+  | .function .. | .named _ | .scalableVector .. => .void
 
 def nullOfList (dl : DataLayout) : List LlvmType → List RegisterValue
   | [] => []

@@ -204,6 +204,7 @@ elab "llvm_intro" : tactic => do
     try evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)) catch _ => pure ()
   evalStep (← `(tactic|
     simp only [Semantics.Definition.ArgValuesWellFormed,
+      AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale,
       RegisterValue.wellFormedForList_cons_iff, RegisterValue.wellFormedForList_nil_iff,
       RegisterValue.wellFormedFor_int_iff, RegisterValue.wellFormedFor_float_iff,
       RegisterValue.wellFormedFor_ptr_iff, RegisterValue.wellFormedFor_vector_iff,
@@ -213,6 +214,7 @@ elab "llvm_intro" : tactic => do
   if let some f := hargsF then destructArgs 4096 f (← IO.mkRef 0)
   evalStep (← `(tactic|
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
+      AST.Definition.atVScale_of_hasScalable_false,
       applyByValCopies, applyByValCopies.go, splitPhis,
       RegisterValue.matchesType, byvalDeferredAttrs, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
       applySingleAttrPure_noundef_bv_value, applySingleAttrPure_noundef_bv_poison,

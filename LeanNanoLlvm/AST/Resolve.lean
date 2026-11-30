@@ -30,6 +30,7 @@ def resolveType (defs : List (LocalId × LlvmType)) : Nat → LlvmType → Excep
       | some body => resolveType defs fuel body
       | none => .error s!"Undefined named type %{nm}"
     | .vector n elem => do .ok (.vector n (← resolveType defs fuel elem))
+    | .scalableVector n elem => do .ok (.scalableVector n (← resolveType defs fuel elem))
     | .array n elem => do .ok (.array n (← resolveType defs fuel elem))
     | .struct packed fs => do
       let fs' ← fs.mapM (resolveType defs fuel)

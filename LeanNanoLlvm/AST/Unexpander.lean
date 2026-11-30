@@ -1597,13 +1597,13 @@ private def unexpandDenormOpt (denorm : Syntax) : UnexpandM (Option (TSyntax `na
 
 @[app_unexpander Declaration.mk]
 def unexpandDeclarationMk : Unexpander
-  | `($_ $name $ty $argAttrs $retAttrs $isNoRet $isNoBuiltin $denorm $ccVal $denormF32 $pers $vsr) => do
-    -- the `float:` override, the personality and `vscale_range` have no surface syntax in
-    -- `[llvm-definition| ...]`
+  | `($_ $name $ty $argAttrs $retAttrs $isNoRet $isNoBuiltin $denorm $ccVal $denormF32 $pers $vsr $hasSc) => do
+    -- the `float:` override, the personality, `vscale_range` and scalable types have no surface
+    -- syntax in `[llvm-definition| ...]`
     let isNone (s : Syntax) : Bool := match stripParens s with
       | `(none) | `(Option.none) => true
       | _ => false
-    unless isNone denormF32 && isNone pers && isNone vsr do throw ()
+    unless isNone denormF32 && isNone pers && isNone vsr && asBool? hasSc == some false do throw ()
     let rAttrs ← unexpandValueAttrList retAttrs
     let aAttrsList ← unexpandArgAttrLists argAttrs
     let denormOpt ← unexpandDenormOpt denorm

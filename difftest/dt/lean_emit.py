@@ -76,11 +76,12 @@ elab "ll_def% " s:str n:str : term => do
     | none => throwError "ll_def%: no definition of @{name}"
 
 open Lean Elab Term Meta in
-/-- `ll_env% "<source module>" "<target module>" "<function>"`: the environment of a pair whose
-functions call others: the declarations and the other definitions of both modules (the source's
-first), with calls of declared-only functions external events (`SemanticsConfig.alive2`).
+/-- `ll_env% "<source module>" "<target module>" "<function>" [vscale]`: the environment of a pair
+whose functions call others: the declarations and the other definitions of both modules (the
+source's first), with calls of declared-only functions external events (`SemanticsConfig.alive2`,
+with the given `vscale` if any).
 Intrinsics (`llvm.*`) are left out: the semantics implements them. -/
-elab "ll_env% " s:str t:str n:str : term => do
+elab "ll_env% " s:str t:str n:str k:(num)? : term => do
   let parse (txt : String) : TermElabM LeanNanoLlvm.AST.Parser.ParsedModule :=
     match LeanNanoLlvm.AST.Parser.parseLlvmModule txt with
     | .error e => throwError "ll_env%: parse error: {e}"
@@ -105,8 +106,11 @@ elab "ll_env% " s:str t:str n:str : term => do
       seen := k :: seen
       out := out.push e
   let tl : LeanNanoLlvm.AST.TopLevel := ⟨out.toList⟩
-  return mkApp3 (mkConst ``LeanNanoLlvm.Refinement.RefinementEnv.ofTopLevel) (toExpr tl)
-    (mkConst ``LeanNanoLlvm.SemanticsConfig.alive2) (toExpr dl)
+  -- an optional `vscale` (the machine's; `SemanticsConfig.alive2`'s by default)
+  let cfg ← match k with
+    | some k => Term.elabTerm (← `({ LeanNanoLlvm.SemanticsConfig.alive2 with vscale := $k })) none
+    | none => pure (Lean.mkConst ``LeanNanoLlvm.SemanticsConfig.alive2)
+  return mkApp3 (Lean.mkConst ``LeanNanoLlvm.Refinement.RefinementEnv.ofTopLevel) (toExpr tl) cfg (toExpr dl)
 
 open Lean Elab Term Meta in
 /-- `ll_mod% "<source module>" "<target module>"`: one module with the globals and functions of
@@ -261,19 +265,24 @@ def calls_functions(txt: str) -> bool:
     return any(not c.startswith("llvm.") for c in re.findall(r"call [^@]*@([-\w.$\"]+)\(", txt))
 
 
-def refinement_relation(src_txt: str, tgt_txt: str) -> str:
+def refinement_relation(src_txt: str, tgt_txt: str, vscale: int | None = None) -> str:
     """``⊒``; ``⊒[SemanticsConfig.alive2]`` when either function mentions ``undef`` (Alive2's
     model: ``undef`` is a nondeterministic value, uninitialized memory and padding ``poison``;
     ``SemanticsConfig.withUndef`` is ``llubi``'s, where they are ``undef``); and, when
     either calls a function or the modules set a data layout, ``⊒⟨ll_env% …⟩``: the source
     module's data layout and the modules' declarations and definitions, with
-    calls of declared-only functions external events (``SemanticsConfig.alive2``)."""
+    calls of declared-only functions external events (``SemanticsConfig.alive2``).
+    With ``vscale`` (a counterexample's machine), the relation's configuration has that ``vscale``:
+    scalable vector types are instantiated to it when the functions run.
+    """
     if (calls_functions(src_txt) or calls_functions(tgt_txt)
             or has_datalayout(src_txt) or has_datalayout(tgt_txt)):
-        return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"{FN}\"⟩"
-    if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
-        return "⊒[SemanticsConfig.alive2]"
-    return "⊒"
+        k = f" {vscale}" if vscale is not None else ""
+        return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"{FN}\"{k}⟩"
+    cfg = "SemanticsConfig.alive2" if (_UNDEF.search(src_txt) or _UNDEF.search(tgt_txt)) else None
+    if vscale is not None:
+        return f"⊒[{{ {cfg or 'SemanticsConfig.modern'} with vscale := {vscale} }}]"
+    return f"⊒[{cfg}]" if cfg else "⊒"
 
 
 def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
@@ -285,13 +294,13 @@ def obligation(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
 def obligation_block(kind: str, src_mod: str, src_fn: str, tgt_mod: str, tgt_fn: str,
                      witness: str | None = None, name: str = "case",
                      calls: str | None = None, globals_: str | None = None,
-                     hints: list[int] | None = None) -> str | None:
+                     hints: list[int] | None = None, vscale: int | None = None) -> str | None:
     """The theorem and its `#print axioms`, without the prelude (see `obligation`)."""
     src_txt = standalone_function(src_mod, src_fn)
     tgt_txt = standalone_function(tgt_mod, tgt_fn)
     src = f"ll_def% {lean_string(src_txt)} \"{FN}\""
     tgt = f"ll_def% {lean_string(tgt_txt)} \"{FN}\""
-    rel = refinement_relation(src_txt, tgt_txt)
+    rel = refinement_relation(src_txt, tgt_txt, vscale)
     if kind == "prove":
         stmt, tac = f"{src} {rel}\n  {tgt}", PROVE_SCRIPT
     elif kind == "disprove-witness":

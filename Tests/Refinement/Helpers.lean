@@ -25,13 +25,15 @@ theorem initCallConfig_0 (cfg : SemanticsConfig) (dl : AST.DataLayout)
     (ht : defn.prototype.type = .function retTy [] false)
     (ha : defn.args = [])
     (hb : defn.blocks = [{ id := bid, code := code, terminator := term }])
-    (hcode : splitPhis code = ([], body)) :
+    (hcode : splitPhis code = ([], body))
+    (hs : defn.prototype.hasScalable = false := by rfl) :
     initCallConfig cfg dl mem ∅ ∅ defn [] ext =
       .running {
         frames := [{ defn := defn, curBlock := bid, remainingCode := body,
                      terminator := term, registers := ∅ }]
         memory := mem, config := cfg, dataLayout := dl, ext := ext } := by
   simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
+      AST.Definition.atVScale_of_hasScalable_false, hs,
              applyByValCopies, applyByValCopies.go,
              ht, ha, hb, hcode, List.length_nil, bne_self_eq_false, Bool.false_or,
              Bool.false_eq_true, ↓reduceIte, ite_self, List.isEmpty_nil, Bool.not_true]
@@ -46,7 +48,8 @@ theorem initCallConfig_1 (cfg : SemanticsConfig) (dl : AST.DataLayout)
     (ha : defn.args = [pId])
     (hb : defn.blocks = [{ id := bid, code := code, terminator := term }])
     (hcode : splitPhis code = ([], body))
-    (hm : arg.matchesType pTy = true) :
+    (hm : arg.matchesType pTy = true)
+    (hs : defn.prototype.hasScalable = false := by rfl) :
     initCallConfig cfg dl mem ∅ ∅ defn [arg] ext =
       .running {
         frames := [{ defn := defn, curBlock := bid, remainingCode := body,
@@ -55,6 +58,7 @@ theorem initCallConfig_1 (cfg : SemanticsConfig) (dl : AST.DataLayout)
         memory := mem, config := cfg, dataLayout := dl, ext := ext } := by
   rcases hpa with hpa | hpa <;>
   (simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
+      AST.Definition.atVScale_of_hasScalable_false, hs,
              applyByValCopies, ht, hpa, ha, hb, hcode, hm,
              List.length_nil, List.length_cons, List.any_nil, List.any_cons, Bool.or_self,
              bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.isEmpty_nil, Bool.not_true]; rfl)
@@ -70,7 +74,8 @@ theorem initCallConfig_2 (cfg : SemanticsConfig) (dl : AST.DataLayout)
     (hb : defn.blocks = [{ id := bid, code := code, terminator := term }])
     (hcode : splitPhis code = ([], body))
     (hm1 : arg1.matchesType pTy1 = true)
-    (hm2 : arg2.matchesType pTy2 = true) :
+    (hm2 : arg2.matchesType pTy2 = true)
+    (hs : defn.prototype.hasScalable = false := by rfl) :
     initCallConfig cfg dl mem ∅ ∅ defn [arg1, arg2] ext =
       .running {
         frames := [{ defn := defn, curBlock := bid, remainingCode := body,
@@ -80,6 +85,7 @@ theorem initCallConfig_2 (cfg : SemanticsConfig) (dl : AST.DataLayout)
         memory := mem, config := cfg, dataLayout := dl, ext := ext } := by
   rcases hpa with hpa | hpa <;>
   (simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
+      AST.Definition.atVScale_of_hasScalable_false, hs,
              applyByValCopies, ht, hpa, ha, hb, hcode, hm1, hm2,
              List.length_nil, List.length_cons, List.any_nil, List.any_cons, Bool.or_self,
              bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.isEmpty_nil, Bool.not_true]; rfl)
