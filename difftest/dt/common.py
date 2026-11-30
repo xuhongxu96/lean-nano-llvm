@@ -14,6 +14,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,32 @@ class Run:
     max_rss_kb: int
 
 
+# Process groups of the commands `run` is waiting for. They run in their own sessions (so a
+# timeout can kill a command with everything it started), which also puts them out of reach of a
+# signal sent to the harness; when the harness is terminated it kills them itself, so that
+# stopping a campaign never leaves checks running.
+_live_groups: set[int] = set()
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _terminate(signum, _frame) -> None:
+    for g in list(_live_groups):
+        _kill_group(g)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+if threading.current_thread() is threading.main_thread():
+    for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(_sig, _terminate)
+
+
 def run(
     argv: list[str],
     *,
@@ -111,16 +138,16 @@ def run(
         cwd=cwd,
         start_new_session=True,
     )
+    _live_groups.add(p.pid)
     try:
         out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=timeout)
         code, to = p.returncode, False
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill_group(p.pid)
         out, err = p.communicate()
         code, to = None, True
+    finally:
+        _live_groups.discard(p.pid)
     wall = time.monotonic() - t0
     rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return Run(
