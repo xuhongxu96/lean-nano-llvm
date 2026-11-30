@@ -413,9 +413,9 @@ def cmd_run_lean(args) -> int:
             return rows
         if len(blocks) == 1:
             return rows + [single(*bases[blocks[0][0]])]
-        # a batch may take as long as its obligations alone would (each is bounded by its heartbeat
-        # budget; the wall-clock limits only guard against runaways)
-        bt = args.batch_timeout if args.batch_timeout is not None else args.timeout * len(blocks)
+        # no process runs longer than one obligation may (`--timeout`, 5 minutes): a batch that
+        # does not finish within it is re-checked one obligation per process
+        bt = args.batch_timeout if args.batch_timeout is not None else args.timeout
         res, info = lean_emit.check_batch(blocks, w / "lean", timeout=bt)
         if res is None:
             # The batch did not complete: every obligation is re-checked in its own process.
@@ -561,7 +561,7 @@ def main(argv: list[str]) -> int:
             s.add_argument("--results-name", default="lean",
                            help="results/<name>.jsonl (a separate set, e.g. a re-run on newer code)")
             s.add_argument("--batch-timeout", type=float, default=None,
-                           help="s, per batch (default: --timeout times the batch size); on timeout the batch is re-checked one obligation per process")
+                           help="s, per batch (default: --timeout, so that no process runs longer than one obligation may); on timeout the batch is re-checked one obligation per process")
 
     s = sub.add_parser("triage")
     s.add_argument("--config", choices=list(oracle_alive2.CONFIGS), default="no-undef-input")
