@@ -12,6 +12,7 @@ import json
 import os
 import resource
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -98,17 +99,28 @@ def run(
 
     t0 = time.monotonic()
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # The command runs in its own session and, on a timeout, its whole process group is killed:
+    # `subprocess.run(timeout=...)` kills only the direct child, and the process it started
+    # (`lake env lean ...` starts `lean`) kept running, unaccounted, loading the host and making
+    # other checks miss their wall-clock limit.
+    p = subprocess.Popen(
+        argv_exec,
+        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        start_new_session=True,
+    )
     try:
-        p = subprocess.run(
-            argv_exec,
-            input=stdin.encode() if stdin is not None else None,
-            capture_output=True,
-            timeout=timeout,
-            cwd=cwd,
-        )
-        out, err, code, to = p.stdout, p.stderr, p.returncode, False
-    except subprocess.TimeoutExpired as e:
-        out, err, code, to = e.stdout or b"", e.stderr or b"", None, True
+        out, err = p.communicate(input=stdin.encode() if stdin is not None else None, timeout=timeout)
+        code, to = p.returncode, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, err = p.communicate()
+        code, to = None, True
     wall = time.monotonic() - t0
     rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return Run(
