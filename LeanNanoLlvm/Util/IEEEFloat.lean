@@ -191,7 +191,7 @@ def toDyadic (x : IEEEFloat fmt) : Bool × Nat × Int :=
     (x.sign, m, e)
 
 /-- Compute `floor(log2(num / den))` exactly for `num > 0, den > 0`. -/
-private def floorLog2Rat (num den : Nat) : Int :=
+def floorLog2Rat (num den : Nat) : Int :=
   let d : Int := (Nat.log2 num : Int) - (Nat.log2 den : Int)
   if d ≥ 0 then
     if num < den <<< d.toNat then d - 1 else d
@@ -207,7 +207,7 @@ def overflowResult (fmt : FloatFormat) (rm : RoundingMode) (sign : Bool) : IEEEF
   | .RTN => if sign then inf fmt true else maxFinite fmt false
 
 /-- Apply IEEE-754 rounding increment decision given `(sign, quot, rem, den, rm)`. -/
-private def shouldRoundUp (rm : RoundingMode) (sign : Bool) (quot rem den : Nat) : Bool :=
+def shouldRoundUp (rm : RoundingMode) (sign : Bool) (quot rem den : Nat) : Bool :=
   if rem == 0 then false
   else match rm with
     | .RTZ => false

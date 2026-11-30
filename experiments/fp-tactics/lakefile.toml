@@ -1,0 +1,13 @@
+name = "fp-tactics"
+version = "0.1.0"
+defaultTargets = ["FpTactics", "Examples"]
+
+[[require]]
+name = "lean-nano-llvm"
+path = "../.."
+
+[[lean_lib]]
+name = "FpTactics"
+
+[[lean_lib]]
+name = "Examples"
