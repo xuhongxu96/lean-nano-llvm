@@ -814,16 +814,21 @@ private def revealExecSuccessor : TacticM Unit := do
     match e with
     | .proj ``Prod 0 y => ((snd? y).map isExec).getD false
     | _ => e.isAppOfArity ``Prod.fst 3 && (((snd? (e.getArg! 2)).map isExec).getD false)
-  let some e := ty.find? isSucc | throwError "revealExecSuccessor: no successor in the goal"
-  let e' ← g.withContext <| withTransparency .default <| deepWhnfSpine e 64
-  -- the successor must be a configuration (a step on a configuration with an unresolved choice,
-  -- e.g. an `ite` on a symbolic condition, does not evaluate: the caller falls back)
-  -- (an `ite` of configurations is split by the loop next)
-  unless [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
-      ``Semantics.Config.resourceError, ``Semantics.Config.staticError, ``ite, ``dite].any
-      e'.isAppOf do
-    throwError "revealExecSuccessor: the successor does not evaluate"
-  let g' ← g.replaceTargetDefEq (ty.replace fun x => if x == e then some e' else none)
+  if (ty.find? isSucc).isNone then throwError "revealExecSuccessor: no successor in the goal"
+  -- every successor (both sides', after a step with an event on both)
+  let mut ty := ty
+  for _ in [0:4] do
+    let some e := ty.find? isSucc | break
+    let e' ← g.withContext <| withTransparency .default <| deepWhnfSpine e 64
+    -- the successor must be a configuration (a step on a configuration with an unresolved
+    -- choice, e.g. an `ite` on a symbolic condition, does not evaluate: the caller falls back);
+    -- an `ite` of configurations is split by the loop next
+    unless [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
+        ``Semantics.Config.resourceError, ``Semantics.Config.staticError, ``ite, ``dite].any
+        e'.isAppOf do
+      throwError "revealExecSuccessor: the successor does not evaluate"
+    ty := ty.replace fun x => if x == e then some e' else none
+  let g' ← g.replaceTargetDefEq ty
   replaceMainGoal [g']
 
 /-- Close a goal `∀ ys, lhs = rhs` (or `lhs = rhs`) by reflexivity checked by the kernel only:
@@ -862,6 +867,30 @@ private def stepByExec (which : String) : TacticM Bool := do
     | "right" =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_right
       evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
+    | "event" =>
+      -- the event, read off the source's step; the lemma instantiated with it, then applied
+      let g ← getMainGoal
+      let gs ← g.withContext do
+        let ty ← instantiateMVars (← g.getType)
+        let cX := ty.getArg! 1
+        let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
+        let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]
+        let ev ← withTransparency .default <| whnf (← mkAppM ``Prod.fst #[ex])
+        unless ev.isAppOfArity ``Option.some 2 do throwError "stepByExec: the source emits no event"
+        let lem ← mkConstWithFreshMVarLevels
+          `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_both_ptrFree
+        let gs ← g.apply lem
+        -- the goals: hwf, hevX (`… = some ?e`), hcf, hdet, hevY, hpf, the continuation
+        let hwf := gs.head!
+        hwf.assumption
+        let hevX := gs[1]!
+        let hevTy ← instantiateMVars (← hevX.getType)
+        let rhs := hevTy.getArg! 2
+        unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
+          throwError "stepByExec: unexpected event goal"
+        rhs.appArg!.mvarId!.assign ev.appArg!
+        pure gs.tail
+      setGoals gs
     | _ =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_det
       evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
@@ -869,7 +898,7 @@ private def stepByExec (which : String) : TacticM Bool := do
     if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
       IO.eprintln s!"stepByExec {which}: goals {← (← getGoals).mapM fun g => g.getTag}"
     -- the side conditions come first, in order; the continuation is the last goal
-    let n := if which == "left" then 1 else 3
+    let n := if which == "left" then 1 else if which == "event" then 5 else 3
     let gs ← getGoals
     if gs.length < n + 1 then throwError "stepByExec: unexpected goals"
     for g in gs.take n do closeByKernelRfl g
@@ -989,7 +1018,13 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
       if (← instantiateMVars (← getMainTarget)) != before then return true
     else return true
   if isStep actX && (← stepByExec "left") then return true
-  if isStep actY && (← stepByExec "right") then return true
+  if isStep actY then
+    if ← stepByExec "right" then
+      if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
+        IO.eprintln s!"lastResort: right ok, goals {← (← getGoals).mapM (·.getTag)}"
+      return true
+  -- both sides emit an event (an external call): stepped together
+  if isStep actX && isStep actY && (← stepByExec "event") then return true
   if isStep actX || isStep actY then return ← trySplitOnePoisonOr
   return false
 
@@ -1098,6 +1133,13 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
     goals immediately, and reduces `.halted` vs `.halted` to `RegisterValue.IsRefinedBy .id retX retY`. -/
 elab "llvm_symexec" : tactic => do
   symexecLoop 128
+  if (← IO.getEnv "LNL_SYMEXEC_LOST").isSome then
+    let goals ← getGoals
+    let mctx ← getMCtx
+    for (m, d) in mctx.decls do
+      if !(← m.isAssigned) && !(← m.isDelayedAssigned) && !goals.contains m then
+        if (← instantiateMVars d.type).isAppOf ``Config.IsRefinedBy then
+          IO.eprintln s!"LOST goal {d.userName} kind={repr d.kind}"
   if (← IO.getEnv "LNL_SYMEXEC_STUCK").isSome then
     let desc : NextAction → String
       | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {(n.componentsRev.headD .anonymous).toString}"

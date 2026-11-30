@@ -779,6 +779,25 @@ example : True := by
       ]) := by llvm_disprove [.bv 32 (.value 7#32)]
   trivial
 
+set_option maxHeartbeats 1000000 in
+/-- Both sides make the same external call (no pointer argument): the calls are stepped together
+(`Config.IsRefinedBy.of_event_step_both`, by the interpreter's step on each side), and the
+continuations are compared under the environment's answer. -/
+example : [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %y = add i32 %x, 0
+      call void @ext(i32 %y)
+      ret i32 %x
+    }
+    ] ⊒⟨extVoidEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      call void @ext(i32 %x)
+      ret i32 %x
+    }
+    ] := by llvm_refine
+
 /-- A source with UB before any event is refined by every target, also one that makes calls. -/
 example : [llvm-definition|
     define void @f(i32 %x) {
