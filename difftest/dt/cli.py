@@ -406,7 +406,10 @@ def cmd_run_lean(args) -> int:
             return rows
         if len(blocks) == 1:
             return rows + [single(*bases[blocks[0][0]])]
-        res, info = lean_emit.check_batch(blocks, w / "lean", timeout=args.batch_timeout)
+        # a batch may take as long as its obligations alone would (each is bounded by its heartbeat
+        # budget; the wall-clock limits only guard against runaways)
+        bt = args.batch_timeout if args.batch_timeout is not None else args.timeout * len(blocks)
+        res, info = lean_emit.check_batch(blocks, w / "lean", timeout=bt)
         if res is None:
             # The batch did not complete: every obligation is re-checked in its own process.
             return rows + [{**single(*bases[k]), "batch_fallback": info} for k, _ in blocks]
@@ -550,8 +553,8 @@ def main(argv: list[str]) -> int:
             s.add_argument("--pairs-file", help="only the pairs listed (one id per line)")
             s.add_argument("--results-name", default="lean",
                            help="results/<name>.jsonl (a separate set, e.g. a re-run on newer code)")
-            s.add_argument("--batch-timeout", type=float, default=900,
-                           help="s, per batch; on timeout the batch is re-checked one obligation per process")
+            s.add_argument("--batch-timeout", type=float, default=None,
+                           help="s, per batch (default: --timeout times the batch size); on timeout the batch is re-checked one obligation per process")
 
     s = sub.add_parser("triage")
     s.add_argument("--config", choices=list(oracle_alive2.CONFIGS), default="no-undef-input")

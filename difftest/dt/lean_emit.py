@@ -286,7 +286,9 @@ HEARTBEATS = 1_000_000
 # One elaboration thread per process: parallelism comes from running many processes, and a
 # single thread keeps each check's resource use independent of the host's core count.
 # (`llvm_disprove`'s search budget is in heartbeats, so its outcome does not depend on load.)
-LEAN_FLAGS = ["-j1"]
+# Lean stops reporting after 100 errors in a file (`maxErrors`); a batch of failing obligations
+# reaches that, and the obligations after it would get no verdict (and be re-checked one by one).
+LEAN_FLAGS = ["-j1", "-DmaxErrors=1000000"]
 
 LEAN_ERR_RE = re.compile(r"^(?P<file>[^:\n]+):(?P<line>\d+):(?P<col>\d+): error(?:\([^)\s]*\))?: (?P<msg>.*)$", re.M)
 
