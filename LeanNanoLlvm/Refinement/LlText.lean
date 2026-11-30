@@ -2,6 +2,7 @@ import Lean
 import LeanNanoLlvm.Refinement.Refinement
 import LeanNanoLlvm.AST.Parser
 import LeanNanoLlvm.AST.Syntax
+import LeanNanoLlvm.Semantics.Module
 
 /-!
 # LLVM IR text in Lean terms
@@ -57,6 +58,32 @@ elab "ll_env% " s:str n:str : term => envOf s.getString n.getString "ll_env%"
 `@<name>`. -/
 elab "ll_def_as% " s:str n:str r:str : term =>
   definitionOf s.getString n.getString "ll_def_as%" (some r.getString)
+
+private def topLevelOf (txt : String) (what : String) : TermElabM AST.TopLevel := do
+  match AST.Parser.parseLlvmModule txt with
+  | .error e => throwError "{what}: parse error: {e}"
+  | .ok pm => return pm.topLevel
+
+/-- `ll_mod% "<module text>"`: the module (`AST.TopLevel`), e.g. a counterexample's initial memory
+(`llvm_disprove … (module := ll_mod% "…")`, its globals at their initializers). -/
+elab "ll_mod% " s:str : term => do
+  return toExpr (← topLevelOf s.getString "ll_mod%")
+
+/-- `ll_global_ptr% "<module text>" "<global>"`: the pointer to `@<global>` in the module's
+initialized memory (`moduleMem` under `SemanticsConfig.alive2`), as a `RegisterValue`: a
+counterexample's argument that points into an object of its initial memory. -/
+elab "ll_global_ptr% " s:str g:str : term => do
+  let tl ← topLevelOf s.getString "ll_global_ptr%"
+  let mem := Semantics.moduleMem tl .alive2 .default64LE
+  match mem.globalAddrs.get? (.name g.getString) with
+  | some ⟨.concrete id, w, addr⟩ =>
+    let idS := Syntax.mkNumLit (toString id)
+    let wS := Syntax.mkNumLit (toString w)
+    let aS := Syntax.mkNumLit (toString addr.toNat)
+    elabTerm (← `(LeanNanoLlvm.Semantics.RegisterValue.ptr 0 (PoisonOr.value
+      { prov := LeanNanoLlvm.Semantics.Provenance.concrete $idS, addrWidth := $wS,
+        addr := BitVec.ofNat $wS $aS }))) none
+  | _ => throwError "ll_global_ptr%: no global @{g.getString} (with an object)"
 
 /-- `ll_refines% "<module>"`: `@src` of the module is refined by its `@tgt`, in the module's
 environment (the form of Alive2's single-file tests). Both are compared under one name (`@f`),

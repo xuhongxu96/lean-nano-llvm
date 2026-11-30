@@ -393,6 +393,22 @@ theorem MemoryState.fillGlobals_wf {mem : MemoryState} (hwf : mem.WellFormed) :
   | [] => hwf
   | (n, pat) :: rest => MemoryState.fillGlobals_wf (MemoryState.fillGlobal_wf hwf n pat) rest
 
+/-- Each global `(name, address)` at the given address (`MemoryState.insertGlobalAddr`): an initial
+memory where a global is somewhere else, e.g. an `extern_weak` global at null. -/
+def MemoryState.placeGlobals (mem : MemoryState) : List (String × Pointer) → MemoryState
+  | [] => mem
+  | (n, p) :: rest => (mem.insertGlobalAddr (.name n) p).placeGlobals rest
+
+theorem MemoryState.placeGlobals_wf {mem : MemoryState} (hwf : mem.WellFormed) :
+    ∀ gs, (mem.placeGlobals gs).WellFormed
+  | [] => hwf
+  | (n, p) :: rest => by
+    -- well-formedness is about the objects, not the global names
+    have h1 : (mem.insertGlobalAddr (.name n) p).WellFormed := by
+      cases mem
+      exact ⟨hwf.nextAllocId_pos, hwf.nextAddr_ge, hwf.objects_wf⟩
+    exact MemoryState.placeGlobals_wf h1 rest
+
 /-- Execute a `Definition`, returning the full `(trace, finalConfig, finalOracle)`. -/
 def runDefinitionWithTrace (defn : Definition) (args : List RegisterValue := [])
     (cfg : SemanticsConfig := .modern) (dl : DataLayout := .default64LE)

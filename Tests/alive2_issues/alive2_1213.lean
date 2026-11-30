@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,10 +12,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): external
-calls with pointer arguments are not yet stepped by the refutation. -/
-def alive2_1213_claim : Prop :=
-  ¬ ll_refines% "declare void @f(ptr)
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` does not refine `@src`, as the issue says. -/
+theorem alive2_1213 :
+    ¬ ll_refines% "declare void @f(ptr)
 
 define void @src(ptr %a) {
 entry:
@@ -26,6 +27,10 @@ define void @tgt(ptr %a) {
 entry:
   ret void
 }
-"
+" := by
+  -- `%a` points into a global: `@src`'s store is defined and its call to `@f` is an event
+  -- `@tgt` does not make
+  llvm_disprove [ll_global_ptr% "@w = global [16 x i8] zeroinitializer" "w"]
+    (module := ll_mod% "@w = global [16 x i8] zeroinitializer")
 
 end LeanNanoLlvm.Tests.Alive2Issues

@@ -880,10 +880,30 @@ def _root_.LeanNanoLlvm.Semantics.Config.haltedVal! : Config → RegisterValue
   | .halted v _ => v
   | _ => .void
 
+/-- `true` only if no memory injection relates the provenances: different kinds (an object's
+against none, a wildcard against a concrete one), or a wildcard resolved to an object against an
+unresolved one. -/
+def provNotRefinesB : Provenance → Provenance → Bool
+  | .nullary, .nullary => false
+  | .concrete _, .concrete _ => false
+  | .wildcard _ ks _, .wildcard _ kt _ => ks.isSome && kt.isNone
+  | _, _ => true
+
+theorem not_provIsRefinedBy_of_provNotRefinesB {pS pT : Provenance}
+    (h : provNotRefinesB pS pT = true) (inj : MemoryInjection) : ¬ Provenance.IsRefinedBy inj pS pT := by
+  cases pS with
+  | nullary => cases pT <;> simp_all [provNotRefinesB, Provenance.IsRefinedBy]
+  | concrete a => cases pT <;> simp_all [provNotRefinesB, Provenance.IsRefinedBy]
+  | wildcard g ks w =>
+    cases pT with
+    | wildcard g' kt w' =>
+      cases ks <;> cases kt <;> simp_all [provNotRefinesB, Provenance.IsRefinedBy]
+    | _ => simp_all [provNotRefinesB, Provenance.IsRefinedBy]
+
 mutual
 /-- `true` only if no memory injection relates the values (decided by evaluation): different
-shapes, a defined value against poison, different integers, floats or addresses. Pointer
-provenance and bytes are not compared (`false`, no conclusion). -/
+shapes, a defined value against poison, different integers, floats, addresses or kinds of
+provenance (`provNotRefinesB`). Bytes are not compared (`false`, no conclusion). -/
 def notRefinesB : RegisterValue → RegisterValue → Bool
   | .bv wx vx, .bv wy vy =>
     !(wx == wy) ||
@@ -900,7 +920,8 @@ def notRefinesB : RegisterValue → RegisterValue → Bool
   | .ptr asx px, .ptr asy py =>
     !(asx == asy) ||
     match px, py with
-    | .value a, .value b => a.addrWidth != b.addrWidth || a.addr.toNat != b.addr.toNat
+    | .value a, .value b =>
+      a.addrWidth != b.addrWidth || a.addr.toNat != b.addr.toNat || provNotRefinesB a.prov b.prov
     | .value _, .poison => true
     | .poison, _ => false
   | .vector tx esx, .vector ty esy => !(decide (tx = ty)) || notRefinesListB esx esy
@@ -936,10 +957,14 @@ theorem not_isRefinedBy_of_notRefinesB : ∀ (vX vY : RegisterValue), notRefines
       simp_all [notRefinesB, RegisterValue.IsRefinedBy, Pointer.IsRefinedBy]
     all_goals first
       | (rename_i a b
-         obtain ⟨_, ⟨hw, ha⟩, _⟩ := hr
+         obtain ⟨_, ⟨hw, ha⟩, hp⟩ := hr
          obtain ⟨pa, wa, xa⟩ := a; obtain ⟨pb, wb, xb⟩ := b
-         simp only at hw ha h
-         subst hw; subst ha; simp_all)
+         simp only at hw ha h hp
+         subst hw; subst ha
+         rcases h with (h | h) | h
+         · simp_all
+         · simp_all
+         · exact not_provIsRefinedBy_of_provNotRefinesB h inj hp)
       | skip
   | .vector tx esx, .vector ty esy, h, inj, hr => by
     simp only [notRefinesB, Bool.or_eq_true, Bool.not_eq_true'] at h

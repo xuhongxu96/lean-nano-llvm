@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,10 +12,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): the
-refutation search does not try an initial memory with the global at null. -/
-def alive2_1185_claim : Prop :=
-  ¬ ll_refines% "@GLIBC_PRIVATE = extern_weak global {}
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` does not refine `@src`, as the issue says. -/
+theorem alive2_1185 :
+    ¬ ll_refines% "@GLIBC_PRIVATE = extern_weak global {}
 
 define noundef zeroext i1 @src() unnamed_addr {
 start:
@@ -27,6 +28,8 @@ define noundef zeroext i1 @tgt() unnamed_addr {
 start:
   ret i1 false
 }
-"
+" := by
+  -- the `extern_weak` global at null: `@src` returns `true`, `@tgt` `false`
+  llvm_disprove [] (globalAddrs := [("GLIBC_PRIVATE", Pointer.null AST.DataLayout.default64LE 0)])
 
 end LeanNanoLlvm.Tests.Alive2Issues

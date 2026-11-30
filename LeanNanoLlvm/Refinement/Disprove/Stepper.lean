@@ -1293,13 +1293,21 @@ private unsafe def evalGlobalsImpl (e : Expr) : MetaM (List (String × List Nat)
 private def evalGlobals (_ : Expr) : MetaM (List (String × List Nat)) :=
   throwError "evalGlobals requires compiled VM"
 
+private unsafe def evalPlacementsImpl (e : Expr) : MetaM (List (String × Pointer)) :=
+  Lean.Meta.evalExpr (List (String × Pointer))
+    (mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String) (mkConst ``Pointer))) e
+
+@[implemented_by evalPlacementsImpl]
+private def evalPlacements (_ : Expr) : MetaM (List (String × Pointer)) :=
+  throwError "evalPlacements requires compiled VM"
+
 /-- Prove `⊢ ¬ (src ⊒ tgt)` given an explicit `Expr` of type `List RegisterValue` (the arguments),
 optionally one of type `ExtEnv` (the external functions' behaviour; default: every call returns
 zero and writes nothing) and optionally one of type `AST.TopLevel` (a module whose initialized
 memory, its globals, is the initial memory, `moduleMem`; default: empty memory). -/
 def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     (modExpr? : Option Expr := none) (globalsExpr? : Option Expr := none)
-    (hints : List Nat := []) : TacticM Unit := do
+    (hints : List Nat := []) (placementsExpr? : Option Expr := none) : TacticM Unit := do
   -- Unfold named `Definition` constants (if any) so `ArgValuesWellFormed` and `initCallConfig` reduce.
   let (envE, srcExpr, tgtExpr) ← extractNotDefRefines
   let env ← evalEnv envE
@@ -1319,6 +1327,13 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
       pure (mkApp2 (mkConst ``MemoryState.fillGlobals) memExpr gsE,
         mkApp3 (mkConst ``MemoryState.fillGlobals_wf) memExpr memWf gsE,
         mem.fillGlobals (← evalGlobals gsE))
+  -- the counterexample's addresses of globals (e.g. an `extern_weak` global at null)
+  let (memExpr, memWf, mem) ← match placementsExpr? with
+    | none => pure (memExpr, memWf, mem)
+    | some psE =>
+      pure (mkApp2 (mkConst ``MemoryState.placeGlobals) memExpr psE,
+        mkApp3 (mkConst ``MemoryState.placeGlobals_wf) memExpr memWf psE,
+        mem.placeGlobals (← evalPlacements psE))
   let w : WitnessCtx := { ext, mem, memWf, hints }
   for e in #[srcExpr, tgtExpr] do
     if let some nm := e.getAppFn.constName? then

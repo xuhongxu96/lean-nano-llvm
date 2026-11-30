@@ -57,6 +57,9 @@ syntax "(" &"module" " := " term ")" : disproveWitnessOpt
 /-- Initial contents of globals: `[("g", [byte, ...]), ...]`, each object filled with its
 repeating byte pattern (`MemoryState.fillGlobals`). -/
 syntax "(" &"globals" " := " term ")" : disproveWitnessOpt
+/-- Addresses of globals in the initial memory: `[("g", p), ...]`, each global `@g` at the pointer
+`p` (`MemoryState.placeGlobals`), e.g. an `extern_weak` global at null. -/
+syntax "(" &"globalAddrs" " := " term ")" : disproveWitnessOpt
 /-- Values to try first for the target's choices (`undef`, NaN payloads, ...): e.g. the target's
 values in the counterexample. A heuristic only: the run they give is checked like any other. -/
 syntax "(" &"hints" " := " "[" num,* "]" ")" : disproveWitnessOpt
@@ -66,7 +69,8 @@ optionally the results of the calls of external functions in the order they are 
 (`ExtEnv.ofResults`; default: every call returns zero) and a module whose initialized memory (its
 globals, `moduleMem`) is the initial memory (default: empty memory):
 and the initial contents of globals (`(globals := [("g", [byte, …])])`, each object filled with its
-repeating byte pattern): `llvm_disprove [args] (calls := [r₁, …]) (module := m) (globals := gs)`. -/
+repeating byte pattern), and addresses of globals (`(globalAddrs := [("g", p)])`):
+`llvm_disprove [args] (calls := [r₁, …]) (module := m) (globals := gs) (globalAddrs := ps)`. -/
 syntax "llvm_disprove " "[" term,* "]" (ppSpace disproveWitnessOpt)* : tactic
 
 elab_rules : tactic
@@ -77,6 +81,7 @@ elab_rules : tactic
     let mut modExpr? : Option Expr := none
     let mut globalsExpr? : Option Expr := none
     let mut hints : List Nat := []
+    let mut placementsExpr? : Option Expr := none
     for o in opts do
       match o with
       | `(disproveWitnessOpt| (calls := [$rs,*])) =>
@@ -87,10 +92,14 @@ elab_rules : tactic
         let ty := mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String)
           (mkApp (mkConst ``List [0]) (mkConst ``Nat)))
         globalsExpr? := some (← instantiateMVars (← elabTerm g (some ty)))
+      | `(disproveWitnessOpt| (globalAddrs := $g)) =>
+        let ty := mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String)
+          (mkConst ``Pointer))
+        placementsExpr? := some (← instantiateMVars (← elabTerm g (some ty)))
       | `(disproveWitnessOpt| (hints := [$ns,*])) =>
         hints := ns.getElems.toList.map (·.getNat)
       | _ => throwUnsupportedSyntax
-    proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr? hints
+    proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr? hints placementsExpr?
 
 /-- A setting of `llvm_disprove`'s search: `(heartbeats := N)` (thousands; deterministic) or
 `(timeout := ms)` (wall clock; a safety net, not deterministic). -/
