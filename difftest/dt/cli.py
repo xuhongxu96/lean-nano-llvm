@@ -374,7 +374,11 @@ def cmd_run_lean(args) -> int:
         base = {"run_id": rid, "pair": p["id"], "origin": p["origin"], "obligation": kind,
                 "static_scope": lean_emit.pair_is_translatable(sm, tm)}
         a = alive.get(p["id"])
-        witness = lean_emit.witness_term(a["counterexample"]) if a and a.get("counterexample") else None
+        # the counterexample is read again from Alive2's output, so that improvements of the reader
+        # apply to results recorded before them
+        cex = (oracle_alive2.read_counterexample(a["output"], sm, sf)
+               if a and a.get("output") else None)
+        witness = lean_emit.witness_term(cex) if cex is not None else None
         # the counterexample's results of external calls (the environment of the refutation)
         calls = lean_emit.calls_term(oracle_alive2.parse_call_results(a.get("output", ""))) if witness else None
         # and its initial contents of globals

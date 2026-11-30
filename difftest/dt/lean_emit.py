@@ -29,8 +29,11 @@ closers do not prove them; such a proof is ``nonstandard-axioms`` like one of ``
 ``src ⊒ tgt`` is ``Definition.IsRefinedByWith .modern .default64LE``: no ``undef`` and
 LLVM's default little-endian 64-bit data layout, which is why the primary Alive2 configuration
 is ``--disable-undef-input``. A pair whose functions contain ``undef`` uses
-``src ⊒[SemanticsConfig.withUndef] tgt`` instead (``undef`` is a nondeterministic value, as in
-Alive2); on programs without ``undef`` the two relations coincide. A pair whose functions call
+``src ⊒[SemanticsConfig.alive2] tgt`` instead: Alive2's model, where ``undef`` is a
+nondeterministic value but uninitialized memory and the padding of stored aggregates are
+``poison`` (``SemanticsConfig.withUndef`` is ``llubi``'s model, where they are ``undef``; the
+semantics follows ``llubi`` by default and Alive2's differences are configuration switches). On
+programs without ``undef`` the relations coincide. A pair whose functions call
 other functions uses ``src ⊒⟨ll_env% …⟩ tgt``: the environment of both modules (their
 declarations and other definitions), where a call of a declared-only function is an external
 event whose result and memory writes come from an environment the relation quantifies over
@@ -43,7 +46,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import ir
+from . import ir, oracle_alive2
 from .common import REPO, run, sha256
 
 PRELUDE = '''import LeanNanoLlvm.Refinement
@@ -158,18 +161,53 @@ def standalone_function(module: str, fn: str, rename: str = FN) -> str:
     return pat.sub("@" + rename, module)
 
 
+def type_term(t: Any) -> str:
+    """The Lean `AST.LlvmType` of a type tree (`oracle_alive2.parse_type`)."""
+    k = t[0]
+    if k == "int":
+        return f"(AST.LlvmType.int {t[1]})"
+    if k == "float":
+        return f"(AST.LlvmType.float AST.FloatType.{t[1]})"
+    if k == "ptr":
+        return f"(AST.LlvmType.ptr {t[1]})"
+    if k in ("vector", "array"):
+        return f"(AST.LlvmType.{k} {t[1]} {type_term(t[2])})"
+    return f"(AST.LlvmType.struct {'true' if t[1] else 'false'} [{', '.join(type_term(f) for f in t[2])}])"
+
+
 def value_term(ty: str, val: dict[str, Any]) -> str | None:
     """The Lean `RegisterValue` of a value Alive2 reports (`oracle_alive2.parse_value`), or None
-    when it is not an integer, a float or poison of either."""
-    m = re.fullmatch(r"i(\d+)", ty)
-    if val.get("kind") == "poison" and m:
-        return f"RegisterValue.bv {m.group(1)} PoisonOr.poison"
-    if val.get("kind") == "int":
-        return f"RegisterValue.bv {val['width']} (PoisonOr.value (BitVec.ofNat {val['width']} {val['bits']}))"
-    if val.get("kind") == "float":
-        return f"RegisterValue.float AST.FloatType.{val['type']} (PoisonOr.value {{ bits := BitVec.ofNat _ {val['bits']} }})"
-    if val.get("kind") == "poison" and ty in ("half", "bfloat", "float", "double"):
-        return f"RegisterValue.float AST.FloatType.{ty} PoisonOr.poison"
+    when it cannot be written down (``undef``, a pointer into an object, an unread value)."""
+    t = val.get("ltype")
+    if t is None:
+        r = oracle_alive2.parse_type(ty)
+        if r is None:
+            return None
+        t = r[0]
+    k = val.get("kind")
+    if k == "poison":
+        if t[0] == "int":
+            return f"(RegisterValue.bv {t[1]} PoisonOr.poison)"
+        if t[0] == "float":
+            return f"(RegisterValue.float AST.FloatType.{t[1]} PoisonOr.poison)"
+        if t[0] == "ptr":
+            return f"(RegisterValue.ptr {t[1]} PoisonOr.poison)"
+        return None
+    if k == "int":
+        w = t[1]
+        return f"(RegisterValue.bv {w} (PoisonOr.value (BitVec.ofNat {w} {val['bits']})))"
+    if k == "float":
+        return f"(RegisterValue.float AST.FloatType.{t[1]} (PoisonOr.value {{ bits := BitVec.ofNat _ {val['bits']} }}))"
+    if k == "null":
+        return f"(RegisterValue.ptr {t[1]} (PoisonOr.value (Pointer.null AST.DataLayout.default64LE {t[1]})))"
+    if k in ("vector", "array", "struct"):
+        elems = [value_term("", e) for e in val["elems"]]
+        if any(e is None for e in elems):
+            return None
+        body = "[" + ", ".join(elems) + "]"
+        if k == "struct":
+            return f"(RegisterValue.struct {'true' if t[1] else 'false'} [{', '.join(type_term(f) for f in t[2])}] {body})"
+        return f"(RegisterValue.{k} {type_term(t[2])} {body})"
     return None
 
 
@@ -224,7 +262,9 @@ def calls_functions(txt: str) -> bool:
 
 
 def refinement_relation(src_txt: str, tgt_txt: str) -> str:
-    """``⊒``; ``⊒[SemanticsConfig.withUndef]`` when either function mentions ``undef``; and, when
+    """``⊒``; ``⊒[SemanticsConfig.alive2]`` when either function mentions ``undef`` (Alive2's
+    model: ``undef`` is a nondeterministic value, uninitialized memory and padding ``poison``;
+    ``SemanticsConfig.withUndef`` is ``llubi``'s, where they are ``undef``); and, when
     either calls a function or the modules set a data layout, ``⊒⟨ll_env% …⟩``: the source
     module's data layout and the modules' declarations and definitions, with
     calls of declared-only functions external events (``SemanticsConfig.alive2``)."""
@@ -232,7 +272,7 @@ def refinement_relation(src_txt: str, tgt_txt: str) -> str:
             or has_datalayout(src_txt) or has_datalayout(tgt_txt)):
         return f"⊒⟨ll_env% {lean_string(src_txt)} {lean_string(tgt_txt)} \"{FN}\"⟩"
     if _UNDEF.search(src_txt) or _UNDEF.search(tgt_txt):
-        return "⊒[SemanticsConfig.withUndef]"
+        return "⊒[SemanticsConfig.alive2]"
     return "⊒"
 
 

@@ -377,3 +377,11 @@ theorem topPlaced_allocate_ok :
   decide +kernel
 
 end
+
+/-! Uninitialized memory and padding: `poison` without `undef`; `undef` bytes with `undef`
+(`llubi`'s model, `withUndef`); `poison` again in Alive2's model (`alive2`, `uninitPoison`), where
+`undef` values exist but memory is never `undef`. -/
+
+example : MemByte.uninitFor .modern = MemByte.poison := rfl
+example : MemByte.uninitFor .withUndef = MemByte.undef := rfl
+example : MemByte.uninitFor .alive2 = MemByte.poison := rfl

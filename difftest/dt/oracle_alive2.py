@@ -7,7 +7,7 @@ Each pair module defines ``@src`` and ``@tgt``; ``alive-tv`` checks that ``tgt``
   "(syntactically equal)" variant).
 * ``incorrect``: "Transformation doesn't verify!" with an SMT counterexample.
   ``error_kind`` is one of ``ERROR_KINDS``; ``counterexample`` lists the input values of
-  Alive2's (minimized) model, parsed where they are integers, floats, ``poison`` or ``undef``;
+  Alive2's (minimized) model, parsed by type (`parse_value`);
   ``unique`` records Alive2's "The counterexample is unique" note.
 * ``inconclusive``: Alive2 could not decide: SMT timeout or memory-out, a counterexample
   that depends on approximated semantics ("Couldn't prove the correctness"), or a function
@@ -51,28 +51,231 @@ SUMMARY_RE = re.compile(
     r"Summary:\s+(\d+) correct transformations\s+(\d+) incorrect transformations\s+"
     r"(\d+) failed-to-prove transformations\s+(\d+) Alive2 errors"
 )
-EXAMPLE_VAR_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$\"]+) = (?P<val>.*)$")
-INT_VAL_RE = re.compile(r"^#x([0-9a-f]+) \((-?\d+)\)")
-FLOAT_VAL_RE = re.compile(r"^#x([0-9a-f]+) \(([^)]*)\)")
+# an input in a counterexample; unnamed values are printed `%#0`, `%#1`, ...
+EXAMPLE_VAR_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$\"#]+) = (?P<val>.*)$")
+# An integer or float value: its bits in hexadecimal, then Alive2's reading(s) of them in
+# parentheses: `#x05 (5)`, `#xd4 (212, -44)` (unsigned and signed), `#x7f800000 (+oo)`. The
+# parenthesis is absent for some wide values.
+HEX_VAL_RE = re.compile(r"#x([0-9a-f]+)(?: \(([^()]*)\))?")
+
+FLOAT_TYPES = ("half", "bfloat", "float", "double", "fp128", "x86_fp80", "ppc_fp128")
 
 
-def parse_value(ty: str, raw: str) -> dict[str, Any]:
+def parse_type(text: str, named: dict[str, str] | None = None) -> tuple[Any, str] | None:
+    """An LLVM type at the start of `text` and the rest of the text, or None. Types are JSON
+    trees: ``["int", w]``, ``["float", name]``, ``["ptr", addrspace]``, ``["vector", n, t]``,
+    ``["array", n, t]``, ``["struct", packed, [t, ...]]``. Whatever follows the type (Alive2
+    prints a parameter's attributes after its type: ``i32 noundef``, ``float nofpclass(nan)``)
+    is returned as the rest. `named` maps the names of named types (`%T`) to their definitions.
+    """
+    t = text.lstrip()
+    m = re.match(r"%([-\w.$]+|\"[^\"]*\")", t)
+    if m and named and m.group(1) in named:
+        body = named[m.group(1)]
+        named_rest = {k: v for k, v in named.items() if k != m.group(1)}  # no infinite unfolding
+        r = parse_type(body, named_rest)
+        return None if r is None or r[1].strip() else (r[0], t[m.end():])
+    m = re.match(r"i(\d+)\b", t)
+    if m:
+        return ["int", int(m.group(1))], t[m.end():]
+    for f in FLOAT_TYPES:
+        if re.match(re.escape(f) + r"\b", t):
+            return ["float", f], t[len(f):]
+    m = re.match(r"ptr(?: addrspace\((\d+)\))?\b", t)
+    if m:
+        return ["ptr", int(m.group(1) or 0)], t[m.end():]
+    for open_, close, kind in (("<", ">", "vector"), ("[", "]", "array")):
+        m = re.match(re.escape(open_) + r"\s*(?:vscale x )?(\d+) x ", t)
+        if m and not t.startswith("<{"):
+            if "vscale x" in m.group(0):
+                return None
+            r = parse_type(t[m.end():], named)
+            if r is None:
+                return None
+            elem, rest = r
+            rest = rest.lstrip()
+            if not rest.startswith(close):
+                return None
+            return [kind, int(m.group(1)), elem], rest[1:]
+    for open_, close, packed in (("<{", "}>", True), ("{", "}", False)):
+        if t.startswith(open_):
+            rest, fields = t[len(open_):].lstrip(), []
+            if rest.startswith(close):
+                return ["struct", packed, []], rest[len(close):]
+            while True:
+                r = parse_type(rest, named)
+                if r is None:
+                    return None
+                ft, rest = r
+                fields.append(ft)
+                rest = rest.lstrip()
+                if rest.startswith(","):
+                    rest = rest[1:]
+                elif rest.startswith(close):
+                    return ["struct", packed, fields], rest[len(close):]
+                else:
+                    return None
+    return None
+
+
+def _split_top(body: str) -> list[str]:
+    """The comma-separated items of an aggregate's body, at nesting depth 0."""
+    items, depth, cur = [], 0, ""
+    for ch in body:
+        if ch in "<{[(":
+            depth += 1
+        elif ch in ">}])":
+            depth -= 1
+        if ch == "," and depth == 0:
+            items.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        items.append(cur.strip())
+    return items
+
+
+def _value(ty: Any, raw: str) -> dict[str, Any]:
     raw = raw.strip()
     if raw == "poison":
-        return {"kind": "poison"}
+        return {"kind": "poison", "ltype": ty}
     if raw == "undef":
-        return {"kind": "undef"}
-    m = re.fullmatch(r"i(\d+)", ty)
-    if m:
-        v = INT_VAL_RE.match(raw)
+        return {"kind": "undef", "ltype": ty}
+    k = ty[0]
+    if k == "int":
+        v = HEX_VAL_RE.fullmatch(raw)
         if v:
-            w = int(m.group(1))
-            return {"kind": "int", "width": w, "bits": int(v.group(1), 16) & ((1 << w) - 1)}
-    if ty in ("half", "bfloat", "float", "double"):
-        v = FLOAT_VAL_RE.match(raw)
+            w = ty[1]
+            return {"kind": "int", "width": w, "bits": int(v.group(1), 16) & ((1 << w) - 1), "ltype": ty}
+    elif k == "float":
+        v = HEX_VAL_RE.fullmatch(raw)
         if v:
-            return {"kind": "float", "type": ty, "bits": int(v.group(1), 16), "text": v.group(2)}
-    return {"kind": "raw", "text": raw}
+            return {"kind": "float", "type": ty[1], "bits": int(v.group(1), 16), "text": v.group(2) or "",
+                    "ltype": ty}
+    elif k == "ptr":
+        if raw == "null":
+            return {"kind": "null", "ltype": ty}
+    else:
+        delim = {"vector": ("<", ">"), "array": ("[", "]")}.get(k) or (("<{", "}>") if ty[1] else ("{", "}"))
+        if raw.startswith(delim[0]) and raw.endswith(delim[1]):
+            items = _split_top(raw[len(delim[0]):len(raw) - len(delim[1])])
+            tys = [ty[2]] * ty[1] if k in ("vector", "array") else ty[2]
+            if len(items) == len(tys):
+                elems = [_value(t, it) for t, it in zip(tys, items)]
+                if all(e["kind"] != "raw" for e in elems):
+                    return {"kind": k, "elems": elems, "ltype": ty}
+    return {"kind": "raw", "text": raw, "ltype": ty}
+
+
+def _project(v: dict[str, Any], decl: Any) -> dict[str, Any] | None:
+    """`v` (read with the type Alive2 prints) as a value of the declared type `decl`. Alive2
+    prints a struct with its padding as explicit integer fields (`{ i8, i32 }` is printed
+    `{i8, i24, i32}`); they are dropped. A padding field follows the field it pads, so each
+    declared field is matched to the first remaining printed field of its type. None when the
+    value does not fit the declared type."""
+    t = v.get("ltype")
+    if t == decl:
+        return v
+    if v["kind"] == "poison" and (t is None or _type_fits(t, decl)):
+        return {**v, "ltype": decl}
+    if t is None or t[0] != decl[0]:
+        return None
+    if decl[0] in ("vector", "array"):
+        if t[1] != decl[1]:
+            return None
+        elems = [_project(e, decl[2]) for e in v["elems"]]
+        return None if any(e is None for e in elems) else {**v, "elems": elems, "ltype": decl}
+    if decl[0] == "struct" and t[1] == decl[1]:
+        elems, i = [], 0
+        for ft in decl[2]:
+            while i < len(v["elems"]) and not _fits(v["elems"][i], ft):
+                if v["elems"][i].get("ltype", [None])[0] != "int":
+                    return None  # only integer fields are padding
+                i += 1
+            if i == len(v["elems"]):
+                return None
+            elems.append(_project(v["elems"][i], ft))
+            i += 1
+        if any(e is None for e in elems) or any(e.get("ltype", [None])[0] != "int" for e in v["elems"][i:]):
+            return None
+        return {**v, "elems": elems, "ltype": decl}
+    return None
+
+
+def _fits(v: dict[str, Any], decl: Any) -> bool:
+    """Whether the printed type of `v` is the declared type `decl` (up to struct padding)."""
+    return _type_fits(v.get("ltype"), decl)
+
+
+def _type_fits(t: Any, decl: Any) -> bool:
+    if t == decl:
+        return True
+    if t is None or t[0] != decl[0]:
+        return False
+    if decl[0] in ("vector", "array"):
+        return t[1] == decl[1] and _type_fits(t[2], decl[2])
+    if decl[0] == "struct" and t[1] == decl[1]:
+        i = 0
+        for ft in decl[2]:
+            while i < len(t[2]) and not _type_fits(t[2][i], ft):
+                if t[2][i][0] != "int":
+                    return False
+                i += 1
+            if i == len(t[2]):
+                return False
+            i += 1
+        return all(x[0] == "int" for x in t[2][i:])
+    return False
+
+
+def parse_value(ty: str, raw: str, decl: str | None = None,
+                named: dict[str, str] | None = None) -> dict[str, Any]:
+    """A value Alive2 prints, read by its type (`ty` as printed, possibly followed by parameter
+    attributes; `decl`, the declared type of the parameter it is the value of, when Alive2 prints
+    another one). ``kind`` is ``int`` (``width``, ``bits``), ``float`` (``type``, ``bits``),
+    ``poison``, ``undef``, ``null``, ``vector`` / ``array`` / ``struct`` (``elems``), or ``raw``
+    (``text``) for what we do not read (a pointer into an object, ...). ``ltype`` is the type
+    (`parse_type`)."""
+    r = parse_type(ty)
+    if r is None:
+        return {"kind": "raw", "text": raw.strip()}
+    v = _value(r[0], raw)
+    d = parse_type(decl, named) if decl else None
+    if d is not None and v["kind"] != "raw":
+        pv = _project(v, d[0])
+        return pv if pv is not None else {"kind": "raw", "text": raw.strip(), "ltype": d[0]}
+    return v
+
+
+def source_param_types(out: str, fn: str | None = None) -> list[str] | None:
+    """The parameters (type, attributes and name, as printed) of the function `@fn` defined in
+    `out` (by default the first function, which in Alive2's output is the source), or None."""
+    name = re.escape(fn) if fn else r"[-\w.$\"]+"
+    m = re.search(r"^define [^\n]*?@" + name + r"\(", out, re.M)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(out) and depth:
+        depth += {"(": 1, ")": -1}.get(out[i], 0)
+        i += 1
+    params = out[m.end():i - 1].strip()
+    return _split_top(params) if params else []
+
+
+def read_counterexample(out: str, src_fn_text: str, fn: str | None = None) -> list[dict[str, Any]] | None:
+    """The input values of a counterexample in Alive2's output `out`, read against the
+    parameter types of the source function as written in its own module (`src_fn_text`; Alive2
+    prints aggregate types with their padding as fields, also in the signature), the function
+`@fn` of that module. None when the
+    output has no example or the example does not give exactly one value per parameter."""
+    rec = parse_output(out)
+    cex = rec.get("counterexample")
+    params = source_param_types(src_fn_text, fn)
+    if cex is None or "\nExample:\n" not in out or params is None or len(params) != len(cex):
+        return None
+    named = {m.group(1): m.group(2) for m in re.finditer(r"^%([-\w.$]+|\"[^\"]*\") = type (.*)$", src_fn_text, re.M)}
+    return [{**c, "value": parse_value(c["type"], c["raw"], d, named)} for c, d in zip(cex, params)]
 
 
 def parse_output(out: str) -> dict[str, Any]:
@@ -105,9 +308,15 @@ def parse_output(out: str) -> dict[str, Any]:
                     break
                 vm = EXAMPLE_VAR_RE.match(line)
                 if vm:
-                    cex.append({"name": vm["name"], "type": vm["ty"].strip(), "raw": vm["val"].strip(),
-                                **{"value": parse_value(vm["ty"].strip(), vm["val"])}})
+                    cex.append({"name": vm["name"], "type": vm["ty"].strip(), "raw": vm["val"].strip()})
+        params = source_param_types(out)
+        for k, c in enumerate(cex):
+            decl = params[k] if params is not None and len(params) == len(cex) else None
+            c["value"] = parse_value(c["type"], c["raw"], decl)
         rec["counterexample"] = cex
+        # Whether the example gives a value for every parameter of the source function (so it is
+        # a complete input: an empty example is the input of a function without parameters).
+        rec["counterexample_complete"] = len(ex) == 2 and params is not None and len(params) == len(cex)
         return rec
     if m:
         msg = m.group(1).strip()
@@ -135,7 +344,7 @@ SECTION_SEP = "\n----------------------------------------\n"
 
 
 CALL_RE = re.compile(r"^\s*(?:(%[-\w.$]+) = )?(?:tail |musttail |notail )?call [^@]*@([-\w.$]+)\(", re.M)
-DUMP_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$]+) = (?P<val>.*)$")
+DUMP_RE = re.compile(r"^(?P<ty>.+?) (?P<name>%[-\w.$#]+) = (?P<val>.*)$")
 
 
 GLOBAL_DECL_RE = re.compile(r"^@([-\w.$]+) = .*?(\d+) bytes", re.M)

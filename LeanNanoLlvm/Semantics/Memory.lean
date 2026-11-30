@@ -109,8 +109,10 @@ def poison : MemByte :=
 def undef : MemByte :=
   ⟨.undef, .undef, .undef, .undef, .undef, .undef, .undef, .undef⟩
 
+/-- The contents of uninitialized memory and of padding: `undef` bytes when `undef` is enabled
+(`llubi`'s model), `poison` when it is not or with `uninitPoison` (Alive2's model). -/
 def uninitFor (cfg : SemanticsConfig) : MemByte :=
-  if cfg.allowUndef then undef else poison
+  if cfg.allowUndef && !cfg.uninitPoison then undef else poison
 
 def concrete (v : UInt8) : MemByte :=
   let n := v.toNat

@@ -119,6 +119,11 @@ structure SemanticsConfig : Type where
   `externalCall` event and returns what the external environment (`ExtEnv`) gives. Off (the
   default, and `llubi`'s behaviour): such a call is outside what we execute (a static error). -/
   extCalls      : Bool := false
+  /-- Whether uninitialized memory (fresh allocations, globals without an initializer) and the
+  padding a store of an aggregate writes read as `poison` even when `undef` is enabled. Off (the
+  default, and `llubi`'s behaviour): they are `undef` bytes when `undef` is enabled and `poison`
+  otherwise. On: Alive2's model, where `undef` values exist but memory is never `undef`. -/
+  uninitPoison  : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig
@@ -129,10 +134,12 @@ def modern : SemanticsConfig := {}
 /-- Full legacy-compatible mode with nondeterministic `undef` enabled. -/
 def withUndef : SemanticsConfig := { undefMode := .nondet }
 
-/-- The refinement campaign's semantics (Alive2's model): `undef` is a nondeterministic value and
-calls to declared-only functions go to the external environment. On programs with neither it
-coincides with `modern`. -/
-def alive2 : SemanticsConfig := { undefMode := .nondet, extCalls := true }
+/-- The refinement campaign's semantics (Alive2's model): `undef` is a nondeterministic value,
+uninitialized memory and padding are `poison` (`uninitPoison`), and calls to declared-only
+functions go to the external environment. On programs with neither `undef` nor such calls it
+coincides with `modern`. (`withUndef` is `llubi`'s model of `undef`: there uninitialized memory
+is `undef` too.) -/
+def alive2 : SemanticsConfig := { undefMode := .nondet, extCalls := true, uninitPoison := true }
 
 /-- Deterministic execution mode (matches `llubi --deterministic`). -/
 def deterministic : SemanticsConfig :=
