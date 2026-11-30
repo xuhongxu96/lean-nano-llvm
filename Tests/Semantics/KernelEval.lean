@@ -1,4 +1,11 @@
-import LeanNanoLlvm
+-- The modules whose definitions the kernel evaluates in certificates (all scanned below): the
+-- semantics, its libraries, and the definitions `llvm_disprove`'s certificates use (not the
+-- tactic itself, `Disprove.Stepper`).
+import LeanNanoLlvm.Util
+import LeanNanoLlvm.Semantics
+import LeanNanoLlvm.Refinement.Disprove.Search
+import LeanNanoLlvm.Refinement.Disprove.OracleRun
+import LeanNanoLlvm.Refinement.Disprove.Avoids
 import Tests.Semantics.Helpers
 
 /-! Semantics tests: the semantics evaluates in the kernel.
