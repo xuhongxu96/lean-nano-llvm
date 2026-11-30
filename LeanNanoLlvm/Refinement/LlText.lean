@@ -17,7 +17,8 @@ namespace LeanNanoLlvm.LlText
 
 open Lean Elab Term Meta
 
-private def definitionOf (txt name : String) (what : String) : TermElabM Expr := do
+private def definitionOf (txt name : String) (what : String) (rename? : Option String := none) :
+    TermElabM Expr := do
   match AST.Parser.parseLlvmModule txt with
   | .error e => throwError "{what}: parse error: {e}"
   | .ok pm =>
@@ -28,7 +29,10 @@ private def definitionOf (txt name : String) (what : String) : TermElabM Expr :=
       | .definition d => if d.prototype.name == .name name then some d else none
       | _ => none
     match found with
-    | some d => return toExpr d
+    | some d =>
+      match rename? with
+      | some n => return toExpr { d with prototype := { d.prototype with name := .name n } }
+      | none => return toExpr d
     | none => throwError "{what}: no definition of @{name}"
 
 private def envOf (txt name : String) (what : String) : TermElabM Expr := do
@@ -49,9 +53,15 @@ elab "ll_def% " s:str n:str : term => definitionOf s.getString n.getString "ll_d
 /-- `ll_env% "<module text>" "<function>"`: the module environment of `@<function>`. -/
 elab "ll_env% " s:str n:str : term => envOf s.getString n.getString "ll_env%"
 
+/-- `ll_def_as% "<module text>" "<function>" "<name>"`: the definition of `@<function>`, renamed
+`@<name>`. -/
+elab "ll_def_as% " s:str n:str r:str : term =>
+  definitionOf s.getString n.getString "ll_def_as%" (some r.getString)
+
 /-- `ll_refines% "<module>"`: `@src` of the module is refined by its `@tgt`, in the module's
-environment (the form of Alive2's single-file tests). -/
+environment (the form of Alive2's single-file tests). Both are compared under one name (`@f`),
+as functions are: a refinement is about what a function does, not what it is called. -/
 macro "ll_refines% " s:str : term =>
-  `((ll_def% $s "src") ⊒⟨ll_env% $s "src"⟩ (ll_def% $s "tgt"))
+  `((ll_def_as% $s "src" "f") ⊒⟨ll_env% $s "src"⟩ (ll_def_as% $s "tgt" "f"))
 
 end LeanNanoLlvm.LlText

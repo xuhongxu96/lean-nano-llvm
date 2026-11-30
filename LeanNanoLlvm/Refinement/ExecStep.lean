@@ -448,4 +448,25 @@ theorem Config.IsRefinedBy.of_exec_event_both_escape {callerIds : List AllocId}
   rw [h2] at hce
   exact ⟨by rw [← hev']; exact hevY, hce.symm⟩
 
+/-! ### Accesses through address 0
+
+No object of a well-formed memory contains address 0 (`MemoryState.verifyMemAccess_addr_zero`),
+so a store through a pointer to address 0 aborts, whatever the memory and the provenance. -/
+
+theorem AbortsAfter.store_addr_zero {st : MachineState} {frame : CallFrame} {callers : List CallFrame}
+    {iid : InstructionId} {rest : Code} {valTy ptrTy : LlvmType} {valExp ptrExp : Exp}
+    {align? : Option Nat} {isVol : Bool} {val : RegisterValue} {as : Nat} {p : Pointer}
+    (hwf : st.memory.WellFormed)
+    (hf : st.frames = frame :: callers)
+    (hc : frame.remainingCode = (iid, .store valTy valExp ptrTy ptrExp align? isVol) :: rest)
+    (hv : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory valTy valExp = some (.ok val))
+    (hp : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory ptrTy ptrExp =
+      some (.ok (.ptr as (.value p))))
+    (h0 : p.addr.toNat = 0) :
+    AbortsAfter (.running st) [] := by
+  obtain ⟨msg, hm⟩ := MemoryState.verifyMemAccess_addr_zero hwf h0
+    (st.dataLayout.typeStoreSize valTy) (align?.getD (st.dataLayout.typeABIAlign valTy)) true
+  exact Or.inl ⟨msg, StarStep.step (Step.instr hf hc
+    (StepInstr.store_mem_err (EvalExp.leaf_ok hv) (EvalExp.leaf_ok hp) hm)) (StarStep.refl _)⟩
+
 end LeanNanoLlvm.Refinement

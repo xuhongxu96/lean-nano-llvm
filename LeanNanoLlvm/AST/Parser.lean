@@ -1901,7 +1901,9 @@ private def skipFnAttrs (fuel : Nat) :
 
 /-- Parse a `declare` or `define` header returning `(Declaration, paramNames)`. -/
 private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) := do
-  modify fun st => { st with sawScalable := false }
+  -- per function, as LLVM numbers values: the void-instruction ids of a function do not depend
+  -- on the functions before it
+  modify fun st => { st with sawScalable := false, nextVoid := 0 }
   skipLinkageAndCC
   let cc ← parseCallingConv
   skipLinkageAndCC

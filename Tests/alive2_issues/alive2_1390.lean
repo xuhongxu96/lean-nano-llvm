@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` leaves
-goals about a store through `inttoptr 0`. -/
-def alive2_1390_claim : Prop :=
-  ll_refines% "define void @src() {
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_1390 :
+    ll_refines% "define void @src() {
 entry:
   %p = inttoptr i64 0 to ptr
   store i8 0, ptr %p, align 1
@@ -33,6 +33,12 @@ entry:
   store i8 0, ptr null, align 1
   ret void
 }
-"
+" := by
+  llvm_intro
+  llvm_symexec
+  -- what is left: the source at its store through `inttoptr 0`, which aborts in any
+  -- well-formed memory (no object contains address 0)
+  apply Config.IsRefinedBy.of_canAbort
+  exact AbortsAfter.store_addr_zero (by simpa [Config.WellFormed] using hwf_exec) rfl rfl rfl rfl rfl
 
 end LeanNanoLlvm.Tests.Alive2Issues

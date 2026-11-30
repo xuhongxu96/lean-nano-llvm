@@ -1039,6 +1039,23 @@ private theorem resolveObject?_in_objects {mem : MemoryState} {ptr : Pointer} {m
       rw [hf] at h
       exact findExposed_in_objects mem.exposedProvenances h
 
+
+/-- No object of a well-formed memory contains address 0 (objects start at 1 or above): an
+access through a pointer to address 0 is immediate UB, whatever its provenance. -/
+theorem verifyMemAccess_addr_zero {mem : MemoryState} (hwf : WellFormed mem) {ptr : Pointer}
+    (h0 : ptr.addr.toNat = 0) (accessSize alignment : Nat) (isStore : Bool) :
+    ∃ msg, mem.verifyMemAccess ptr accessSize alignment isStore = .error (.immediateUB msg) := by
+  unfold verifyMemAccess
+  cases hr : mem.resolveObject? ptr with
+  | none => exact ⟨_, rfl⟩
+  | some mo =>
+    obtain ⟨id, hget⟩ := resolveObject?_in_objects hr
+    have hbase : 1 ≤ mo.baseAddr := (hwf.objects_wf id mo hget).2.2.1
+    dsimp only
+    simp only [h0]
+    repeat' (first | exact ⟨_, rfl⟩ | split)
+    all_goals (exfalso; simp_all <;> omega)
+
 theorem lifetimeStart_preserves_wf {mem : MemoryState} (hwf : WellFormed mem)
     (cfg : SemanticsConfig) (ptr : Pointer) :
     WellFormed (lifetimeStart mem cfg ptr) := by

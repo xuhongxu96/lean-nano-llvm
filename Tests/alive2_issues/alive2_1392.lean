@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` leaves
-goals about a load from an external constant global. -/
-def alive2_1392_claim : Prop :=
-  ll_refines% "@g = external constant i32
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_1392 :
+    ll_refines% "@g = external constant i32
 
 define i32 @src() {
   %v = load i32, ptr @g
@@ -31,6 +31,8 @@ define i32 @tgt() memory(none) {
   %r = or i32 %v, %t
   ret i32 %r
 }
-"
+" := by
+  -- the attribute `memory(none)` has no semantics: the two functions are the same
+  exact Definition.IsRefinedByIn.refl _ _
 
 end LeanNanoLlvm.Tests.Alive2Issues
