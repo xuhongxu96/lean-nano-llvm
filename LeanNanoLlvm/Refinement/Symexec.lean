@@ -140,46 +140,49 @@ private def destructArgHyps (fuel idx : Nat) (hargsId : Ident) : TacticM Unit :=
 
 /-- Unpack the argument hypothesis after the `wellFormedFor*_iff` rewrites: `∃` become variables
 (the values of scalars and vector lanes, in order, are named `arg0`, `arg1`, ...), `∧` are split,
-and equations of a variable are substituted. -/
-private partial def destructArgs (h : FVarId) (idx : IO.Ref Nat) : TacticM Unit := do
-  let g ← getMainGoal
-  let ty ← g.withContext do whnfR (← instantiateMVars (← h.getType))
-  if ty.isAppOfArity ``Exists 2 then
-    let body := ty.appArg!
-    let isVal ← g.withContext do
-      let bty ← whnfR (← inferType body)
-      match bty with
-      | .forallE _ d _ _ => pure (d.isAppOf ``PoisonOr || d.isAppOf ``FloatW || d.isAppOf ``IntW)
-      | _ => pure false
-    let nm ← if isVal then do
-        let k ← idx.get; idx.set (k + 1); pure (Name.mkSimple s!"arg{k}")
-      else pure (← g.withContext (return (← getLCtx).getUnusedName `v_arg))
-    let hn ← g.withContext (return (← getLCtx).getUnusedName `h_arg)
-    let xId := mkIdent nm
-    let hId := mkIdent hn
-    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-    evalStep (← `(tactic| obtain ⟨$xId:ident, $hId:ident⟩ := $hOld:ident))
-    let h' ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? hn).map (·.fvarId)
-    if let some h' := h' then destructArgs h' idx
-  else if ty.isAppOfArity ``And 2 then
+and equations of a variable are substituted. `fuel` bounds the nesting depth of the hypothesis
+(about three levels per scalar or lane: `∃`, `∧`, `=`). -/
+private def destructArgs : Nat → FVarId → IO.Ref Nat → TacticM Unit
+  | 0, _, _ => throwError "llvm_intro: argument hypothesis nested deeper than the bound"
+  | fuel + 1, h, idx => do
     let g ← getMainGoal
-    let (n1, n2) ← g.withContext do
-      let l ← getLCtx
-      let a := l.getUnusedName `h_arg
-      pure (a, (l.getUnusedName a).appendIndexAfter 1)
-    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-    let i1 := mkIdent n1
-    let i2 := mkIdent n2
-    evalStep (← `(tactic| obtain ⟨$i1:ident, $i2:ident⟩ := $hOld:ident))
-    for n in [n1, n2] do
-      let f ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? n).map (·.fvarId)
-      if let some f := f then destructArgs f idx
-  else if ty.isAppOfArity ``Eq 3 then
-    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-    try evalStep (← `(tactic| subst $hOld:ident)) catch _ => pure ()
-  else if ty.isConstOf ``True then
-    let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-    try evalStep (← `(tactic| clear $hOld:ident)) catch _ => pure ()
+    let ty ← g.withContext do whnfR (← instantiateMVars (← h.getType))
+    if ty.isAppOfArity ``Exists 2 then
+      let body := ty.appArg!
+      let isVal ← g.withContext do
+        let bty ← whnfR (← inferType body)
+        match bty with
+        | .forallE _ d _ _ => pure (d.isAppOf ``PoisonOr || d.isAppOf ``FloatW || d.isAppOf ``IntW)
+        | _ => pure false
+      let nm ← if isVal then do
+          let k ← idx.get; idx.set (k + 1); pure (Name.mkSimple s!"arg{k}")
+        else pure (← g.withContext (return (← getLCtx).getUnusedName `v_arg))
+      let hn ← g.withContext (return (← getLCtx).getUnusedName `h_arg)
+      let xId := mkIdent nm
+      let hId := mkIdent hn
+      let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+      evalStep (← `(tactic| obtain ⟨$xId:ident, $hId:ident⟩ := $hOld:ident))
+      let h' ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? hn).map (·.fvarId)
+      if let some h' := h' then destructArgs fuel h' idx
+    else if ty.isAppOfArity ``And 2 then
+      let g ← getMainGoal
+      let (n1, n2) ← g.withContext do
+        let l ← getLCtx
+        let a := l.getUnusedName `h_arg
+        pure (a, (l.getUnusedName a).appendIndexAfter 1)
+      let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+      let i1 := mkIdent n1
+      let i2 := mkIdent n2
+      evalStep (← `(tactic| obtain ⟨$i1:ident, $i2:ident⟩ := $hOld:ident))
+      for n in [n1, n2] do
+        let f ← (← getMainGoal).withContext do return ((← getLCtx).findFromUserName? n).map (·.fvarId)
+        if let some f := f then destructArgs fuel f idx
+    else if ty.isAppOfArity ``Eq 3 then
+      let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+      try evalStep (← `(tactic| subst $hOld:ident)) catch _ => pure ()
+    else if ty.isConstOf ``True then
+      let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
+      try evalStep (← `(tactic| clear $hOld:ident)) catch _ => pure ()
 
 /-- `llvm_intro` unpacks `Definition.IsRefinedBy*`, discharges `SignatureCompatible` via `rfl`,
     introduces `initMem` & `args`, destructures `args` for any arity `0..N`, and reduces
@@ -207,7 +210,7 @@ elab "llvm_intro" : tactic => do
       RegisterValue.wellFormedLanes_succ_iff, RegisterValue.wellFormedLanes_zero_iff] at $hargsId:ident))
   let hargsF ← (← getMainGoal).withContext do
     return ((← getLCtx).findFromUserName? `hargs).map (·.fvarId)
-  if let some f := hargsF then destructArgs f (← IO.mkRef 0)
+  if let some f := hargsF then destructArgs 4096 f (← IO.mkRef 0)
   evalStep (← `(tactic|
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
       applyByValCopies, applyByValCopies.go, splitPhis,
@@ -788,23 +791,24 @@ maps, values, `PoisonOr`, options, pairs). Terms of other types (bit vectors, nu
 program's AST, memory states) are left as they are: their form is the one later steps' lemmas and
 `simp` expect, and normalizing them would only rebuild them. Without this, an interpreter
 successor's fields stay unevaluated and every later step re-evaluates them. -/
-private partial def deepWhnfSpine (e : Expr) (depth : Nat) : MetaM Expr := do
-  if depth == 0 then return e
-  let spine : Name → Bool := fun n =>
-    n == ``Semantics.Config || n == ``MachineState || n == ``CallFrame || n == ``List || n == ``Prod ||
-      n == ``Option || n == ``AssocMap || n == ``RegisterValue || n == ``PoisonOr ||
-      n == ``Except
-  let ty ← whnfR (← inferType e)
-  if !(ty.getAppFn.constName?.map spine).getD false then return e
-  let e ← whnf e
-  let f := e.getAppFn
-  let some cn := f.constName? | return e
-  let some (.ctorInfo ci) := (← getEnv).find? cn | return e
-  let args := e.getAppArgs
-  let mut out := args
-  for i in [ci.numParams:args.size] do
-    out := out.set! i (← deepWhnfSpine args[i]! (depth - 1))
-  return mkAppN f out
+private def deepWhnfSpine (e : Expr) : Nat → MetaM Expr
+  | 0 => return e
+  | depth + 1 => do
+    let spine : Name → Bool := fun n =>
+      n == ``Semantics.Config || n == ``MachineState || n == ``CallFrame || n == ``List || n == ``Prod ||
+        n == ``Option || n == ``AssocMap || n == ``RegisterValue || n == ``PoisonOr ||
+        n == ``Except
+    let ty ← whnfR (← inferType e)
+    if !(ty.getAppFn.constName?.map spine).getD false then return e
+    let e ← whnf e
+    let f := e.getAppFn
+    let some cn := f.constName? | return e
+    let some (.ctorInfo ci) := (← getEnv).find? cn | return e
+    let args := e.getAppArgs
+    let mut out := args
+    for i in [ci.numParams:args.size] do
+      out := out.set! i (← deepWhnfSpine args[i]! depth)
+    return mkAppN f out
 
 /-- Whether the interpreter fallback took a step in the current `llvm_symexec` (only such runs
 can leave a goal outside the goal list; see the safety net at the end of `llvm_symexec`). -/
