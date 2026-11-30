@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,10 +12,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): external
-calls with `byval` pointer arguments are not yet stepped by the refutation. -/
-def alive2_1295_claim : Prop :=
-  ¬ ll_refines% "declare i32 @g(ptr byval(i32))
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` does not refine `@src`, as the issue says. -/
+theorem alive2_1295 :
+    ¬ ll_refines% "declare i32 @g(ptr byval(i32))
 
 define i32 @src() {
 entry:
@@ -35,6 +36,8 @@ entry:
   %r = call i32 @g(ptr byval(i32) %q)
   ret i32 %r
 }
-"
+" := by
+  -- the `byval` copies hold 1 and 2: the call to `@g` observes different memory
+  llvm_disprove []
 
 end LeanNanoLlvm.Tests.Alive2Issues

@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,10 +12,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): external
-calls with pointer arguments (capture) are not yet stepped by the refutation. -/
-def alive2_1180_claim : Prop :=
-  ¬ ll_refines% "define void @src() {
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` does not refine `@src`, as the issue says. -/
+theorem alive2_1180 :
+    ¬ ll_refines% "define void @src() {
 start:
   %a = alloca [1000 x i8], align 1
   %b = alloca [1000 x i8], align 1
@@ -32,6 +33,8 @@ start:
 }
 
 declare void @f(ptr)
-"
+" := by
+  -- `@src` passes two objects, `@tgt` one object twice: no injection relates the calls
+  llvm_disprove []
 
 end LeanNanoLlvm.Tests.Alive2Issues

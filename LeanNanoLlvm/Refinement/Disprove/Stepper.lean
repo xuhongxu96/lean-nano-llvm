@@ -986,10 +986,12 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
       withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
         mkLambdaFVars #[β, n] reflTrue
     -- `fun o β n => ⟨rfl, rfl⟩` for `(F o β n).1 = none ∧ (F o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase`
-    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) (evE : Expr := noneEv) : MetaM Expr :=
+    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) (evF : Expr → Expr := fun _ => noneEv) :
+        MetaM Expr :=
       withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
         withLocalDeclD `n natTy fun n => do
           let r := F o β n
+          let evE := evF β
           let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
             (← mkAppM ``Prod #[cfgTy, oracleTy]) r
           let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
@@ -1028,9 +1030,12 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
           -- a silent step of a run with events
           pure (if events then mkAppN (mkConst ``RelocStepE.of_none) #[k0E, ck, st, reflNone] else st)
         | .event => do
-          let evE := mkApp2 (mkConst ``stepEvOf) dflt ck
+          -- the event, relocated with the configuration (pointers into moved objects move)
+          let evF := fun β => mkApp4 (mkConst ``Option.map [0, 0]) (mkConst ``TraceEvent)
+            (mkConst ``TraceEvent) (mkApp3 (mkConst ``relocEv) (mkApp (mkConst ``cfgObjs) ck) k0E β)
+            (mkApp2 (mkConst ``stepEvOf) dflt ck)
           let hex ← stepEqOf ck (fun o β n => mkApp2 (mkConst ``execStep) o
-            (mkApp4 (mkConst ``relocCfg) k0E β n ck)) evE
+            (mkApp4 (mkConst ``relocCfg) k0E β n ck)) evF
           pure (mkAppN (mkConst ``RelocStepE.of_exec) #[k0E, ck, reflTrue, ← hcfOf ck, hex, reflTrue])
       proof := mkAppN (mkConst (if events then ``RelocRunE.cons else ``RelocRun.cons))
         #[k0E, mkNatLit k', ck, reflTrue, step, proof]
@@ -1105,9 +1110,10 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
               pure (mkAppN (mkConst ``tgtBehaviour_terminates)
                 #[cYw, nilE, cYw.getArg! 0, cYw.getArg! 1,
                   mkApp2 (mkConst ``Terminates.halted_self) (cYw.getArg! 0) (cYw.getArg! 1)], cYw, nilE, [])
-        if !tracePrefixNotB srcTr trY then throwError "the target's events start with the source's"
+        if !tracePrefixNotRelocB k0 srcTr trY then
+          throwError "the target's events start with the source's"
         let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
-        let hne ← boolTrue (mkApp2 (mkConst ``tracePrefixNotB) trXE trYE)
+        let hne ← boolTrue (mkApp3 (mkConst ``tracePrefixNotRelocB) k0E trXE trYE)
         pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_aborts)
           #[idsE, k0E, mkNatLit m, cX, cYe, msgXE, trYE, n0E, cert, hfin, hid, hv, hY, hne])
       else if events then
@@ -1134,11 +1140,12 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
           -- what tells the sides apart: the events if they differ, else the values
           let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
           let a := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
-            (mkApp2 (mkConst ``traceNotRefinesB) trXE trYE) (mkConst ``Bool.true)
+            (mkApp3 (mkConst ``traceNotRefinesRelocB) k0E trXE trYE) (mkConst ``Bool.true)
           let b := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
             (mkApp2 (mkConst ``notRefinesB) vXE vYE) (mkConst ``Bool.true)
-          let hne ← if traceNotRefinesB srcTr trY then
-              pure (mkApp3 (mkConst ``Or.inl) a b (← boolTrue (mkApp2 (mkConst ``traceNotRefinesB) trXE trYE)))
+          let hne ← if traceNotRefinesRelocB k0 srcTr trY then
+              pure (mkApp3 (mkConst ``Or.inl) a b
+                (← boolTrue (mkApp3 (mkConst ``traceNotRefinesRelocB) k0E trXE trYE)))
             else
               pure (mkApp3 (mkConst ``Or.inr) a b (← boolTrue (mkApp2 (mkConst ``notRefinesB) vXE vYE)))
           pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE)

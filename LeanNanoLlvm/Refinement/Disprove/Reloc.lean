@@ -69,11 +69,18 @@ def relocFrame (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : Alloc
     (f : CallFrame) : CallFrame :=
   { f with registers := f.registers.mapVals fun _ v => relocV objs k0 β v }
 
+/-- Relocate the pointer arguments of the external calls made so far (what they observed is bytes,
+which a certified run never makes hold a moved pointer). -/
+def relocHist (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (h : List ExtCall) : List ExtCall :=
+  h.map fun c => (c.1, relocVs objs k0 β c.2.1, c.2.2)
+
 /-- Relocated configuration (pointers are moved relative to the bases in `c`'s own memory). -/
 def relocCfg (k0 : AllocId) (β : AllocId → Nat) (n : Nat) : Config → Config
   | .running st => .running { st with
       frames := st.frames.map (relocFrame st.memory.objects k0 β),
-      memory := relocMem k0 β n st.memory }
+      memory := relocMem k0 β n st.memory,
+      extHistory := relocHist st.memory.objects k0 β st.extHistory }
   | .halted v m => .halted (relocV m.objects k0 β v) (relocMem k0 β n m)
   | c => c
 
@@ -629,6 +636,20 @@ theorem relocFrame_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : All
   rw [AssocMap.mapVals_congr _ (fun _ v => relocV objs1 k0 β1 v) (fun _ v => relocV objs2 k0 β2 v)
     (fun e he => relocV_congr (k0 := k0) hag e.2 (List.all_eq_true.mp hf e he))]
 
+/-- Every pointer argument of the external calls made so far points into an object below `bound`. -/
+def histPtrIdsBelow (bound : AllocId) (h : List ExtCall) : Bool :=
+  h.all fun c => ptrIdsBelowL bound c.2.1
+
+theorem relocHist_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β1 β2 : AllocId → Nat} {bound : AllocId}
+    (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) (h : List ExtCall)
+    (hh : histPtrIdsBelow bound h = true) :
+    relocHist objs1 k0 β1 h = relocHist objs2 k0 β2 h := by
+  unfold relocHist
+  apply List.map_congr_left
+  intro c hc
+  rw [relocVs_congr hag c.2.1 (List.all_eq_true.mp hh c hc)]
+
 /-- A placement extended with the base `b` of a new object `id`. -/
 def placeAt (β : AllocId → Nat) (id b : Nat) : AllocId → Nat := fun i => if i = id then b else β i
 
@@ -730,6 +751,7 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
     (hk0 : k0 ≤ st.memory.nextAllocId)
     (hids : (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) = true)
     (hfresh : framesPtrIdsBelow st.memory.nextAllocId st.frames = true)
+    (hhist : histPtrIdsBelow st.memory.nextAllocId st.extHistory = true)
     (hneed : placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * cnt)
       (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
         1 <<< st.dataLayout.getAddressSizeInBits as) :
@@ -738,7 +760,7 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
   rw [hsucc]
   intro β n hv ev c' hs
   obtain ⟨frames, mem, cfg, dl, fns, decls, ext, hist⟩ := st
-  simp only at hfr hcode halloc hk0 hids hfresh hneed hsh hv hEval
+  simp only at hfr hcode halloc hk0 hids hfresh hhist hneed hsh hv hEval
   subst hfr
   simp only [relocCfg, List.map_cons] at hs
   cases hs with
@@ -861,7 +883,8 @@ theorem RelocStep.alloca {k0 : AllocId} {st : MachineState} {frame : CallFrame}
           simp [this]
         have hfr' := hfresh
         simp only [framesPtrIdsBelow, List.all_cons, Bool.and_eq_true] at hfr'
-        refine ⟨List.cons_eq_cons.mpr ⟨?_, ?_⟩, ?_, trivial, trivial, trivial, trivial, trivial, trivial⟩
+        refine ⟨List.cons_eq_cons.mpr ⟨?_, ?_⟩, ?_, trivial, trivial, trivial, trivial, trivial,
+          relocHist_congr (fun i hi => ⟨(hagree i hi).1.symm, (hagree i hi).2.symm⟩) hist hhist⟩
         · -- the current frame
           cases frame
           simp only [relocFrame, CallFrame.advance, CallFrame.mk.injEq, true_and]
@@ -1014,7 +1037,8 @@ theorem verifyMemAccess_ok_resolve {m : MemoryState} {p : Pointer} {size A : Nat
 /-- The relocated machine state (the payload of `relocCfg` on a running configuration). -/
 def relocSt (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (st : MachineState) : MachineState :=
   { st with frames := st.frames.map (relocFrame st.memory.objects k0 β),
-            memory := relocMem k0 β n st.memory }
+            memory := relocMem k0 β n st.memory,
+            extHistory := relocHist st.memory.objects k0 β st.extHistory }
 
 theorem relocCfg_running (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (st : MachineState) :
     relocCfg k0 β n (.running st) = .running (relocSt k0 β n st) := rfl
@@ -1797,6 +1821,7 @@ def allocaCheck (k0 : AllocId) (c : Config) : Bool :=
           decide (k0 ≤ st.memory.nextAllocId) &&
           (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) &&
           framesPtrIdsBelow st.memory.nextAllocId st.frames &&
+          histPtrIdsBelow st.memory.nextAllocId st.extHistory &&
           decide (placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * 1)
             (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
               1 <<< st.dataLayout.getAddressSizeInBits as)
@@ -1825,7 +1850,7 @@ theorem RelocStep.alloca_of_check {k0 : AllocId} {c : Config} (h : allocaCheck k
             unfold execInstr
             simp only [halloc]
           exact RelocStep.alloca hfr hcode halloc hsucc (fun _ => rfl) (fun _ _ h => by cases h)
-            h.1.1.1 h.1.1.2 h.1.2 h.2
+            h.1.1.1.1 h.1.1.1.2 h.1.1.2 h.1.2 h.2
         · cases h
       · cases h
     · cases h
@@ -1862,6 +1887,7 @@ def allocaNCheck (k0 : AllocId) (c : Config) : Bool :=
             decide (k0 ≤ st.memory.nextAllocId) &&
             (st.memory.objects.entries.all fun e => decide (e.1 < st.memory.nextAllocId)) &&
             framesPtrIdsBelow st.memory.nextAllocId st.frames &&
+            histPtrIdsBelow st.memory.nextAllocId st.extHistory &&
             decide (placementNeed st.memory.objects (st.dataLayout.typeAllocSize allocTy * bv.toNat)
               (align?.getD (st.dataLayout.typePrefAlign allocTy)) <
                 1 <<< st.dataLayout.getAddressSizeInBits as)
@@ -1933,7 +1959,7 @@ theorem RelocStep.allocaN_of_check {k0 : AllocId} {c : Config} (h : allocaNCheck
           · rename_i r halloc
             obtain ⟨obj, mem'⟩ := r
             simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-            obtain ⟨⟨⟨⟨hcf, hk0⟩, hids⟩, hfresh⟩, hneed⟩ := h
+            obtain ⟨⟨⟨⟨⟨hcf, hk0⟩, hids⟩, hfresh⟩, hhist⟩, hneed⟩ := h
             have hc0 : execExp st.dataLayout st.config frame.registers st.memory nTy nExp default =
                 .ok (.bv w (.value bv), st.memory, default) := by
               have := h0
@@ -1945,7 +1971,8 @@ theorem RelocStep.allocaN_of_check {k0 : AllocId} {c : Config} (h : allocaNCheck
               simp only [succCfg, execStep, hfr, hcode]
               unfold execInstr
               simp only [hc0, halloc]
-            refine RelocStep.alloca hfr hcode halloc hsucc (fun h => by cases h) ?_ hk0 hids hfresh hneed
+            refine RelocStep.alloca hfr hcode halloc hsucc (fun h => by cases h) ?_ hk0 hids hfresh hhist
+              hneed
             intro nTy' nExp' heq
             simp only [Option.some.injEq, Prod.mk.injEq] at heq
             obtain ⟨rfl, rfl⟩ := heq
@@ -2601,7 +2628,8 @@ theorem mapVals_id {α β : Type} (m : AssocMap α β) : m.mapVals (fun _ v => v
 its own bump pointer): the start of a certified run. -/
 theorem relocCfg_self {k0 : AllocId} {β : AllocId → Nat} {st : MachineState}
     (hobj : (st.memory.objects.entries.all fun e => decide (e.1 < k0)) = true)
-    (hptr : framesPtrIdsBelow k0 st.frames = true) :
+    (hptr : framesPtrIdsBelow k0 st.frames = true)
+    (hhist : histPtrIdsBelow k0 st.extHistory = true) :
     relocCfg k0 β st.memory.nextAddr (.running st) = .running st := by
   simp only [relocCfg, Config.running.injEq]
   have ho : relocObjs k0 β st.memory.objects = st.memory.objects := by
@@ -2619,7 +2647,14 @@ theorem relocCfg_self {k0 : AllocId} {β : AllocId → Nat} {st : MachineState}
     simp only [relocFrame, id]
     rw [AssocMap.mapVals_congr f.registers (fun _ v => relocV st.memory.objects k0 β v) (fun _ v => v)
       (fun e he => relocV_id e.2 (List.all_eq_true.mp hregs e he)), mapVals_id]
-  rw [hf]
+  have hh : relocHist st.memory.objects k0 β st.extHistory = st.extHistory := by
+    conv => rhs; rw [← List.map_id st.extHistory]
+    unfold relocHist
+    apply List.map_congr_left
+    intro c hc
+    rw [relocVs_id c.2.1 (List.all_eq_true.mp hhist c hc)]
+    rfl
+  rw [hf, hh]
   simp only [relocMem, ho]
 
 /-- The final memory of a halted configuration (for stating a certificate's final configuration
@@ -2641,7 +2676,7 @@ def _root_.LeanNanoLlvm.Semantics.Config.nextAllocId! : Config → AllocId
 /-- Decidable form of the premises of `relocCfg_self`. -/
 def startCheck (k0 : AllocId) : Config → Bool
   | .running st => (st.memory.objects.entries.all fun e => decide (e.1 < k0)) &&
-      framesPtrIdsBelow k0 st.frames
+      framesPtrIdsBelow k0 st.frames && histPtrIdsBelow k0 st.extHistory
   | _ => false
 
 theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config}
@@ -2649,7 +2684,7 @@ theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config
   cases c with
   | running st =>
     simp only [startCheck, Bool.and_eq_true] at h
-    exact relocCfg_self h.1 h.2
+    exact relocCfg_self h.1.1 h.1.2 h.2
   | _ => simp [startCheck] at h
 
 /-! ## Section 7: Runs That Emit Events
@@ -2658,13 +2693,28 @@ A certified run may emit events (calls to external functions, `SemanticsConfig.e
 step's event is the interpreter's (`stepEvOf default c`), the same on every relocation, and every
 run of the source has the interpreter run's trace (`traceOf`). -/
 
-/-- One certified step emitting the event `e`. -/
+/-- An event relocated: an external call's pointer arguments moved with their objects (what it
+observes is bytes, which a certified run never makes hold a moved pointer). -/
+def relocEv (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat) :
+    TraceEvent → TraceEvent
+  | .externalCall n args seen => .externalCall n (relocVs objs k0 β args) seen
+  | e => e
+
+/-- The objects of a running configuration (where its pointers point). -/
+def cfgObjs : Config → AssocMap AllocId MemoryObject
+  | .running st => st.memory.objects
+  | _ => ∅
+
+/-- One certified step emitting the event `e`, relocated with the configuration. -/
 def RelocStepE (k0 : AllocId) (c d : Config) (e : Option TraceEvent) : Prop :=
   ∀ β n, c.relocValid k0 β → ∀ ev c', Step (relocCfg k0 β n c) ev c' →
-    ev = e ∧ ∃ β' n', d.relocValid k0 β' ∧ c'.erase = (relocCfg k0 β' n' d).erase
+    ev = e.map (relocEv (cfgObjs c) k0 β) ∧
+      ∃ β' n', d.relocValid k0 β' ∧ c'.erase = (relocCfg k0 β' n' d).erase
 
 theorem RelocStep.toE {k0 : AllocId} {c d : Config} (h : RelocStep k0 c d) : RelocStepE k0 c d none :=
-  h
+  fun β n hv ev c' hs => by
+    obtain ⟨h1, h2⟩ := h β n hv ev c' hs
+    exact ⟨h1, h2⟩
 
 /-- The interpreter's events over the first `n` steps. -/
 def traceOf : Nat → Config → List TraceEvent
@@ -2689,7 +2739,8 @@ theorem RelocStepE.of_none {k0 : AllocId} {c : Config} (h : RelocStep k0 c (succ
 /-- **A step certified by kernel evaluation, with its event** (`RelocStep.of_exec` with events). -/
 theorem RelocStepE.of_exec {k0 : AllocId} {c : Config} (hrun : c.isRunningB = true)
     (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
-    (hex : ∀ o β n, (execStep o (relocCfg k0 β n c)).1 = stepEvOf default c ∧
+    (hex : ∀ o β n, (execStep o (relocCfg k0 β n c)).1 =
+        (stepEvOf default c).map (relocEv (cfgObjs c) k0 β) ∧
       (execStep o (relocCfg k0 β n c)).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
     (hgeo : geometryKept c (succCfg c) = true) :
     RelocStepE k0 c (succCfg c) (stepEvOf default c) := by
@@ -2711,20 +2762,34 @@ theorem RelocStepE.of_exec {k0 : AllocId} {c : Config} (hrun : c.isRunningB = tr
   rw [hst'] at b1 b2
   exact ⟨h1.trans b1, β, n, Config.relocValid_of_geometryKept hgeo hv, h2.trans b2⟩
 
+/-- A trace is the interpreter's up to where moved objects are: each event relocated (with the
+placement of its step). -/
+def TrVar (k0 : AllocId) : List TraceEvent → List TraceEvent → Prop
+  | [], [] => True
+  | e' :: r', e :: r => (∃ objs β, e' = relocEv objs k0 β e) ∧ TrVar k0 r' r
+  | _, _ => False
+
+theorem TrVar.cons_opt {k0 : AllocId} {objs : AssocMap AllocId MemoryObject} {β : AllocId → Nat}
+    {t' t : List TraceEvent} (h : TrVar k0 t' t) :
+    ∀ (o : Option TraceEvent), TrVar k0 ((o.map (relocEv objs k0 β)).toList ++ t') (o.toList ++ t)
+  | none => by simpa using h
+  | some e => ⟨⟨objs, β, rfl⟩, h⟩
+
 theorem RelocRunE.reach {k0 : AllocId} :
     ∀ (N : Nat) (c : Config), RelocRunE k0 N c → (finalRun N c).isRunningB = false →
       ∀ β n, c.relocValid k0 β → ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
-        ∃ j, j ≤ N ∧ tr = traceOf j c ∧ ∃ β' n', x.erase = (relocCfg k0 β' n' (finalRun j c)).erase
+        ∃ j, j ≤ N ∧ TrVar k0 tr (traceOf j c) ∧
+          ∃ β' n', x.erase = (relocCfg k0 β' n' (finalRun j c)).erase
   | 0, c, _, hfin, β, n, _, tr, x, hs => by
     have hst : ∀ st, relocCfg k0 β n c ≠ .running st := by
       intro st h
       have := relocCfg_isRunningB k0 β n c
       rw [h] at this; simp only [finalRun] at hfin; rw [hfin] at this; simp [Config.isRunningB] at this
     obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs hst
-    exact ⟨0, Nat.le_refl _, rfl, β, n, rfl⟩
+    exact ⟨0, Nat.le_refl _, trivial, β, n, rfl⟩
   | N + 1, c, ⟨_, hstep, hrest⟩, hfin, β, n, hv, tr, x, hs => by
     cases hs with
-    | refl => exact ⟨0, Nat.zero_le _, rfl, β, n, rfl⟩
+    | refl => exact ⟨0, Nat.zero_le _, trivial, β, n, rfl⟩
     | step h1 hs' =>
       rename_i y ev tr'
       obtain ⟨rfl, β', n', hv', hy⟩ := hstep β n hv ev y h1
@@ -2736,13 +2801,17 @@ theorem RelocRunE.reach {k0 : AllocId} :
           rw [hst1] at hy ⊢; exact Config.eq_of_erase_running hy
         subst hyeq
         obtain ⟨j, hj, htr, β'', n'', hx⟩ := RelocRunE.reach N (succCfg c) hrest hfin β' n' hv' tr' x hs'
-        refine ⟨j + 1, by omega, by simp only [traceOf, htr], β'', n'', ?_⟩
-        simpa only [finalRun] using hx
+        refine ⟨j + 1, by omega, ?_, β'', n'', ?_⟩
+        · simp only [traceOf]
+          exact TrVar.cons_opt htr _
+        · simpa only [finalRun] using hx
       | false =>
         have hd : (relocCfg k0 β' n' (succCfg c)).isRunningB = false := by
           rw [relocCfg_isRunningB]; exact hc1
         obtain ⟨rfl, rfl⟩ := StarStep.eq_of_stuck hs' (Config.not_running_of_erase hy hd)
-        exact ⟨1, by omega, by simp [traceOf], β', n', by simpa only [finalRun] using hy⟩
+        refine ⟨1, by omega, ?_, β', n', by simpa only [finalRun] using hy⟩
+        simpa [traceOf] using TrVar.cons_opt (k0 := k0) (objs := cfgObjs c) (β := β)
+          (t' := []) (t := []) trivial (stepEvOf default c)
 
 theorem RelocRunE.running_before {k0 : AllocId} :
     ∀ (N : Nat) (c : Config), RelocRunE k0 N c → ∀ j, j < N → (finalRun j c).isRunningB = true
@@ -2759,10 +2828,11 @@ theorem RelocRunE.outcomes {k0 : AllocId} {N : Nat} {c : Config} {v : RegisterVa
     (β : AllocId → Nat) (n : Nat) (hv : c.relocValid k0 β) :
     ¬ CanAbort (relocCfg k0 β n c) ∧
     ∀ tr ret mem, Terminates (relocCfg k0 β n c) tr ret mem →
-      tr = traceOf N c ∧ ∃ β', ret = relocV m.objects k0 β' v := by
+      TrVar k0 tr (traceOf N c) ∧ ∃ β', ret = relocV m.objects k0 β' v := by
   have hfinR : (finalRun N c).isRunningB = false := by rw [hfin]; rfl
   have hshape : ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
-      ((∃ st, x = .running st) ∨ (tr = traceOf N c ∧ ∃ β' n', x = relocCfg k0 β' n' (.halted v m))) := by
+      ((∃ st, x = .running st) ∨
+        (TrVar k0 tr (traceOf N c) ∧ ∃ β' n', x = relocCfg k0 β' n' (.halted v m))) := by
     intro tr x hs
     obtain ⟨j, hj, htr, β', n', hx⟩ := RelocRunE.reach N c hrun hfinR β n hv tr x hs
     rcases Nat.lt_or_eq_of_le hj with hlt | rfl
@@ -2890,6 +2960,206 @@ theorem Terminates.halted_self (v : RegisterValue) (m : MemoryState) :
 
 theorem CanAbort.ub_self (msg : String) : CanAbort (.ub msg) := Or.inl ⟨[], msg, StarStep.refl _⟩
 
+/-! ### Comparisons that hold wherever the moved objects are -/
+
+theorem relocPtr_addrWidth (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (p : Pointer) : (relocPtr objs k0 β p).addrWidth = p.addrWidth := by
+  unfold relocPtr
+  split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+/-- The provenance of a pointer into a moved object (`id ≥ k0`): its address depends on where. -/
+def movedProv (k0 : AllocId) : Provenance → Bool
+  | .concrete id => decide (k0 ≤ id)
+  | _ => false
+
+theorem relocPtr_of_not_moved {objs : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat} {p : Pointer} (h : movedProv k0 p.prov = false) : relocPtr objs k0 β p = p := by
+  unfold relocPtr
+  cases hp : p.prov with
+  | concrete id =>
+    rw [hp] at h
+    simp only [movedProv, decide_eq_false_iff_not] at h
+    simp [h]
+  | _ => rfl
+
+/-- A pointer or an aggregate (what relocation may change). -/
+def _root_.LeanNanoLlvm.Semantics.RegisterValue.isAggOrPtrB : RegisterValue → Bool
+  | .ptr .. | .vector .. | .array .. | .struct .. => true
+  | _ => false
+
+theorem relocV_of_not_aggOrPtr {objs : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat} : ∀ {v : RegisterValue}, v.isAggOrPtrB = false → relocV objs k0 β v = v
+  | .bv .., _ | .float .., _ | .byte .., _ | .void, _ => by simp [relocV]
+  | .ptr .., h | .vector .., h | .array .., h | .struct .., h => by
+    simp [RegisterValue.isAggOrPtrB] at h
+
+mutual
+/-- `notRefinesB` that holds for the value relocated by any placement: the address of a pointer
+into a moved object is not compared (its width and kind of provenance are). -/
+def notRefinesRelocB (k0 : AllocId) : RegisterValue → RegisterValue → Bool
+  | .ptr asx px, .ptr asy py =>
+    !(asx == asy) ||
+    match px, py with
+    | .value a, .value b =>
+      a.addrWidth != b.addrWidth || provNotRefinesB a.prov b.prov ||
+        (!movedProv k0 a.prov && a.addr.toNat != b.addr.toNat)
+    | .value _, .poison => true
+    | .poison, _ => false
+  | .vector tx esx, .vector ty esy => !(decide (tx = ty)) || notRefinesListRelocB k0 esx esy
+  | .array tx esx, .array ty esy => !(decide (tx = ty)) || notRefinesListRelocB k0 esx esy
+  | .struct px tsx fsx, .struct py tsy fsy =>
+    !(px == py) || !(decide (tsx = tsy)) || notRefinesListRelocB k0 fsx fsy
+  | .ptr .., .vector .. | .ptr .., .array .. | .ptr .., .struct .. => true
+  | .vector .., .ptr .. | .array .., .ptr .. | .struct .., .ptr .. => true
+  | vX, vY => !vX.isAggOrPtrB && notRefinesB vX vY
+def notRefinesListRelocB (k0 : AllocId) : List RegisterValue → List RegisterValue → Bool
+  | [], [] => false
+  | x :: xs, y :: ys => notRefinesRelocB k0 x y || notRefinesListRelocB k0 xs ys
+  | _, _ => true
+end
+
+mutual
+theorem not_isRefinedBy_reloc_of_notRefinesRelocB {objs : AssocMap AllocId MemoryObject}
+    {k0 : AllocId} {β : AllocId → Nat} :
+    ∀ (vX vY : RegisterValue), notRefinesRelocB k0 vX vY = true →
+      ∀ inj, ¬ RegisterValue.IsRefinedBy inj (relocV objs k0 β vX) vY
+  | .ptr asx px, .ptr asy py, h, inj, hr => by
+    cases px using PoisonOr.casesOn' with
+    | poison =>
+      cases py using PoisonOr.casesOn' <;>
+        simp_all [notRefinesRelocB, relocV, RegisterValue.IsRefinedBy]
+    | value a =>
+      cases py using PoisonOr.casesOn' with
+      | poison => simp [relocV, RegisterValue.IsRefinedBy] at hr
+      | value b =>
+        simp only [relocV, RegisterValue.IsRefinedBy] at hr
+        simp only [notRefinesRelocB, Bool.or_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne,
+          ne_eq, bne_iff_ne, Bool.and_eq_true] at h
+        rcases h with h | (h | h) | h
+        · exact h hr.1
+        · obtain ⟨_, ⟨hw, _⟩, _⟩ := hr
+          rw [relocPtr_addrWidth] at hw
+          exact h hw
+        · obtain ⟨_, _, hp⟩ := hr
+          rw [relocPtr_prov] at hp
+          exact not_provIsRefinedBy_of_provNotRefinesB h inj hp
+        · obtain ⟨hm, hne⟩ := h
+          rw [relocPtr_of_not_moved hm] at hr
+          obtain ⟨_, ⟨hw, ha⟩, _⟩ := hr
+          obtain ⟨pa, wa, xa⟩ := a; obtain ⟨pb, wb, xb⟩ := b
+          simp only at hw ha hne
+          subst hw; subst ha; exact hne rfl
+  | .vector tx esx, .vector ty esy, h, inj, hr => by
+    simp only [notRefinesRelocB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [relocV, RegisterValue.IsRefinedBy] at hr
+    rcases h with h | h
+    · exact absurd hr.1 (by simpa using h)
+    · exact not_isRefinedByList_reloc_of_notRefinesListRelocB esx esy h inj hr.2
+  | .array tx esx, .array ty esy, h, inj, hr => by
+    simp only [notRefinesRelocB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [relocV, RegisterValue.IsRefinedBy] at hr
+    rcases h with h | h
+    · exact absurd hr.1 (by simpa using h)
+    · exact not_isRefinedByList_reloc_of_notRefinesListRelocB esx esy h inj hr.2
+  | .struct px tsx fsx, .struct py tsy fsy, h, inj, hr => by
+    simp only [notRefinesRelocB, Bool.or_eq_true, Bool.not_eq_true'] at h
+    simp only [relocV, RegisterValue.IsRefinedBy] at hr
+    rcases h with (h | h) | h
+    · exact absurd hr.1 (by simpa using h)
+    · exact absurd hr.2.1 (by simpa using h)
+    · exact not_isRefinedByList_reloc_of_notRefinesListRelocB fsx fsy h inj hr.2.2
+  | .ptr _ px, .vector .., _, _, hr | .ptr _ px, .array .., _, _, hr
+  | .ptr _ px, .struct .., _, _, hr => by
+    cases px using PoisonOr.casesOn' <;> simp [relocV, RegisterValue.IsRefinedBy] at hr
+  | .vector .., .ptr .., _, _, hr | .array .., .ptr .., _, _, hr | .struct .., .ptr .., _, _, hr => by
+    simp [relocV, RegisterValue.IsRefinedBy] at hr
+  | .bv w x, vY, h, inj, hr | .float w x, vY, h, inj, hr | .byte w x, vY, h, inj, hr => by
+    rw [relocV_of_not_aggOrPtr rfl] at hr
+    exact not_isRefinedBy_of_notRefinesB _ vY
+      (by cases vY <;> simp_all [notRefinesRelocB, RegisterValue.isAggOrPtrB]) inj hr
+  | .void, vY, h, inj, hr => by
+    rw [relocV_of_not_aggOrPtr rfl] at hr
+    exact not_isRefinedBy_of_notRefinesB _ vY
+      (by cases vY <;> simp_all [notRefinesRelocB, RegisterValue.isAggOrPtrB]) inj hr
+  | .ptr .., .bv .., h, _, _ | .ptr .., .float .., h, _, _ | .ptr .., .byte .., h, _, _
+  | .ptr .., .void, h, _, _ | .vector .., .bv .., h, _, _ | .vector .., .float .., h, _, _
+  | .vector .., .byte .., h, _, _ | .vector .., .void, h, _, _ | .array .., .bv .., h, _, _
+  | .array .., .float .., h, _, _ | .array .., .byte .., h, _, _ | .array .., .void, h, _, _
+  | .struct .., .bv .., h, _, _ | .struct .., .float .., h, _, _ | .struct .., .byte .., h, _, _
+  | .struct .., .void, h, _, _ => by simp [notRefinesRelocB, RegisterValue.isAggOrPtrB] at h
+  | .vector .., .array .., _, _, hr | .vector .., .struct .., _, _, hr
+  | .array .., .vector .., _, _, hr | .array .., .struct .., _, _, hr
+  | .struct .., .vector .., _, _, hr | .struct .., .array .., _, _, hr => by
+    simp [relocV, RegisterValue.IsRefinedBy] at hr
+theorem not_isRefinedByList_reloc_of_notRefinesListRelocB {objs : AssocMap AllocId MemoryObject}
+    {k0 : AllocId} {β : AllocId → Nat} :
+    ∀ (xs ys : List RegisterValue), notRefinesListRelocB k0 xs ys = true →
+      ∀ inj, ¬ RegisterValue.IsRefinedByList inj (relocVs objs k0 β xs) ys
+  | [], [], h, _, _ => by simp [notRefinesListRelocB] at h
+  | [], _ :: _, _, _, hr => by simp [relocVs, RegisterValue.IsRefinedByList] at hr
+  | _ :: _, [], _, _, hr => by simp [relocVs, RegisterValue.IsRefinedByList] at hr
+  | x :: xs, y :: ys, h, inj, hr => by
+    simp only [notRefinesListRelocB, Bool.or_eq_true] at h
+    simp only [relocVs, RegisterValue.IsRefinedByList] at hr
+    rcases h with h | h
+    · exact not_isRefinedBy_reloc_of_notRefinesRelocB x y h inj hr.1
+    · exact not_isRefinedByList_reloc_of_notRefinesListRelocB xs ys h inj hr.2
+end
+
+/-- `eventNotRefinesB` that holds for the event relocated by any placement. -/
+def eventNotRefinesRelocB (k0 : AllocId) : TraceEvent → TraceEvent → Bool
+  | .externalCall nX aX sX, .externalCall nY aY sY =>
+    nX != nY || notRefinesListRelocB k0 aX aY || seenNotRefinesB sX sY
+  | .externalCall .., _ | _, .externalCall .. => true
+  | _, _ => false
+
+/-- `traceNotRefinesB` that holds for every relocated variant of the trace (`TrVar`). -/
+def traceNotRefinesRelocB (k0 : AllocId) : List TraceEvent → List TraceEvent → Bool
+  | [], [] => false
+  | eX :: rX, eY :: rY => eventNotRefinesRelocB k0 eX eY || traceNotRefinesRelocB k0 rX rY
+  | _, _ => true
+
+theorem not_eventRefinedBy_reloc {k0 : AllocId} {objs : AssocMap AllocId MemoryObject}
+    {β : AllocId → Nat} {e eY : TraceEvent} (h : eventNotRefinesRelocB k0 e eY = true)
+    (inj : MemoryInjection) : ¬ TraceEvent.IsRefinedBy inj (relocEv objs k0 β e) eY := by
+  intro hr
+  cases e with
+  | externalCall nX aX sX =>
+    cases eY with
+    | externalCall nY aY sY =>
+      simp only [relocEv, TraceEvent.IsRefinedBy] at hr
+      simp only [eventNotRefinesRelocB, Bool.or_eq_true, bne_iff_ne, ne_eq] at h
+      rcases h with (h | h) | h
+      · exact h hr.1
+      · exact not_isRefinedByList_reloc_of_notRefinesListRelocB aX aY h inj hr.2.1
+      · exact not_seenIsRefinedBy_of_seenNotRefinesB h inj hr.2.2
+    | _ => simp [relocEv, TraceEvent.IsRefinedBy] at hr
+  | _ => cases eY <;> simp_all [eventNotRefinesRelocB, relocEv, TraceEvent.IsRefinedBy]
+
+theorem not_traceRefinedBy_of_TrVar {k0 : AllocId} :
+    ∀ (tr tr0 tY : List TraceEvent), TrVar k0 tr tr0 → traceNotRefinesRelocB k0 tr0 tY = true →
+      ∀ inj, ¬ Trace.IsRefinedBy inj tr tY
+  | [], [], [], _, h, _, _ => by simp [traceNotRefinesRelocB] at h
+  | [], [], _ :: _, _, _, _, hr => hr
+  | e' :: r', e :: r, [], _, _, _, hr => hr
+  | e' :: r', e :: r, eY :: rY, hv, h, inj, hr => by
+    obtain ⟨⟨objs, β, rfl⟩, hv'⟩ := hv
+    simp only [traceNotRefinesRelocB, Bool.or_eq_true] at h
+    rcases h with h | h
+    · exact not_eventRefinedBy_reloc h inj hr.1
+    · exact not_traceRefinedBy_of_TrVar r' r rY hv' h inj hr.2
+  | [], _ :: _, _, hv, _, _, _ | _ :: _, [], _, hv, _, _, _ => hv
+
+theorem TrVar.length_eq {k0 : AllocId} :
+    ∀ {tr tr0 : List TraceEvent}, TrVar k0 tr tr0 → tr.length = tr0.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, h => by simp [TrVar.length_eq h.2]
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
 /-- **Refutation by behaviours**: the target terminates with `(trY, vY)`; no run of the source (a
 certified relocated run) aborts or terminates with a refinement of it. -/
 theorem Config.IsRefinedBy.not_of_relocRunE {callerIds : List AllocId} {k0 : AllocId}
@@ -2899,16 +3169,16 @@ theorem Config.IsRefinedBy.not_of_relocRunE {callerIds : List AllocId} {k0 : All
     (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
     (hfix : ∀ β, relocV m.objects k0 β v = v)
     (hT : Terminates cY trY vY mY)
-    (hne : traceNotRefinesB (traceOf N cX) trY = true ∨ notRefinesB v vY = true) :
+    (hne : traceNotRefinesRelocB k0 (traceOf N cX) trY = true ∨ notRefinesB v vY = true) :
     ¬ Config.IsRefinedBy callerIds cX cY := by
   obtain ⟨hab, hterm⟩ := RelocRunE.outcomes hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab hterm
   intro hr
   obtain ⟨trX, retX, memX, inj, _, htX, htr, hret, _⟩ := hr.term_of_noAbort hab hT
-  obtain ⟨rfl, β', rfl⟩ := hterm trX retX memX htX
+  obtain ⟨hvar, β', rfl⟩ := hterm trX retX memX htX
   rw [hfix] at hret
   rcases hne with h | h
-  · exact not_traceRefinedBy_of_traceNotRefinesB _ _ h inj htr
+  · exact not_traceRefinedBy_of_TrVar _ _ _ hvar h inj htr
   · exact not_isRefinedBy_of_notRefinesB _ _ h inj hret
 
 /-- An aborting target against a source certified by a relocated run (with events) that halts. -/
@@ -2941,6 +3211,23 @@ theorem Trace.IsRefinedBy.length_eq {inj : MemoryInjection} :
   | _ :: _, _ :: _, h => by simp [Trace.IsRefinedBy.length_eq h.2]
   | [], _ :: _, h | _ :: _, [], h => False.elim h
 
+/-- `tracePrefixNotB` that holds for every relocated variant of `tX`. -/
+def tracePrefixNotRelocB (k0 : AllocId) (tX tY : List TraceEvent) : Bool :=
+  tY.length < tX.length || traceNotRefinesRelocB k0 tX (tY.take tX.length)
+
+theorem not_prefix_of_TrVar {k0 : AllocId} {trX tX p q : List TraceEvent} (hv : TrVar k0 trX tX)
+    (h : tracePrefixNotRelocB k0 tX (p ++ q) = true) (inj : MemoryInjection) :
+    ¬ Trace.IsRefinedBy inj trX p := by
+  intro hr
+  have hl := Trace.IsRefinedBy.length_eq hr
+  have hl0 := TrVar.length_eq hv
+  simp only [tracePrefixNotRelocB, Bool.or_eq_true, decide_eq_true_eq, List.length_append] at h
+  rcases h with h | h
+  · omega
+  · have : (p ++ q).take tX.length = p := by rw [← hl0, hl]; simp
+    rw [this] at h
+    exact not_traceRefinedBy_of_TrVar _ _ _ hv h inj hr
+
 theorem not_prefix_of_tracePrefixNotB {tX p q : List TraceEvent} (h : tracePrefixNotB tX (p ++ q) = true)
     (inj : MemoryInjection) : ¬ Trace.IsRefinedBy inj tX p := by
   intro hr
@@ -2957,12 +3244,12 @@ after the run's events; none terminates. -/
 theorem RelocRunE.outcomes_ub {k0 : AllocId} {N : Nat} {c : Config} {msg : String}
     (hrun : RelocRunE k0 N c) (hfin : finalRun N c = .ub msg)
     (β : AllocId → Nat) (n : Nat) (hv : c.relocValid k0 β) :
-    (∀ t, AbortsAfter (relocCfg k0 β n c) t → t = traceOf N c) ∧
+    (∀ t, AbortsAfter (relocCfg k0 β n c) t → TrVar k0 t (traceOf N c)) ∧
     ∀ tr ret mem, ¬ Terminates (relocCfg k0 β n c) tr ret mem := by
   have hfinR : (finalRun N c).isRunningB = false := by rw [hfin]; rfl
   -- where a run can end
   have hend : ∀ tr x, StarStep (relocCfg k0 β n c) tr x →
-      (∃ st, x = .running st) ∨ (tr = traceOf N c ∧ x.erase = (Config.ub msg).erase) := by
+      (∃ st, x = .running st) ∨ (TrVar k0 tr (traceOf N c) ∧ x.erase = (Config.ub msg).erase) := by
     intro tr x hs
     obtain ⟨j, hj, htr, β', n', hx⟩ := RelocRunE.reach N c hrun hfinR β n hv tr x hs
     rcases Nat.lt_or_eq_of_le hj with hlt | rfl
@@ -3002,14 +3289,13 @@ theorem Config.IsRefinedBy.not_of_relocRunE_aborts {callerIds : List AllocId} {k
     (hrun : RelocRunE k0 N cX) (hfin : finalRun N cX = .ub msg)
     (hid : relocCfg k0 (fun _ => 0) n0 cX = cX) (hv : cX.relocValid k0 (fun _ => 0))
     (hY : (∃ vY mY, Terminates cY trY vY mY) ∨ AbortsAfter cY trY)
-    (hne : tracePrefixNotB (traceOf N cX) trY = true) :
+    (hne : tracePrefixNotRelocB k0 (traceOf N cX) trY = true) :
     ¬ Config.IsRefinedBy callerIds cX cY := by
   obtain ⟨hab, hterm⟩ := RelocRunE.outcomes_ub hrun hfin (fun _ => 0) n0 hv
   rw [hid] at hab hterm
   have hnotAB : ¬ Config.AbortsBefore callerIds cX trY := by
     rintro ⟨trX, p, q, inj, rfl, _, habX, hr⟩
-    rw [hab trX habX] at hr
-    exact not_prefix_of_tracePrefixNotB hne inj hr
+    exact not_prefix_of_TrVar (hab trX habX) hne inj hr
   intro hr
   rcases hY with ⟨vY, mY, hT⟩ | habY
   · rcases hr.2.1 trY vY mY hT with ⟨trX, retX, memX, _, _, htX, _⟩ | habX
