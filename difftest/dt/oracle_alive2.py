@@ -157,8 +157,11 @@ def _value(ty: Any, raw: str) -> dict[str, Any]:
         if raw == "null":
             return {"kind": "null", "ltype": ty}
     else:
-        delim = {"vector": ("<", ">"), "array": ("[", "]")}.get(k) or (("<{", "}>") if ty[1] else ("{", "}"))
-        if raw.startswith(delim[0]) and raw.endswith(delim[1]):
+        # Alive2 prints arrays like vectors, `< ... >` (accepted with LLVM's `[ ... ]` too)
+        delims = {"vector": [("<", ">")], "array": [("<", ">"), ("[", "]")]}.get(k) or \
+            [("<{", "}>") if ty[1] else ("{", "}")]
+        delim = next((d for d in delims if raw.startswith(d[0]) and raw.endswith(d[1])), None)
+        if delim is not None:
             items = _split_top(raw[len(delim[0]):len(raw) - len(delim[1])])
             tys = [ty[2]] * ty[1] if k in ("vector", "array") else ty[2]
             if len(items) == len(tys):
