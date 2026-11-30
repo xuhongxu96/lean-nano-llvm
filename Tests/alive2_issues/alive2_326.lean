@@ -4,17 +4,20 @@ import LeanNanoLlvm.Refinement.LlText
 /-!
 # Alive2 issue #326: Alive2 assumes an input can be fully undef only
 
-<https://github.com/AliveToolkit/alive2/issues/326>: an input may be partially undef (undef mode).
+<https://github.com/AliveToolkit/alive2/issues/326>: an input may be partially undef (outside our model: the claim is reversed, see below).
 -/
 
 namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): inputs are
-not partially `undef` in the relation. -/
+/-- The issue's counterexample needs an argument that is partly `undef` (`%b` with only its low bit
+defined). Arguments in our relation are values or `poison` (as in Alive2 with
+`--disable-undef-input`): there, `@tgt` refines `@src` (the claim is reversed). Not yet decided
+(`llvm_refine`): `sdiv`/`srem` with a frozen operand over symbolic values (`bv_decide` is not used
+in tests). -/
 def alive2_326_claim : Prop :=
-  ¬ ll_refines% "define void @src(i8 %a, i8 %b) {
+  ll_refines% "define void @src(i8 %a, i8 %b) {
   %rem = srem i8 %a, %b
   %div = sdiv i8 %a, %b
   call void @foo(i8 %rem, i8 %div)

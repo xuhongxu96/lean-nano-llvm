@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` leaves
-goals about an external call with an `undef` pointer. -/
-def alive2_697_claim : Prop :=
-  ll_refines% "@glb = global ptr null, align 8
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_697 :
+    ll_refines% "@glb = global ptr null, align 8
 
 define void @src(ptr %p) {
   %tobool = icmp ne ptr %p, null
@@ -44,6 +44,8 @@ if.end:
   %q = load ptr, ptr @glb, align 8
   ret void
 }
-"
+" := by
+  -- the targets' attributes have no semantics here (as in `llubi`): the functions are the same
+  exact Definition.IsRefinedByIn.refl _ _
 
 end LeanNanoLlvm.Tests.Alive2Issues

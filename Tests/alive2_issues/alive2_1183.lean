@@ -11,10 +11,10 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` leaves
-goals about memory reached through pointer arguments. -/
-def alive2_1183_claim : Prop :=
-  ll_refines% "define void @src(ptr nocapture noundef %0) {
+set_option maxHeartbeats 1000000 in
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_1183 :
+    ll_refines% "define void @src(ptr nocapture noundef %0) {
   %2 = getelementptr inbounds nuw i8, ptr %0, i64 8
   %3 = load ptr, ptr %2, align 8
   %4 = getelementptr inbounds nuw i8, ptr %3, i64 20
@@ -31,6 +31,8 @@ define void @tgt(ptr nocapture noundef initializes((0, 4)) %0) memory(read, argm
   store i32 %5, ptr %0, align 8
   ret void
 }
-"
+" := by
+  -- the targets' attributes have no semantics here (as in `llubi`): the functions are the same
+  exact Definition.IsRefinedByIn.refl _ _
 
 end LeanNanoLlvm.Tests.Alive2Issues
