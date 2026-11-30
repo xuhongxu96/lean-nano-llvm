@@ -440,7 +440,8 @@ def parseValueAttrs (fuel : Nat) : ParseM (List ValueAttr) := do
     | .ident "nofree" | .ident "writeonly" | .ident "readnone" | .ident "returned"
     | .ident "immarg" | .ident "dead_on_unwind" | .ident "writable" | .ident "nest"
     | .ident "swiftself" | .ident "swifterror" | .ident "inalloca" | .ident "preallocated"
-    | .ident "captures" | .ident "dead_on_return" | .ident "initializes" =>
+    | .ident "captures" | .ident "dead_on_return" | .ident "initializes" | .ident "noread"
+    | .ident "nowrite" =>
       let _ ← bump
       skipParenGroup fuel
     | _ => cont := false
@@ -456,6 +457,16 @@ private def parseGEPFlags : ParseM GEPFlags := do
     | .ident "inbounds" => let _ ← bump; flags := { flags with inbounds := true, nusw := true }
     | .ident "nusw" => let _ ← bump; flags := { flags with nusw := true }
     | .ident "nuw" => let _ ← bump; flags := { flags with nuw := true }
+    | .ident "inrange" =>
+      -- `inrange(start, end)`: not modelled (as in `llubi`, which leaves it as a TODO; see
+      -- difftest/BUGS.md M6): accepted, no effect
+      let _ ← bump
+      if ← tryEat .lparen then
+        let mut g := 8
+        while g > 0 do
+          g := g - 1
+          let t ← bump
+          if t == .rparen || t == .eof then g := 0
     | _ => cont := false
   return flags
 
@@ -1862,7 +1873,9 @@ private def skipFnAttrs (fuel : Nat) :
     | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "hot"
     | .ident "nofree" | .ident "nosync" | .ident "uwtable" | .ident "ssp"
     | .ident "speculatable" | .ident "mustprogress" | .ident "strictfp"
-    | .ident "argmemonly" | .ident "inaccessiblememonly" | .ident "presplitcoroutine" =>
+    | .ident "argmemonly" | .ident "inaccessiblememonly" | .ident "presplitcoroutine"
+    -- (memory-effect and allocator attributes `llubi` does not model either)
+    | .ident "writeonly" | .ident "allockind" | .ident "allocsize" | .ident "nocallback" =>
       let _ ← bump
       skipParenGroup fuel
     | .ident "align" =>

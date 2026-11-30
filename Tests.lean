@@ -4,6 +4,7 @@ import Tests.Semantics
 import Tests.Refinement
 import Tests.Rewrites
 import Tests.Alive2
+import Tests.alive2_issues
 
 /-!
 # Test suites

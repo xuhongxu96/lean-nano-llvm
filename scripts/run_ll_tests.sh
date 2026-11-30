@@ -14,6 +14,8 @@
 #   These lines are generated from the pinned llubi by scripts/gen_llubi_expect.sh and kept at the
 #   end of the file, after the code, so they do not shift the line numbers llubi prints.
 #
+#   Tests/alive2_issues/alive2_<issue>.ll (programs from Alive2's issues) are run the same way.
+#
 #   ; XFAIL: <reason>          a known bug: the expectations state the correct behaviour; the
 #                              test counts as passing while it fails and fails (XPASS) once the
 #                              bug is fixed, so that the marker is removed together with the fix.
@@ -29,7 +31,7 @@ pass=0
 fail=0
 xfail=0
 
-for f in Tests/ll/*.ll; do
+for f in Tests/ll/*.ll Tests/alive2_issues/*.ll; do
   expect_exit=$(grep -m1 '^; EXPECT_EXIT:' "$f" | sed 's/^; EXPECT_EXIT:[[:space:]]*//' || true)
   expect_out=$(grep -m1 '^; EXPECT_OUT:' "$f" | sed 's/^; EXPECT_OUT:[[:space:]]*//' || true)
   expect_err=$(grep -m1 '^; EXPECT_ERR:' "$f" | sed 's/^; EXPECT_ERR:[[:space:]]*//' || true)
