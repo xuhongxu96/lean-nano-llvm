@@ -20,13 +20,8 @@ jobs:
         run: lake env lean scripts/audit_axioms.lean
       - name: Verify narrow imports in Tests
         run: bash scripts/check_imports.sh
-      - name: Verify no partial definitions outside Llubi
-        run: |
-          if grep -rnE '^[[:space:]]*((private|protected|noncomputable|scoped|local)[[:space:]]+)*partial\b' \
-            --include='*.lean' --exclude-dir='Llubi' LeanNanoLlvm Tests Main.lean; then
-            echo "Error: 'partial' definitions are not allowed outside LeanNanoLlvm/Llubi/." >&2
-            exit 1
-          fi
+      - name: Verify no partial definitions anywhere
+        run: bash scripts/check_no_partial.sh
       - name: Install lit and FileCheck
         run: |
           pip install lit
