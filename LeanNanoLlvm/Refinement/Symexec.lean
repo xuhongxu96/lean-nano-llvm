@@ -373,8 +373,44 @@ private def normalizeProjMatch : TacticM Unit := do
 /-- `llvm_defeq_norm`: `normalizeProjMatch` as a tactic. -/
 elab "llvm_defeq_norm" : tactic => normalizeProjMatch
 
+/-- An external call's event with its arguments as the environment sees them
+(`maskNoCaptureArgs`) and its `nocapture` views (`argViews`) evaluated, so that matching it
+against another event reaches the argument values. -/
+private def normEvent (e : Expr) : MetaM Expr :=
+  Meta.transform e (pre := fun x => do
+    let isMask := x.isAppOfArity ``LeanNanoLlvm.Semantics.maskNoCaptureArgs 4
+    let isViews := x.isAppOfArity ``LeanNanoLlvm.Semantics.argViews 5
+    unless isMask || isViews do return .continue
+    -- `(List.range args.length).any (isNoCaptureArg cfg d siteAttrs)`, decided on the attributes
+    let args := x.getAppArgs
+    let (cfg, d, sa, vs) := if isMask then (args[0]!, args[1]!, args[2]!, args[3]!)
+      else (args[0]!, args[2]!, args[3]!, args[4]!)
+    let len ← mkAppM ``List.length #[vs]
+    let pred ← mkAppM ``LeanNanoLlvm.Semantics.isNoCaptureArg #[cfg, d, sa]
+    let cond ← mkAppM ``List.any #[← mkAppM ``List.range #[len], pred]
+    let c ← withTransparency .default <| whnf cond
+    if c.isConstOf ``Bool.false then
+      if isMask then return .done vs
+      else return .done (← mkAppOptM ``List.nil #[some (← mkAppM ``Option #[mkConst ``LeanNanoLlvm.Semantics.ArgView])])
+    return .continue)
+
+/-- `normEvent` on the goal: the masked arguments and views of external calls recorded in the
+state's history, evaluated (definitionally). -/
+private def normNoCaptureGoal : TacticM Unit := do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  unless (ty.find? fun x => x.isAppOf ``LeanNanoLlvm.Semantics.maskNoCaptureArgs ||
+      x.isAppOf ``LeanNanoLlvm.Semantics.argViews).isSome do return
+  let ty' ← g.withContext <| normEvent ty
+  replaceMainGoal [← g.replaceTargetDefEq ty']
+
+/-- `llvm_norm_nocapture`: evaluate the `nocapture` masking of external calls' arguments
+(`maskNoCaptureArgs`, `argViews`) where no argument is `nocapture`. -/
+elab "llvm_norm_nocapture" : tactic => normNoCaptureGoal
+
 /-- Simplify a `Config.IsRefinedBy` goal immediately after taking a symbolic step. -/
 private def simpAfterStep : TacticM Unit := do
+  try normNoCaptureGoal catch _ => pure ()
   try normalizeProjMatch catch e =>
     if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
       let h ← IO.FS.Handle.mk f .append
@@ -714,7 +750,7 @@ private def tryFinishHalted : TacticM Bool := do
             ($hmonoW:ident _ _ _ ?_)).isRefinedBy _))
         evalStep (← `(tactic|
           (simp [ExtHistIsRefinedBy, ExtCall.IsRefinedBy, TraceEvent.IsRefinedBy,
-            RegisterValue.IsRefinedByList, RegisterValue.IsRefinedBy, SeenIsRefinedBy,
+            RegisterValue.IsRefinedByList, RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy,
             PoisonOr.IsRefinedBy, MachineState.extSeen, RegisterValue.ptrIdsList,
             RegisterValue.ptrIds, simp_llvm, BitVec.sub_sdiv_mul_eq_srem,
             BitVec.sub_udiv_mul_eq_umod]; done))))
@@ -1190,6 +1226,7 @@ private def closeEventEq (g : MVarId) : TacticM Unit := g.withContext do
   let rhs := ty.getArg! 2
   let ev ← withTransparency .default <| whnf lhs
   unless ev.isAppOfArity ``Option.some 2 do throwError "closeEventEq: the target emits no event"
+  let ev ← normEvent ev
   -- `lhs = ev` definitionally (checked with the proof); `ev = rhs` by simplification
   let eqTy ← mkEq ev rhs
   let h ← mkFreshExprSyntheticOpaqueMVar eqTy
@@ -1245,7 +1282,7 @@ private def stepByExec (which : String) : TacticM Bool := do
         let rhs := hevTy.getArg! 2
         unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
           throwError "stepByExec: unexpected event goal"
-        rhs.appArg!.mvarId!.assign ev.appArg!
+        rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
         pure gs.tail
       setGoals gs
     | "event-refined" =>
@@ -1277,13 +1314,13 @@ private def stepByExec (which : String) : TacticM Bool := do
           let rhs := hTy.getArg! 2
           unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
             throwError "stepByExec: unexpected event goal"
-          rhs.appArg!.mvarId!.assign ev.appArg!
+          rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
         -- the events' refinement, by simplification
         let he := gs[5]!
         setGoals [he]
         evalStep (← `(tactic| intro _ _))
         evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
-          RegisterValue.IsRefinedBy, SeenIsRefinedBy, PoisonOr.IsRefinedBy, MachineState.extSeen,
+          RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy, PoisonOr.IsRefinedBy, MachineState.extSeen,
           RegisterValue.ptrIdsList, RegisterValue.ptrIds]))
         unless (← getGoals).isEmpty do
           throwError "stepByExec: the events are not refined: {← (← getGoals).mapM fun g => g.withContext do pure ((← ppExpr (← instantiateMVars (← g.getType))).pretty.take 1500)}"
@@ -1307,7 +1344,7 @@ private def stepByExec (which : String) : TacticM Bool := do
         let rhs := hevTy.getArg! 2
         unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
           throwError "stepByExec: unexpected event goal"
-        rhs.appArg!.mvarId!.assign ev.appArg!
+        rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
         pure gs
       setGoals gs
     | _ =>
@@ -1341,7 +1378,7 @@ private def stepByExec (which : String) : TacticM Bool := do
       evalStep (← `(tactic| intro $nm:ident))
       evalStep (← `(tactic| obtain ⟨_, _, $nm:ident⟩ := $nm:ident))
       try evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
-        RegisterValue.IsRefinedBy, SeenIsRefinedBy] at $nm:ident))
+        RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy] at $nm:ident))
       catch _ => pure ()
     simpAfterStep
     execFallbackUsed.set true

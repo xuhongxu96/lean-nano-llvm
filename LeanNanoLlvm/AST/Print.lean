@@ -116,6 +116,7 @@ def ValueAttr.print : ValueAttr → String
   | .noalias => "noalias"
   | .readonly => "readonly"
   | .deadOnReturn => "dead_on_return"
+  | .noCapture => "captures(none)"
 
 def IntBinaryOp.printNameAndFlags : IntBinaryOp → String × List String
   | .add nuw nsw  => ("add",  (if nuw then ["nuw"] else []) ++ (if nsw then ["nsw"] else []))

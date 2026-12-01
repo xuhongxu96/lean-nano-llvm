@@ -1163,7 +1163,7 @@ def execInstr (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
             match st.functions.get? fid with
             | none =>
               let r := externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2
-                (args.map (fun a => a.2.2)) fmf retAttrs
+                (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites
               (r.1, r.2, o2)
             | some calleeDef =>
               if cfg.maxStackDepth != 0 && st.frames.length ≥ cfg.maxStackDepth then

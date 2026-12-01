@@ -124,6 +124,10 @@ structure PState where
   rangeMeta    : List (String × List (Int × Int)) := []
   intMeta      : List (String × Nat) := []
   noReturnGrps : List Nat := []
+  /-- Attribute groups that make a function write no memory. -/
+  noWriteGrps : List Nat := []
+  /-- Whether the last function attributes parsed say the function writes no memory. -/
+  fnNoWrites : Bool := false
   /-- `denormal_fpenv` of attribute groups: group, general mode, `float:` mode. -/
   denormGrps   : List (Nat × Option DenormalMode × Option DenormalMode) := []
   /-- `vscale_range` of attribute groups: group, min, max. -/
@@ -336,6 +340,26 @@ def parseFMF : ParseM FastMathFlags := do
     | _ => cont := false
   return fmf
 
+/-- The tokens of a parenthesized group (consumed), without the parentheses. -/
+private def parenGroupToks (fuel : Nat) : ParseM (List Tok) := do
+  if !(← tryEat .lparen) then return []
+  let mut inner : List Tok := []
+  let mut depth : Nat := 1
+  let mut guard := fuel
+  while depth > 0 && guard > 0 do
+    guard := guard - 1
+    let t ← bump
+    match t with
+    | .lparen => depth := depth + 1; inner := t :: inner
+    | .rparen => depth := depth - 1; if depth > 0 then inner := t :: inner
+    | .eof => depth := 0
+    | _ => inner := t :: inner
+  return inner.reverse
+
+/-- `memory(...)` grants no write access: none of its locations is `write` or `readwrite`. -/
+def memoryEffectsNoWrite (toks : List Tok) : Bool :=
+  !(toks.any fun t => t == .ident "write" || t == .ident "readwrite")
+
 /-- Skip balanced parenthesized group `(...)` if next token is `(`. -/
 private def skipParenGroup (fuel : Nat) : ParseM Unit := do
   if !(← tryEat .lparen) then return ()
@@ -436,11 +460,17 @@ def parseValueAttrs (fuel : Nat) : ParseM (List ValueAttr) := do
           | _ => pure ()
         attrs := .nofpclass mask :: attrs
     -- Common LLVM attributes that do not change value semantics here
-    | .ident "signext" | .ident "zeroext" | .ident "inreg" | .ident "nocapture"
+    | .ident "nocapture" =>
+      let _ ← bump
+      attrs := .noCapture :: attrs
+    | .ident "captures" =>
+      let _ ← bump
+      if (← parenGroupToks fuel) == [.ident "none"] then attrs := .noCapture :: attrs
+    | .ident "signext" | .ident "zeroext" | .ident "inreg"
     | .ident "nofree" | .ident "writeonly" | .ident "readnone" | .ident "returned"
     | .ident "immarg" | .ident "dead_on_unwind" | .ident "writable" | .ident "nest"
     | .ident "swiftself" | .ident "swifterror" | .ident "inalloca" | .ident "preallocated"
-    | .ident "captures" | .ident "initializes" | .ident "noread"
+    | .ident "initializes" | .ident "noread"
     | .ident "nowrite" =>
       let _ ← bump
       skipParenGroup fuel
@@ -1458,6 +1488,7 @@ private def parseOtherInstruction (fuel : Nat) (isTail : Bool) (opTok : Tok) : P
           else expect .rbrack "operand bundles"; goB := false
     -- Optional trailing call-site function attributes (`#0`, `nounwind`, `noreturn`, etc.)
     let mut isNoRet := false
+    let mut noWrites := false
     let mut g2 := 16
     while g2 > 0 do
       g2 := g2 - 1
@@ -1466,16 +1497,22 @@ private def parseOtherInstruction (fuel : Nat) (isTail : Bool) (opTok : Tok) : P
         let _ ← bump
         let st ← get
         if st.noReturnGrps.contains n then isNoRet := true
+        if st.noWriteGrps.contains n then noWrites := true
       | .ident "noreturn" =>
         let _ ← bump
         isNoRet := true
-      | .ident "nounwind" | .ident "readonly" | .ident "readnone" | .ident "willreturn"
-      | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "nobuiltin" | .ident "strictfp" =>
+      | .ident "readonly" | .ident "readnone" =>
+        let _ ← bump; noWrites := true
+      | .ident "memory" =>
+        let _ ← bump
+        if memoryEffectsNoWrite (← parenGroupToks fuel) then noWrites := true
+      | .ident "nounwind" | .ident "willreturn"
+      | .ident "convergent" | .ident "cold" | .ident "nobuiltin" | .ident "strictfp" =>
         let _ ← bump; skipParenGroup fuel
       | _ => g2 := 0
     let callMd ← parseTrailingValueAttrs fuel
     return .call retTy fmf callee args.reverse (retAttrs ++ callMd) bundles.reverse isNoRet
-      { isTail := isTail, callingConv := cc,
+      { isTail := isTail, callingConv := cc, noWrites := noWrites,
         fnTy? := some (match explicitTy? with
           | some (tys, va) => .function retTy tys va
           | none => .function retTy (args.reverse.map (·.1)) false) }
@@ -1821,6 +1858,7 @@ private def skipFnAttrs (fuel : Nat) :
   let mut vscale? : Option (Nat × Nat) := none
   let mut personality? : Option FunctionId := none
   let mut isNoRet := false
+  let mut noWrites := false
   let mut isNoBuiltin := false
   let mut denorm? : Option DenormalMode := none
   let mut denormF32? : Option DenormalMode := none
@@ -1832,6 +1870,7 @@ private def skipFnAttrs (fuel : Nat) :
       let _ ← bump
       let st ← get
       if st.noReturnGrps.contains n then isNoRet := true
+      if st.noWriteGrps.contains n then noWrites := true
       -- `denormal_fpenv` inside the group (`attributes #n = { denormal_fpenv(...) }`)
       if let some (_, g?, f?) := st.denormGrps.find? (·.1 == n) then
         if g?.isSome then denorm? := g?
@@ -1850,6 +1889,12 @@ private def skipFnAttrs (fuel : Nat) :
     | .ident "noreturn" =>
       let _ ← bump
       isNoRet := true
+    | .ident "readonly" | .ident "readnone" =>
+      let _ ← bump
+      noWrites := true
+    | .ident "memory" =>
+      let _ ← bump
+      if memoryEffectsNoWrite (← parenGroupToks fuel) then noWrites := true
     | .ident "nobuiltin" =>
       let _ ← bump
       isNoBuiltin := true
@@ -1872,9 +1917,9 @@ private def skipFnAttrs (fuel : Nat) :
         if g?.isSome then denorm? := g?
         if f?.isSome then denormF32? := f?
     | .ident "unnamed_addr" | .ident "local_unnamed_addr" | .ident "nounwind"
-    | .ident "readonly" | .ident "readnone" | .ident "willreturn"
+    | .ident "willreturn"
     | .ident "alwaysinline" | .ident "noinline" | .ident "optnone" | .ident "optsize"
-    | .ident "memory" | .ident "convergent" | .ident "cold" | .ident "hot"
+    | .ident "convergent" | .ident "cold" | .ident "hot"
     | .ident "nofree" | .ident "nosync" | .ident "uwtable" | .ident "ssp"
     | .ident "speculatable" | .ident "mustprogress" | .ident "strictfp"
     | .ident "argmemonly" | .ident "inaccessiblememonly" | .ident "presplitcoroutine"
@@ -1901,6 +1946,7 @@ private def skipFnAttrs (fuel : Nat) :
       let _ ← bump
       if ← tryEat .eq then let _ ← bump
     | _ => guard := 0
+  modify fun st => { st with fnNoWrites := noWrites }
   return (isNoRet, isNoBuiltin, denorm?, denormF32?, personality?, vscale?)
 
 /-- Parse a `declare` or `define` header returning `(Declaration, paramNames)`. -/
@@ -1951,6 +1997,7 @@ private def parseFnHeader (fuel : Nat) : ParseM (Declaration × List LocalId) :=
     argAttrs := argAttrs.reverse
     retAttrs := retAttrs
     isNoReturn := isNoRet
+    noWrites := (← get).fnNoWrites
     isNoBuiltin := isNoBuiltin
     denormalMode := denorm?
     denormalModeF32 := denormF32?
@@ -2041,6 +2088,33 @@ private def prescanNoReturnGroups (toks : Array Tok) : List Nat :=
   termination_by n - i
   go 0 []
 
+/-- Pre-scan `attributes #N = { ... }` for groups making a function write no memory
+(`readonly`, `readnone`, or `memory(...)` without write access). -/
+private def prescanNoWriteGroups (toks : Array Tok) : List Nat :=
+  let n := toks.size
+  -- (saw readonly/readnone, saw memory, saw write/readwrite)
+  let rec scanBody (i : Nat) (ro mem wr : Bool) : Bool × Nat :=
+    if i ≥ n then (ro || (mem && !wr), i)
+    else
+      match toks.getD i .eof with
+      | .rbrace => (ro || (mem && !wr), i + 1)
+      | .ident "readonly" | .ident "readnone" => scanBody (i + 1) true mem wr
+      | .ident "memory" => scanBody (i + 1) ro true wr
+      | .ident "write" | .ident "readwrite" => scanBody (i + 1) ro mem true
+      | _ => scanBody (i + 1) ro mem wr
+  termination_by n - i
+  let rec go (i : Nat) (acc : List Nat) : List Nat :=
+    if i + 3 ≥ n then acc
+    else
+      match toks.getD i .eof, toks.getD (i + 1) .eof, toks.getD (i + 2) .eof, toks.getD (i + 3) .eof with
+      | .ident "attributes", .attrGrp grp, .eq, .lbrace =>
+        let (noW, nextI) := scanBody (i + 4) false false false
+        let acc' := if noW then grp :: acc else acc
+        if nextI > i then go nextI acc' else acc'
+      | _, _, _, _ => go (i + 1) acc
+  termination_by n - i
+  go 0 []
+
 /-- Pre-scan `attributes #N = { ... vscale_range(a[, b]) ... }`. -/
 private def prescanVScaleGroups (toks : Array Tok) : List (Nat × Nat × Nat) :=
   -- the group a token belongs to (the innermost `attributes #N = {` before it), by one pass
@@ -2126,6 +2200,7 @@ def parseLlvmModule (input : String) : Except String ParsedModule := do
     rangeMeta := prescanRangeMetadata toks
     intMeta := prescanIntMetadata toks
     noReturnGrps := prescanNoReturnGroups toks
+    noWriteGrps := prescanNoWriteGroups toks
     denormGrps := prescanDenormGroups toks
     vscaleGrps := prescanVScaleGroups toks
   }
@@ -2250,6 +2325,9 @@ def parseLlvmModule (input : String) : Except String ParsedModule := do
         let _ ← bump
         let hdrStart := (← get).pos
         let (decl, argNames) ← parseFnHeader fuel
+        -- a definition's memory effects are assumptions about its body, which we do not model
+        -- (`noWrites` constrains only the external calls to a declaration)
+        let decl := { decl with noWrites := false }
         let hdrEnd := (← get).pos
         modify fun st => { st with curSrc := #[] }
         expect .lbrace "define body"

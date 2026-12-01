@@ -49,16 +49,25 @@ end
 
 /-- An external call whose arguments carry no pointer and that observes no memory. -/
 def TraceEvent.ptrFree : TraceEvent → Bool
-  | .externalCall _ args seen => RegisterValue.ptrFreeList args && seen.isEmpty
+  | .externalCall _ args seen =>
+    RegisterValue.ptrFreeList args && seen.objs.isEmpty && seen.views.all Option.isNone
   | _ => false
+
+theorem ViewsIsRefinedBy.self_of_none {inj : MemoryInjection} :
+    ∀ {l : List (Option ArgView)}, l.all Option.isNone = true → ViewsIsRefinedBy inj l l
+  | [], _ => trivial
+  | none :: r, h => ⟨trivial, ViewsIsRefinedBy.self_of_none (by simpa using h)⟩
+  | some _ :: _, h => by simp at h
 
 theorem TraceEvent.isRefinedBy_self_of_ptrFree {e : TraceEvent} (h : e.ptrFree = true)
     (inj : MemoryInjection) : TraceEvent.IsRefinedBy inj e e := by
   cases e with
   | externalCall n args seen =>
     simp only [TraceEvent.ptrFree, Bool.and_eq_true, List.isEmpty_iff] at h
-    obtain ⟨h1, rfl⟩ := h
-    exact ⟨rfl, RegisterValue.isRefinedByList_self_of_ptrFree inj args h1, trivial⟩
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    refine ⟨rfl, RegisterValue.isRefinedByList_self_of_ptrFree inj args h1, ?_,
+      ViewsIsRefinedBy.self_of_none h3⟩
+    rw [h2]; trivial
   | _ => simp [TraceEvent.ptrFree] at h
 
 /-! ## Events that refine themselves on the objects they point into
@@ -123,8 +132,17 @@ end
 
 /-- The allocation ids of what an external call observes: the objects, and those their bytes'
 pointer fragments refer to. -/
-def Seen.ids (s : Seen) : List AllocId :=
+def Seen.objIds (s : List (AllocId × Array MemByte)) : List AllocId :=
   s.flatMap fun (a, bs) => a :: bs.toList.flatMap MemByte.ids
+
+/-- The allocation ids the bytes of `nocapture` arguments' views refer to. -/
+def Seen.viewIds (l : List (Option ArgView)) : List AllocId :=
+  l.flatMap fun v? => match v? with
+    | some v => (v.before ++ v.after).flatMap MemByte.ids
+    | none => []
+
+def Seen.ids (s : Seen) : List AllocId :=
+  Seen.objIds s.objs ++ Seen.viewIds s.views
 
 theorem byteArray_isRefinedBy_self_of_idOn {inj : MemoryInjection} {bs : Array MemByte}
     (h : ∀ a ∈ bs.toList.flatMap MemByte.ids, inj.map a = some a) : ByteArrayIsRefinedBy inj bs bs := by
@@ -134,14 +152,44 @@ theorem byteArray_isRefinedBy_self_of_idOn {inj : MemoryInjection} {bs : Array M
   simp only [Array.getD, dif_pos hi]
   exact Array.getElem_mem_toList ..
 
-theorem seen_isRefinedBy_self_of_idOn {inj : MemoryInjection} :
-    ∀ {s : Seen}, MemoryInjection.IdOn inj (Seen.ids s) → SeenIsRefinedBy inj s s
+theorem seenObjs_isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ {s : List (AllocId × Array MemByte)}, MemoryInjection.IdOn inj (Seen.objIds s) →
+      SeenObjsIsRefinedBy inj s s
   | [], _ => trivial
   | (a, bs) :: r, h =>
-    ⟨h a (by simp [Seen.ids]),
-     byteArray_isRefinedBy_self_of_idOn fun b hb => h b (by simp [Seen.ids, hb]),
-     seen_isRefinedBy_self_of_idOn fun b hb => h b (by
-       simp only [Seen.ids, List.flatMap_cons, List.mem_append]; exact Or.inr hb)⟩
+    ⟨h a (by simp [Seen.objIds]),
+     byteArray_isRefinedBy_self_of_idOn fun b hb => h b (by simp [Seen.objIds, hb]),
+     seenObjs_isRefinedBy_self_of_idOn fun b hb => h b (by
+       simp only [Seen.objIds, List.flatMap_cons, List.mem_append]; exact Or.inr hb)⟩
+
+theorem bytesPrefix_isRefinedBy_self_of_idOn {inj : MemoryInjection} {l : List MemByte}
+    (h : ∀ a ∈ l.flatMap MemByte.ids, inj.map a = some a) : BytesPrefixIsRefinedBy inj l l := by
+  refine ⟨Nat.le_refl _, fun i hi => MemByte.isRefinedBy_self_of_idOn fun a ha => h a ?_⟩
+  have hx : l.getD i MemByte.poison = l[i] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]; rfl
+  rw [hx] at ha
+  exact List.mem_flatMap.mpr ⟨l[i], List.getElem_mem hi, ha⟩
+
+theorem views_isRefinedBy_self_of_idOn {inj : MemoryInjection} :
+    ∀ {l : List (Option ArgView)}, MemoryInjection.IdOn inj (Seen.viewIds l) →
+      ViewsIsRefinedBy inj l l
+  | [], _ => trivial
+  | none :: r, h => ⟨trivial, views_isRefinedBy_self_of_idOn fun b hb => h b (by
+      simp only [Seen.viewIds, List.flatMap_cons, List.nil_append]; exact hb)⟩
+  | some v :: r, h =>
+    ⟨⟨bytesPrefix_isRefinedBy_self_of_idOn fun b hb => h b (by
+        simp only [Seen.viewIds, List.flatMap_cons, List.mem_append, List.flatMap_append]
+        exact Or.inl (Or.inl hb)),
+      bytesPrefix_isRefinedBy_self_of_idOn fun b hb => h b (by
+        simp only [Seen.viewIds, List.flatMap_cons, List.mem_append, List.flatMap_append]
+        exact Or.inl (Or.inr hb))⟩,
+     views_isRefinedBy_self_of_idOn fun b hb => h b (by
+       simp only [Seen.viewIds, List.flatMap_cons, List.mem_append]; exact Or.inr hb)⟩
+
+theorem seen_isRefinedBy_self_of_idOn {inj : MemoryInjection} {s : Seen}
+    (h : MemoryInjection.IdOn inj (Seen.ids s)) : SeenIsRefinedBy inj s s :=
+  ⟨seenObjs_isRefinedBy_self_of_idOn fun a ha => h a (List.mem_append_left _ ha),
+   views_isRefinedBy_self_of_idOn fun a ha => h a (List.mem_append_right _ ha)⟩
 
 /-- The allocation ids an event's values point into, and what it observes: the objects it exposes
 to the environment. -/
@@ -851,16 +899,19 @@ def externalCallEvent (st : MachineState) (fid : FunctionId) (retTy : LlvmRetTyp
       match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with
       | .error (.immediateUB _) => none
       | _ => if st.config.extCalls then
-          some (TraceEvent.externalCall fid.toString argVals (st.extSeen mem argVals))
+          some (TraceEvent.externalCall fid.toString (maskNoCaptureArgs st.config d siteAttrs argVals)
+            { st.extSeen mem (maskNoCaptureArgs st.config d siteAttrs argVals) with
+              views := argViews st.config mem d siteAttrs argVals })
         else none
   | none => none
 
 theorem externalCallStep_fst (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
     (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
     (argVals : List RegisterValue) (callTy? : Option LlvmType) (mem : MemoryState)
-    (siteAttrs : List (List ValueAttr)) (fmf : FastMathFlags) (retAttrs : List ValueAttr) :
+    (siteAttrs : List (List ValueAttr)) (fmf : FastMathFlags) (retAttrs : List ValueAttr)
+    (siteNoWrites : Bool) :
     (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf
-      retAttrs).1 = externalCallEvent st fid retTy argVals callTy? mem siteAttrs := by
+      retAttrs siteNoWrites).1 = externalCallEvent st fid retTy argVals callTy? mem siteAttrs := by
   unfold externalCallStep externalCallEvent
   rcases st.declarations.get? fid with _ | d
   · rfl
@@ -868,8 +919,8 @@ theorem externalCallStep_fst (st : MachineState) (frame : CallFrame) (callers : 
     rcases callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with _ | msg
     · dsimp only
       rcases checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with e | u
-      · cases e <;> dsimp only <;> (try split) <;> rfl
-      · dsimp only; split <;> rfl
+      · cases e <;> dsimp only <;> (try split) <;> (try split) <;> rfl
+      · dsimp only; split <;> (try split) <;> rfl
     · rfl
 
 /-- **The same external call on both sides**, in states that differ only in the top frame's code
@@ -907,9 +958,9 @@ theorem Config.IsRefinedBy.of_extcall_both {callerIds : List AllocId} {stY : Mac
         (externalCallStep (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers))
           (frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX)
           callers iid restX fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) fmf
-          retAttrs).2
+          retAttrs site.noWrites).2
         (externalCallStep stY frameY callers iid restY fid retTy argVals site.fnTy? m1
-          (args.map (fun a => a.2.2)) fmf retAttrs).2) :
+          (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2) :
     Config.IsRefinedBy callerIds
       (.running (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers)))
       (.running stY) := by
@@ -996,9 +1047,9 @@ theorem Config.IsRefinedBy.of_extcall_both' {callerIds : List AllocId} {stX stY 
           (frameY.setCode defnX
             ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX)
           callers iid restX fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) fmf
-          retAttrs).2
+          retAttrs site.noWrites).2
         (externalCallStep stY frameY callers iid restY fid retTy argVals site.fnTy? m1
-          (args.map (fun a => a.2.2)) fmf retAttrs).2) :
+          (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
   subst hX
   exact Config.IsRefinedBy.of_extcall_both hfY hcY hcallee hlib hintr hintrX hfun hspec h

@@ -482,6 +482,8 @@ theorem ExtraObj.extSeen_eq {k : AllocId} {mX mY : MemoryState} (h : ExtraObj k 
     stX.extSeen mX argVals = stY.extSeen mY argVals := by
   unfold MachineState.extSeen
   rw [hh]
+  dsimp only
+  congr 1
   apply filterMap_congr_mem
   intro a ha
   rw [h.get_ne a (hk a (mem_of_mem_eraseDups ha))]
@@ -599,9 +601,9 @@ theorem Config.IsRefinedBy.of_extcall_both_gen {callerIds : List AllocId} {stX s
           (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2))).map
             TraceEvent.ptrIds).getD [])
         (externalCallStep stX frameX callersX iid restX fid retTy argVals site.fnTy?
-          (stX.memory.hide (tailHidden site frameX)) (args.map (fun a => a.2.2)) fmf retAttrs).2
+          (stX.memory.hide (tailHidden site frameX)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2
         (externalCallStep stY frameY callersY iid restY fid retTy argVals site.fnTy?
-          (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2)) fmf retAttrs).2) :
+          (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
   apply Config.IsRefinedBy.of_step_right_forall_ev
   intro ev cY' hs
@@ -836,10 +838,14 @@ end
 def seenOf (hist : List ExtCall) (mem : MemoryState) (argVals : List RegisterValue) : Seen :=
   let ids := ((hist.flatMap fun c => RegisterValue.ptrIdsList c.2.1) ++
     RegisterValue.ptrIdsList argVals).eraseDups
-  ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes)
+  { objs := ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes) }
 
 theorem extSeen_eq_seenOf (st : MachineState) (mem : MemoryState) (argVals : List RegisterValue) :
     st.extSeen mem argVals = seenOf st.extHistory mem argVals := rfl
+
+@[simp] theorem seenOf_mk_objs (hist : List ExtCall) (mem : MemoryState)
+    (argVals : List RegisterValue) :
+    ({ objs := (seenOf hist mem argVals).objs } : Seen) = seenOf hist mem argVals := rfl
 
 theorem ExtraObj.seenOf_eq {k : AllocId} {mX mY : MemoryState} (h : ExtraObj k mX mY)
     {hist : List ExtCall} {argVals : List RegisterValue}
@@ -847,6 +853,8 @@ theorem ExtraObj.seenOf_eq {k : AllocId} {mX mY : MemoryState} (h : ExtraObj k m
       RegisterValue.ptrIdsList argVals, a ≠ k) :
     seenOf hist mX argVals = seenOf hist mY argVals := by
   unfold seenOf
+  dsimp only
+  congr 1
   apply filterMap_congr_mem
   intro a ha
   rw [h.get_ne a (hk a (mem_of_mem_eraseDups ha))]
@@ -867,7 +875,8 @@ theorem seenOf_ids_lt {n : Nat} {hist : List ExtCall} {mem : MemoryState}
     (hbytes : ∀ id mo, mem.objects.get? id = some mo → ∀ b ∈ mo.bytes, b.idsBelowB n = true) :
     ∀ a ∈ Seen.ids (seenOf hist mem argVals), a < n := by
   intro a ha
-  simp only [Seen.ids, List.mem_flatMap] at ha
+  simp only [Seen.ids, seenOf, Seen.viewIds, List.flatMap_nil, List.append_nil, Seen.objIds,
+    List.mem_flatMap] at ha
   obtain ⟨⟨id, bs⟩, hm, ha⟩ := ha
   simp only [seenOf, List.mem_filterMap] at hm
   obtain ⟨id', hid', hm⟩ := hm

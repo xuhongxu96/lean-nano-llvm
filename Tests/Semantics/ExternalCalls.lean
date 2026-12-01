@@ -54,7 +54,8 @@ theorem ext_call_off_is_static_error :
 /-- On: both calls are events (with their arguments), and the second call sees the history. -/
 theorem ext_call_results_from_environment :
     (extRun .alive2 countingExt 5).1 =
-      [.externalCall "ext" [.bv 32 (.value 5)] [], .externalCall "ext" [.bv 32 (.value 6)] []] ∧
+      [.externalCall "ext" [.bv 32 (.value 5)] { objs := [] },
+       .externalCall "ext" [.bv 32 (.value 6)] { objs := [] }] ∧
     (match (extRun .alive2 countingExt 5).2 with
      | .halted v _ => decide (v = .bv 32 (.value 8))
      | _ => false) = true := by
@@ -114,7 +115,7 @@ define i32 @f() {
 /-- The environment returns the first observed byte (zero-extended). -/
 def peekExt : ExtEnv where
   result h := match h.getLast? with
-    | some (_, _, (_, bs) :: _) =>
+    | some (_, _, ⟨(_, bs) :: _, _⟩) =>
       let b := bs.getD 0 MemByte.poison
       .bv 32 (.value (BitVec.ofNat 32 ((List.range 8).foldl (fun acc i =>
         match b.getBit i with | .concrete true _ => acc + 2 ^ i | _ => acc) 0)))
@@ -134,6 +135,6 @@ theorem ext_call_observes_pointed_memory :
      | .halted v _ => decide (v = .bv 32 (.value 7))
      | _ => false) = true ∧
     (match peekRun.1 with
-     | [.externalCall "peek" _ [(_, bs)]] => bs.size == 4
+     | [.externalCall "peek" _ ⟨[(_, bs)], _⟩] => bs.size == 4
      | _ => false) = true := by
   decide +kernel

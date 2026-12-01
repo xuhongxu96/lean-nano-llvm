@@ -146,7 +146,7 @@ theorem RegisterValue.isRefinedBy_self_of_scalarB (inj : MemoryInjection) :
 returns depends on how many calls were made only. -/
 theorem ExtEnv.ofResults_monotone (rs : List RegisterValue) (h : rs.all RegisterValue.scalarB = true) :
     (ExtEnv.ofResults rs).Monotone := by
-  refine ⟨fun inj hX hY hh => ?_, fun _ _ _ _ => trivial⟩
+  refine ⟨fun inj hX hY hh => ?_, fun _ _ _ _ => trivial, fun _ _ _ _ => trivial⟩
   simp only [ExtEnv.ofResults]
   rw [hh.length_eq]
   apply RegisterValue.isRefinedBy_self_of_scalarB

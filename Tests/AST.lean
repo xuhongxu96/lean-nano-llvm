@@ -248,8 +248,9 @@ example : [llvm-exp| 56] = LeanNanoLlvm.AST.Exp.int 56 := rfl
 
 end
 
-/-! Attributes without value semantics (`nocapture`, `signext`, ...) parse to nothing; only
-`dead_on_return` parses to `ValueAttr.deadOnReturn`. -/
+/-! Attributes without value semantics (`signext`, `writeonly`, ...) parse to nothing;
+`nocapture` and `captures(none)` to `ValueAttr.noCapture`, `dead_on_return` to
+`ValueAttr.deadOnReturn`. -/
 section ValueAttrParsing
 open LeanNanoLlvm.AST LeanNanoLlvm.AST.Parser
 
@@ -265,14 +266,14 @@ def callArgAttrs (src : String) : List (List ValueAttr) :=
 
 #guard callArgAttrs "declare void @f(ptr)
 define void @g(ptr %p) {
-  call void @f(ptr nocapture readonly signext writeonly captures(none) %p)
+  call void @f(ptr nocapture readonly signext writeonly captures(none) captures(address) %p)
   ret void
-}" == [[.readonly]]
+}" == [[.noCapture, .readonly, .noCapture]]
 
 #guard callArgAttrs "declare void @f(ptr)
 define void @g(ptr %p) {
   call void @f(ptr nocapture dead_on_return %p)
   ret void
-}" == [[.deadOnReturn]]
+}" == [[.noCapture, .deadOnReturn]]
 
 end ValueAttrParsing

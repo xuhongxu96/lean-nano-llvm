@@ -42,9 +42,21 @@ end
 
 /-! ### Observable Events & Trace Refinement -/
 
+/-- What an external call sees of the object a `nocapture` pointer argument points into, around
+the pointer (`SemanticsConfig.capturesNone`): the bytes before it (nearest first) and from it on.
+No address, no object identity. -/
+structure ArgView where
+  before : List MemByte
+  after  : List MemByte
+deriving DecidableEq
+
 /-- What an external call can observe of memory: the contents of the objects it can reach
-(`MachineState.extSeen`), as `(object, bytes)`. -/
-abbrev Seen := List (AllocId × Array MemByte)
+(`MachineState.extSeen`), as `(object, bytes)`, and for each argument the view of the object a
+`nocapture` pointer argument points into (`none` for the others). -/
+structure Seen where
+  objs  : List (AllocId × Array MemByte)
+  views : List (Option ArgView) := []
+deriving DecidableEq
 
 /-- Observable machine events emitted by small-step transitions (volatile I/O, external calls).
 An external call carries what it can observe of memory (`seen`), so an environment may depend on
@@ -73,33 +85,112 @@ theorem ByteArrayIsRefinedBy.trans {f g : MemoryInjection} {b1 b2 b3 : Array Mem
     ByteArrayIsRefinedBy (f.comp g) b1 b3 :=
   ⟨h12.1.trans h23.1, fun i hi => MemByte.IsRefinedBy.trans (h12.2 i hi) (h23.2 i (by rw [← h12.1]; exact hi))⟩
 
-/-- What external calls observe, refined pointwise: related objects (`inj`), refined bytes. -/
-def SeenIsRefinedBy (inj : MemoryInjection) : Seen → Seen → Prop
+/-- The objects external calls observe, refined pointwise: related objects (`inj`), refined bytes. -/
+def SeenObjsIsRefinedBy (inj : MemoryInjection) :
+    List (AllocId × Array MemByte) → List (AllocId × Array MemByte) → Prop
   | [], [] => True
   | (aX, bX) :: rX, (aY, bY) :: rY =>
-    inj.map aX = some aY ∧ ByteArrayIsRefinedBy inj bX bY ∧ SeenIsRefinedBy inj rX rY
+    inj.map aX = some aY ∧ ByteArrayIsRefinedBy inj bX bY ∧ SeenObjsIsRefinedBy inj rX rY
   | _, _ => False
 
-theorem SeenIsRefinedBy.refl : ∀ (s : Seen), SeenIsRefinedBy .id s s
+theorem SeenObjsIsRefinedBy.refl : ∀ (s : List (AllocId × Array MemByte)), SeenObjsIsRefinedBy .id s s
   | [] => trivial
-  | (_, b) :: r => ⟨rfl, ByteArrayIsRefinedBy.refl b, SeenIsRefinedBy.refl r⟩
+  | (_, b) :: r => ⟨rfl, ByteArrayIsRefinedBy.refl b, SeenObjsIsRefinedBy.refl r⟩
 
-theorem SeenIsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) :
-    ∀ {s1 s2 : Seen}, SeenIsRefinedBy f s1 s2 → SeenIsRefinedBy g s1 s2
+theorem SeenObjsIsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) :
+    ∀ {s1 s2 : List (AllocId × Array MemByte)}, SeenObjsIsRefinedBy f s1 s2 → SeenObjsIsRefinedBy g s1 s2
   | [], [], _ => trivial
   | (_, _) :: _, (_, _) :: _, h => ⟨hext _ _ h.1, ByteArrayIsRefinedBy.mono hext h.2.1,
-      SeenIsRefinedBy.mono hext h.2.2⟩
+      SeenObjsIsRefinedBy.mono hext h.2.2⟩
   | [], _ :: _, h | _ :: _, [], h => False.elim h
 
-theorem SeenIsRefinedBy.trans {f g : MemoryInjection} :
-    ∀ {s1 s2 s3 : Seen}, SeenIsRefinedBy f s1 s2 → SeenIsRefinedBy g s2 s3 →
-      SeenIsRefinedBy (f.comp g) s1 s3
+theorem SeenObjsIsRefinedBy.trans {f g : MemoryInjection} :
+    ∀ {s1 s2 s3 : List (AllocId × Array MemByte)}, SeenObjsIsRefinedBy f s1 s2 → SeenObjsIsRefinedBy g s2 s3 →
+      SeenObjsIsRefinedBy (f.comp g) s1 s3
   | [], [], [], _, _ => trivial
   | (_, _) :: _, (_, _) :: _, (_, _) :: _, h12, h23 =>
     ⟨by simp [MemoryInjection.comp, h12.1, h23.1], ByteArrayIsRefinedBy.trans h12.2.1 h23.2.1,
-     SeenIsRefinedBy.trans h12.2.2 h23.2.2⟩
+     SeenObjsIsRefinedBy.trans h12.2.2 h23.2.2⟩
   | [], [], _ :: _, _, h | _ :: _, _ :: _, [], _, h => False.elim h
   | [], _ :: _, _, h, _ | _ :: _, [], _, h, _ => False.elim h
+
+/-- A list of bytes refined by a longer one on its positions. -/
+def BytesPrefixIsRefinedBy (inj : MemoryInjection) (lX lY : List MemByte) : Prop :=
+  lX.length ≤ lY.length ∧
+  ∀ i < lX.length, MemByte.IsRefinedBy inj (lX.getD i MemByte.poison) (lY.getD i MemByte.poison)
+
+theorem BytesPrefixIsRefinedBy.refl (l : List MemByte) : BytesPrefixIsRefinedBy .id l l :=
+  ⟨Nat.le_refl _, fun _ _ => MemByte.IsRefinedBy.refl _⟩
+
+theorem BytesPrefixIsRefinedBy.mono {f g : MemoryInjection} {l1 l2 : List MemByte}
+    (hext : f.Extends g) (h : BytesPrefixIsRefinedBy f l1 l2) : BytesPrefixIsRefinedBy g l1 l2 :=
+  ⟨h.1, fun i hi => MemByte.IsRefinedBy.mono hext (h.2 i hi)⟩
+
+theorem BytesPrefixIsRefinedBy.trans {f g : MemoryInjection} {l1 l2 l3 : List MemByte}
+    (h12 : BytesPrefixIsRefinedBy f l1 l2) (h23 : BytesPrefixIsRefinedBy g l2 l3) :
+    BytesPrefixIsRefinedBy (f.comp g) l1 l3 :=
+  ⟨Nat.le_trans h12.1 h23.1, fun i hi =>
+    MemByte.IsRefinedBy.trans (h12.2 i hi) (h23.2 i (Nat.lt_of_lt_of_le hi h12.1))⟩
+
+/-- A view refined by a wider one: the target sees at least the source's window around the
+pointer (the source's accesses beyond its object would be UB), the bytes there refined. -/
+def ArgView.IsRefinedBy (inj : MemoryInjection) (vX vY : ArgView) : Prop :=
+  BytesPrefixIsRefinedBy inj vX.before vY.before ∧ BytesPrefixIsRefinedBy inj vX.after vY.after
+
+def OptViewIsRefinedBy (inj : MemoryInjection) : Option ArgView → Option ArgView → Prop
+  | none, none => True
+  | some vX, some vY => ArgView.IsRefinedBy inj vX vY
+  | _, _ => False
+
+def ViewsIsRefinedBy (inj : MemoryInjection) : List (Option ArgView) → List (Option ArgView) → Prop
+  | [], [] => True
+  | vX :: rX, vY :: rY => OptViewIsRefinedBy inj vX vY ∧ ViewsIsRefinedBy inj rX rY
+  | _, _ => False
+
+theorem ViewsIsRefinedBy.refl : ∀ (l : List (Option ArgView)), ViewsIsRefinedBy .id l l
+  | [] => trivial
+  | none :: r => ⟨trivial, ViewsIsRefinedBy.refl r⟩
+  | some v :: r =>
+    ⟨⟨BytesPrefixIsRefinedBy.refl _, BytesPrefixIsRefinedBy.refl _⟩, ViewsIsRefinedBy.refl r⟩
+
+theorem ViewsIsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) :
+    ∀ {l1 l2 : List (Option ArgView)}, ViewsIsRefinedBy f l1 l2 → ViewsIsRefinedBy g l1 l2
+  | [], [], _ => trivial
+  | none :: _, none :: _, h => ⟨trivial, ViewsIsRefinedBy.mono hext h.2⟩
+  | some _ :: _, some _ :: _, h =>
+    ⟨⟨h.1.1.mono hext, h.1.2.mono hext⟩, ViewsIsRefinedBy.mono hext h.2⟩
+  | none :: _, some _ :: _, h | some _ :: _, none :: _, h => False.elim h.1
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+theorem ViewsIsRefinedBy.trans {f g : MemoryInjection} :
+    ∀ {l1 l2 l3 : List (Option ArgView)}, ViewsIsRefinedBy f l1 l2 → ViewsIsRefinedBy g l2 l3 →
+      ViewsIsRefinedBy (f.comp g) l1 l3
+  | [], [], [], _, _ => trivial
+  | none :: _, none :: _, none :: _, h12, h23 => ⟨trivial, ViewsIsRefinedBy.trans h12.2 h23.2⟩
+  | some _ :: _, some _ :: _, some _ :: _, h12, h23 =>
+    ⟨⟨h12.1.1.trans h23.1.1, h12.1.2.trans h23.1.2⟩, ViewsIsRefinedBy.trans h12.2 h23.2⟩
+  | none :: _, some _ :: _, _ :: _, h, _ | some _ :: _, none :: _, _ :: _, h, _ => False.elim h.1
+  | none :: _, none :: _, some _ :: _, _, h | some _ :: _, some _ :: _, none :: _, _, h =>
+    False.elim h.1
+  | [], [], _ :: _, _, h | _ :: _, _ :: _, [], _, h => False.elim h
+  | [], _ :: _, _, h, _ | _ :: _, [], _, h, _ => False.elim h
+
+/-- What external calls observe, refined: the objects pointwise (related by `inj`), the views of
+`nocapture` arguments by containment. -/
+def SeenIsRefinedBy (inj : MemoryInjection) (sX sY : Seen) : Prop :=
+  SeenObjsIsRefinedBy inj sX.objs sY.objs ∧ ViewsIsRefinedBy inj sX.views sY.views
+
+theorem SeenIsRefinedBy.refl (s : Seen) : SeenIsRefinedBy .id s s :=
+  ⟨SeenObjsIsRefinedBy.refl _, ViewsIsRefinedBy.refl _⟩
+
+theorem SeenIsRefinedBy.mono {f g : MemoryInjection} (hext : f.Extends g) {s1 s2 : Seen}
+    (h : SeenIsRefinedBy f s1 s2) : SeenIsRefinedBy g s1 s2 :=
+  ⟨SeenObjsIsRefinedBy.mono hext h.1, ViewsIsRefinedBy.mono hext h.2⟩
+
+theorem SeenIsRefinedBy.trans {f g : MemoryInjection} {s1 s2 s3 : Seen}
+    (h12 : SeenIsRefinedBy f s1 s2) (h23 : SeenIsRefinedBy g s2 s3) :
+    SeenIsRefinedBy (f.comp g) s1 s3 :=
+  ⟨SeenObjsIsRefinedBy.trans h12.1 h23.1, ViewsIsRefinedBy.trans h12.2 h23.2⟩
 
 /-- Observable event refinement under a `MemoryInjection`. -/
 def TraceEvent.IsRefinedBy (inj : MemoryInjection) : TraceEvent → TraceEvent → Prop
@@ -261,6 +352,9 @@ the default returns zeros and writes nothing). -/
 structure ExtEnv : Type where
   result : List ExtCall → RegisterValue := fun _ => .void
   writes : List ExtCall → List (AllocId × Nat × Array MemByte) := fun _ => []
+  /-- Writes through `nocapture` pointer arguments (`SemanticsConfig.capturesNone`):
+  `(argument index, offset from the pointer, bytes)`. -/
+  argWrites : List ExtCall → List (Nat × Int × Array MemByte) := fun _ => []
 
 /-- The default environment: every call returns zero (of its type) and writes nothing. -/
 def ExtEnv.default : ExtEnv := {}
@@ -291,6 +385,15 @@ def ExtWritesIsRefinedBy (inj : MemoryInjection) :
     inj.map aX = some aY ∧ oX = oY ∧ ByteArrayIsRefinedBy inj bX bY ∧ ExtWritesIsRefinedBy inj wX wY
   | _, _ => False
 
+/-- The environment's writes through arguments refined: the same arguments and offsets, refined
+bytes. -/
+def ArgWritesIsRefinedBy (inj : MemoryInjection) :
+    List (Nat × Int × Array MemByte) → List (Nat × Int × Array MemByte) → Prop
+  | [], [] => True
+  | (iX, oX, bX) :: wX, (iY, oY, bY) :: wY =>
+    iX = iY ∧ oX = oY ∧ ByteArrayIsRefinedBy inj bX bY ∧ ArgWritesIsRefinedBy inj wX wY
+  | _, _ => False
+
 /-- **A monotone environment**: given a call history refined by another, its result and its writes
 are refined by the other's. This is how a real function behaves (LLVM's refinement is a
 congruence: a callee's behaviour on more-defined inputs refines its behaviour on less-defined
@@ -301,9 +404,12 @@ structure ExtEnv.Monotone (ext : ExtEnv) : Prop where
     RegisterValue.IsRefinedBy inj (ext.result hX) (ext.result hY)
   writes : ∀ inj hX hY, ExtHistIsRefinedBy inj hX hY →
     ExtWritesIsRefinedBy inj (ext.writes hX) (ext.writes hY)
+  argWrites : ∀ inj hX hY, ExtHistIsRefinedBy inj hX hY →
+    ArgWritesIsRefinedBy inj (ext.argWrites hX) (ext.argWrites hY) := by
+    intro _ _ _ _; exact trivial
 
 theorem ExtEnv.default_monotone : ExtEnv.default.Monotone :=
-  ⟨fun _ _ _ _ => trivial, fun _ _ _ _ => trivial⟩
+  ⟨fun _ _ _ _ => trivial, fun _ _ _ _ => trivial, fun _ _ _ _ => trivial⟩
 
 /-! ### Refined writes keep memories refined -/
 
@@ -502,7 +608,7 @@ objects its pointer arguments point into, and of those that earlier external cal
 def extSeen (st : MachineState) (mem : MemoryState) (argVals : List RegisterValue) : Seen :=
   let ids := ((st.extHistory.flatMap fun c => RegisterValue.ptrIdsList c.2.1) ++
     RegisterValue.ptrIdsList argVals).eraseDups
-  ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes)
+  { objs := ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes) }
 
 end MachineState
 

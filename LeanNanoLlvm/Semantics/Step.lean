@@ -201,6 +201,83 @@ theorem deadOnReturnWrites_eq_nil_of_noPtr {mem : MemoryState} {d : Declaration}
   have := h v hv
   cases v <;> simp_all [RegisterValue.isPtrB]
 
+/-! ### `nocapture` arguments of external calls (`SemanticsConfig.capturesNone`) -/
+
+/-- Argument `i` of a call to `d` is a pointer the callee does not capture (with
+`SemanticsConfig.capturesNone`). -/
+def isNoCaptureArg (cfg : SemanticsConfig) (d : Declaration) (siteAttrs : List (List ValueAttr))
+    (i : Nat) : Bool :=
+  cfg.capturesNone && (withSiteAttrs (d.argAttrs.getD i []) (siteAttrs.getD i [])).contains .noCapture
+
+/-- The arguments as the environment sees them: a `nocapture` pointer is `poison` (neither its
+address nor its provenance is observable). -/
+def maskNoCaptureArgs (cfg : SemanticsConfig) (d : Declaration) (siteAttrs : List (List ValueAttr))
+    (argVals : List RegisterValue) : List RegisterValue :=
+  if (List.range argVals.length).any (isNoCaptureArg cfg d siteAttrs) then
+    argVals.zipIdx.map fun (v, i) =>
+      if isNoCaptureArg cfg d siteAttrs i then
+        match v with
+        | .ptr as _ => .ptr as .poison
+        | v => v
+      else v
+  else argVals
+
+/-- The bytes of the object `v` points into, around the pointer (empty if it points nowhere). -/
+def argViewOf (mem : MemoryState) (v : RegisterValue) : ArgView :=
+  match v with
+  | .ptr _ (.value p) =>
+    match mem.resolveObject? p with
+    | some mo =>
+      if mo.baseAddr ≤ p.addr.toNat ∧ p.addr.toNat ≤ mo.baseAddr + mo.size then
+        let off := p.addr.toNat - mo.baseAddr
+        { before := (List.range off).map fun j => mo.bytes.getD (off - 1 - j) MemByte.poison
+          after := (List.range (mo.size - off)).map fun j => mo.bytes.getD (off + j) MemByte.poison }
+      else ⟨[], []⟩
+    | none => ⟨[], []⟩
+  | _ => ⟨[], []⟩
+
+/-- The views of a call's `nocapture` arguments (`[]` when it has none, e.g. without
+`SemanticsConfig.capturesNone`). -/
+def argViews (cfg : SemanticsConfig) (mem : MemoryState) (d : Declaration)
+    (siteAttrs : List (List ValueAttr)) (argVals : List RegisterValue) : List (Option ArgView) :=
+  if (List.range argVals.length).any (isNoCaptureArg cfg d siteAttrs) then
+    argVals.zipIdx.map fun (v, i) =>
+      if isNoCaptureArg cfg d siteAttrs i then some (argViewOf mem v) else none
+  else []
+
+/-- The environment's writes through `nocapture` arguments: each within the object the argument
+points into (UB otherwise, as such an access is in the callee); writes for other arguments are
+ignored. -/
+def applyArgWrites (cfg : SemanticsConfig) (d : Declaration) (siteAttrs : List (List ValueAttr))
+    (argVals : List RegisterValue) :
+    MemoryState → List (Nat × Int × Array MemByte) → Except ExecError MemoryState
+  | mem, [] => .ok mem
+  | mem, (i, rel, bs) :: ws =>
+    if isNoCaptureArg cfg d siteAttrs i then
+      match argVals.getD i .void with
+      | .ptr _ (.value p) =>
+        match mem.resolveObject? p with
+        | some mo =>
+          let abs : Int := (p.addr.toNat : Int) - (mo.baseAddr : Int) + rel
+          if abs < 0 ∨ abs + bs.size > mo.size then
+            .error (.immediateUB "An external call writes outside the object of a nocapture argument.")
+          else applyArgWrites cfg d siteAttrs argVals (mem.writeObjectBytes mo.allocId abs.toNat bs) ws
+        | none => .error (.immediateUB "An external call writes through an invalid nocapture argument.")
+      | _ => .error (.immediateUB "An external call writes through a poison nocapture argument.")
+    else applyArgWrites cfg d siteAttrs argVals mem ws
+
+/-- The memory after an external call's writes: none for a call that writes no memory (`noW`);
+otherwise the environment's writes into objects, then through `nocapture` arguments. -/
+def extCallWrites (cfg : SemanticsConfig) (d : Declaration) (siteAttrs : List (List ValueAttr))
+    (argVals : List RegisterValue) (noW : Bool) (ext : ExtEnv) (hist : List ExtCall)
+    (mem : MemoryState) : Except ExecError MemoryState :=
+  if noW then .ok mem else
+    let mem1 := (ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
+    -- (decided on the attributes alone: a call without `nocapture` arguments has no such writes)
+    if (List.range argVals.length).any (isNoCaptureArg cfg d siteAttrs) then
+      applyArgWrites cfg d siteAttrs argVals mem1 (ext.argWrites hist)
+    else .ok mem1
+
 /-- A call to a function the module only declares. UB if the declaration's type does not match
 the call or an argument violates its parameter attributes; with `SemanticsConfig.extCalls` the
 external environment then answers it: the call is recorded (`externalCall` event, history), the
@@ -211,7 +288,7 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
     (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
     (argVals : List RegisterValue) (callTy? : Option LlvmType := none) (mem : MemoryState := {})
     (siteAttrs : List (List ValueAttr) := []) (fmf : FastMathFlags := {})
-    (retAttrs : List ValueAttr := []) : Option TraceEvent × Config :=
+    (retAttrs : List ValueAttr := []) (siteNoWrites : Bool := false) : Option TraceEvent × Config :=
   match st.declarations.get? fid with
   | some d =>
     -- the declaration's type at the machine's `vscale`, as the call site's types are
@@ -222,19 +299,27 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
       | .error (.immediateUB msg) => (none, .ub msg)
       | _ =>
         if st.config.extCalls then
-          -- the call observes the objects it can reach (`extSeen`); the environment may depend on it
-          let seen := st.extSeen mem argVals
-          let hist := st.extHistory ++ [(fid.toString, argVals, seen)]
-          let mem' := (st.ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
-          -- what `dead_on_return` arguments point to is dead after the call
-          let mem' := if st.config.deadOnReturn then
-              (deadOnReturnWrites mem' d siteAttrs argVals).foldl
-                (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem'
-            else mem'
+          -- the call observes the objects it can reach (`extSeen`) and, around its `nocapture`
+          -- arguments (which it sees as `poison`), their objects' bytes; the environment may
+          -- depend on it
+          let evArgs := maskNoCaptureArgs st.config d siteAttrs argVals
+          let seen := { st.extSeen mem evArgs with
+            views := argViews st.config mem d siteAttrs argVals }
+          let hist := st.extHistory ++ [(fid.toString, evArgs, seen)]
+          -- a call that writes no memory (`SemanticsConfig.capturesNone`) has no writes
+          let noW := st.config.capturesNone && (siteNoWrites || d.noWrites)
           let st' := { st with extHistory := hist }
-          let ev := some (TraceEvent.externalCall fid.toString argVals seen)
-          -- the event does not depend on what the environment returns
-          (ev, match retTy with
+          let ev := some (TraceEvent.externalCall fid.toString evArgs seen)
+          -- the event depends neither on the environment's writes nor on what it returns
+          (ev, match extCallWrites st.config d siteAttrs argVals noW st.ext hist mem with
+            | .error err => Config.ofError err
+            | .ok mem2 =>
+            -- what `dead_on_return` arguments point to is dead after the call
+            let mem' := if st.config.deadOnReturn then
+                (deadOnReturnWrites mem2 d siteAttrs argVals).foldl
+                  (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem2
+              else mem2
+            match retTy with
             | .void => finishVoidInstr st' frame callers rest mem'
             | .ret ty =>
               let raw := st.ext.result hist
@@ -1366,8 +1451,8 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
       st.functions.get? fid = none →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site)
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs).1
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs).2
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).1
+        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2
 
 /-- Relational small-step execution of a block terminator (indexed by `Terminator`). -/
 inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
@@ -1529,22 +1614,50 @@ private theorem foldl_writeObjectBytes_wf (ws : List (AllocId × Nat × Array Me
 private theorem configOfError_wf (e : ExecError) : Config.WellFormed (Config.ofError e) := by
   cases e <;> trivial
 
-theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs}
+private theorem applyArgWrites_wf {cfg d siteAttrs argVals} :
+    ∀ (ws : List (Nat × Int × Array MemByte)) {mem mem' : MemoryState}, MemoryState.WellFormed mem →
+      applyArgWrites cfg d siteAttrs argVals mem ws = .ok mem' → MemoryState.WellFormed mem'
+  | [], _, _, h, he => by simp only [applyArgWrites, Except.ok.injEq] at he; exact he ▸ h
+  | (i, rel, bs) :: ws, mem, mem', h, he => by
+    simp only [applyArgWrites] at he
+    split at he
+    · split at he
+      · split at he
+        · split at he
+          · cases he
+          · exact applyArgWrites_wf ws (MemoryState.writeObjectBytes_preserves_wf h _ _ _) he
+        · cases he
+      · cases he
+    · exact applyArgWrites_wf ws h he
+
+private theorem extCallWrites_wf {cfg d siteAttrs argVals noW ext hist mem mem2}
+    (hwf : MemoryState.WellFormed mem)
+    (h : extCallWrites cfg d siteAttrs argVals noW ext hist mem = .ok mem2) :
+    MemoryState.WellFormed mem2 := by
+  unfold extCallWrites at h
+  split at h
+  · cases h; exact hwf
+  · dsimp only at h
+    split at h
+    · exact applyArgWrites_wf _ (foldl_writeObjectBytes_wf _ hwf) h
+    · cases h; exact foldl_writeObjectBytes_wf _ hwf
+
+theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs siteNoWrites}
     (hwf : MemoryState.WellFormed mem) :
     Config.WellFormed
-      (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs).2 := by
+      (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs
+        siteNoWrites).2 := by
   unfold externalCallStep
   dsimp only
   repeat' split
   all_goals dsimp only
-  repeat' split
   all_goals first
     | trivial
-    | exact foldl_writeObjectBytes_wf _ hwf
-    | exact foldl_writeObjectBytes_wf _ (foldl_writeObjectBytes_wf _ hwf)
-    | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ hwf)
-    | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ (foldl_writeObjectBytes_wf _ hwf))
     | exact configOfError_wf _
+    | exact extCallWrites_wf hwf ‹_›
+    | exact foldl_writeObjectBytes_wf _ (extCallWrites_wf hwf ‹_›)
+    | exact finishRegInstr_wf (extCallWrites_wf hwf ‹_›)
+    | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ (extCallWrites_wf hwf ‹_›))
 
 private theorem finishCallResult_wf {st frame callers rest iid retTy val mem'}
     (hwf : MemoryState.WellFormed mem') :

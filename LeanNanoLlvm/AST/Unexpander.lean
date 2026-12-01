@@ -276,6 +276,11 @@ private def unexpandCallSiteInfo (stx : Syntax) :
     match id.getId.eraseMacroScopes with
     | ``CallSiteInfo.default | `CallSiteInfo.default => return (false, "", none)
     | _ => throw ()
+  | `($f:ident $tl $ccVal $va $nw) =>
+    match f.getId.eraseMacroScopes, asBool? tl, asStr? ccVal, asBool? nw with
+    | ``CallSiteInfo.mk, some tl, some ccStr, some false
+    | `CallSiteInfo.mk, some tl, some ccStr, some false => return (tl, ccStr, explicitCallType? va)
+    | _, _, _, _ => throw ()
   | `($f:ident $tl $ccVal $va) =>
     match f.getId.eraseMacroScopes, asBool? tl, asStr? ccVal with
     | ``CallSiteInfo.mk, some tl, some ccStr
@@ -1597,13 +1602,14 @@ private def unexpandDenormOpt (denorm : Syntax) : UnexpandM (Option (TSyntax `na
 
 @[app_unexpander Declaration.mk]
 def unexpandDeclarationMk : Unexpander
-  | `($_ $name $ty $argAttrs $retAttrs $isNoRet $isNoBuiltin $denorm $ccVal $denormF32 $pers $vsr $hasSc) => do
+  | `($_ $name $ty $argAttrs $retAttrs $isNoRet $isNoBuiltin $denorm $ccVal $denormF32 $pers $vsr $hasSc $nw) => do
     -- the `float:` override, the personality, `vscale_range` and scalable types have no surface
     -- syntax in `[llvm-definition| ...]`
     let isNone (s : Syntax) : Bool := match stripParens s with
       | `(none) | `(Option.none) => true
       | _ => false
-    unless isNone denormF32 && isNone pers && isNone vsr && asBool? hasSc == some false do throw ()
+    unless isNone denormF32 && isNone pers && isNone vsr && asBool? hasSc == some false &&
+      asBool? nw == some false do throw ()
     let rAttrs ← unexpandValueAttrList retAttrs
     let aAttrsList ← unexpandArgAttrLists argAttrs
     let denormOpt ← unexpandDenormOpt denorm

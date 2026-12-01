@@ -24,7 +24,7 @@ private def phaseOfCtor : Name → Option Nat
   | ``AST.ValueAttr.nonnull | ``AST.ValueAttr.align | ``AST.ValueAttr.range
   | ``AST.ValueAttr.rangeList | ``AST.ValueAttr.nofpclass | ``AST.ValueAttr.byval
   | ``AST.ValueAttr.sret | ``AST.ValueAttr.noalias | ``AST.ValueAttr.readonly
-  | ``AST.ValueAttr.deadOnReturn => some 0
+  | ``AST.ValueAttr.deadOnReturn | ``AST.ValueAttr.noCapture => some 0
   | _ => none
 
 /-- `orderValueAttrs [a₁, …, aₙ]` ↦ the same elements, stably sorted by phase (by `rfl`). -/

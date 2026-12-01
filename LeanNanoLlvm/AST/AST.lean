@@ -439,6 +439,10 @@ inductive ValueAttr : Type where
   /-- `dead_on_return`: the memory the argument points to is dead once the callee returns (its
   contents are poison afterwards under `SemanticsConfig.deadOnReturn`). -/
   | deadOnReturn
+  /-- `nocapture` / `captures(none)`: the callee does not capture the pointer: no part of it (its
+  address, its provenance) may affect the callee's behaviour or outlive the call. Under
+  `SemanticsConfig.capturesNone` an external call sees only the bytes around it. -/
+  | noCapture
 deriving Repr, DecidableEq
 
 /-- LLVM operand expressions and constants. -/
@@ -499,6 +503,8 @@ structure CallSiteInfo where
   `[llvm-definition| ...]` syntax always set it; `none` (a call built by hand) skips the
   call-type check against the callee. -/
   fnTy?       : Option LlvmType := none
+  /-- The call writes no memory (`memory(...)` without write access, `readonly`, `readnone`). -/
+  noWrites    : Bool := false
 deriving Repr, DecidableEq, Inhabited
 
 /-- The default call site (no tail marker, `ccc`). -/
@@ -576,6 +582,9 @@ structure Declaration where
   (`Definition.atVScale`). The parser sets it; without scalable types instantiating is the
   identity and costs nothing. -/
   hasScalable : Bool := false
+  /-- The function writes no memory (`memory(...)` without write access, `readonly`,
+  `readnone`). -/
+  noWrites : Bool := false
 deriving Repr
 
 abbrev Code := List (InstructionId × Instruction)

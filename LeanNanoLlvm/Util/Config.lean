@@ -130,6 +130,13 @@ structure SemanticsConfig : Type where
   the call: the object's bytes are `poison` afterwards (LangRef). Off (the default, and `llubi`'s
   behaviour): the attribute has no effect. -/
   deadOnReturn  : Bool := false
+  /-- Whether `nocapture` / `captures(none)` on an external call's pointer argument is honoured:
+  the environment sees no address or provenance of it (the argument is `poison` in the event),
+  only the bytes of its object around the pointer (`Seen.views`), and may write through it
+  (`ExtEnv.argWrites`); a call that writes no memory (`memory(argmem: read)`, `readonly`) has no
+  writes. Off (the default, and `llubi`'s behaviour): the attribute and memory effects have no
+  effect. -/
+  capturesNone  : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig
@@ -146,7 +153,8 @@ functions go to the external environment. On programs with neither `undef` nor s
 coincides with `modern`. (`withUndef` is `llubi`'s model of `undef`: there uninitialized memory
 is `undef` too.) -/
 def alive2 : SemanticsConfig :=
-  { undefMode := .nondet, extCalls := true, uninitPoison := true, deadOnReturn := true }
+  { undefMode := .nondet, extCalls := true, uninitPoison := true, deadOnReturn := true,
+    capturesNone := true }
 
 /-- Deterministic execution mode (matches `llubi --deterministic`). -/
 def deterministic : SemanticsConfig :=

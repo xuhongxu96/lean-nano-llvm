@@ -854,7 +854,7 @@ def elabNanoLlvmInstruction : Syntax → TermElabM Expr
         pure (retE, ← mkAppM ``LlvmType.function
           #[retE, ← mkListLit (mkConst ``LlvmType) argTyEs, toExpr false])
     let siteE ← mkAppM ``CallSiteInfo.mk #[toExpr tl.isSome,
-      mkStrLit ((ccName.map (·.getString)).getD ""), ← mkAppM ``Option.some #[fnTyE]]
+      mkStrLit ((ccName.map (·.getString)).getD ""), ← mkAppM ``Option.some #[fnTyE], toExpr false]
     mkAppM ``Instruction.call #[retE, toExpr (elabFastMathFlags flags), ← elabNanoLlvmExp callee, argList, ← elabValueAttrList retAttrs, bundleList, toExpr nr.isSome, siteE]
   | `(nanollvm_instruction| freeze $ty:nanollvm_type $v:nanollvm_exp) => do
     let tv ← mkAppM ``Prod.mk #[← elabNanoLlvmType ty, ← elabNanoLlvmExp v]
@@ -975,8 +975,8 @@ def elabNanoLlvmDeclaration : Syntax → TermElabM Expr
     mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
       ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
       ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none,
-      -- `hasScalable`: this syntax has no scalable vector types
-      toExpr false]
+      -- `hasScalable`: this syntax has no scalable vector types; `noWrites`: no memory effects
+      toExpr false, toExpr false]
   | _ => throwUnsupportedSyntax
 
 elab "[llvm-declaration|" p:nanollvm_declaration "]" : term => elabNanoLlvmDeclaration p
@@ -1079,8 +1079,8 @@ def elabNanoLlvmDefinition : Syntax → TermElabM Expr
     let decl ← mkAppM ``Declaration.mk #[idE, fnTy, argAttrsList, ← elabValueAttrList retAttrs, toExpr isNoReturn, toExpr isNoBuiltin, denormE, toExpr ccStr,
       ← mkOptionExpr (mkConst ``DenormalMode) none, ← mkOptionExpr (mkConst ``FunctionId) none,
       ← mkOptionExpr (← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Nat]) none,
-      -- `hasScalable`: this syntax has no scalable vector types
-      toExpr false]
+      -- `hasScalable`: this syntax has no scalable vector types; `noWrites`: no memory effects
+      toExpr false, toExpr false]
     mkAppM ``Definition.mk #[decl, argNameList, blockList]
   | _ => throwUnsupportedSyntax
 

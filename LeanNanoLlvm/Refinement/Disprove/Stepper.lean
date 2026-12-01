@@ -74,12 +74,17 @@ def quoteRegisterValueList (vs : List RegisterValue) : Expr :=
 no memory (`none` for others). -/
 def quoteTraceEvent? : TraceEvent → Option Expr
   | .externalCall n args seen =>
-    if !seen.isEmpty || !args.all (fun | .bv .. | .float .. => true | _ => false) then none
+    if !seen.objs.isEmpty || !seen.views.all Option.isNone ||
+        !args.all (fun | .bv .. | .float .. => true | _ => false) then none
     else
-      let seenTy := mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``AllocId)
+      let objTy := mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``AllocId)
         (mkApp (mkConst ``Array [0]) (mkConst ``MemByte))
+      let viewTy := mkApp (mkConst ``Option [0]) (mkConst ``ArgView)
+      let views := seen.views.foldr (fun _ acc =>
+          mkApp3 (mkConst ``List.cons [0]) viewTy (mkApp (mkConst ``Option.none [0]) (mkConst ``ArgView)) acc)
+        (mkApp (mkConst ``List.nil [0]) viewTy)
       some (mkApp3 (mkConst ``TraceEvent.externalCall) (mkStrLit n) (quoteRegisterValueList args)
-        (mkApp (mkConst ``List.nil [0]) seenTy))
+        (mkApp2 (mkConst ``Seen.mk) (mkApp (mkConst ``List.nil [0]) objTy) views))
   | _ => none
 
 def quoteTrace? (tr : List TraceEvent) : Option Expr := do
@@ -1536,7 +1541,8 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     if (← getGoals).isEmpty then return true
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
       dbgLog m!"DTSTEP avoids-left {(← getGoals).length}"
-      for g in ← getGoals do dbgLog m!"DTLEAF {g}"
+      for g in ← getGoals do
+        dbgLog m!"DTLEAF {← g.withContext do ppExpr (← instantiateMVars (← g.getType))}"
     if !leave then return false
     -- with `leaveGoals` (where `bv_decide` is accepted), decide the leaves here: a false leaf
     -- means this target run is one the source has, and the next candidate is tried

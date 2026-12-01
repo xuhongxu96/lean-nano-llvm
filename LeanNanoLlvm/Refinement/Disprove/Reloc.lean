@@ -2893,22 +2893,30 @@ theorem not_byteArrayIsRefinedBy_of_bytesNotRefinesB {bX bY : Array MemByte}
   · exact h hs
   · exact not_bitIsRefinedBy_of_bitNotRefinesB hbit inj (hb i hi j hj)
 
-/-- `true` only if no injection relates what two external calls observe. -/
-def seenNotRefinesB : Seen → Seen → Bool
+/-- `true` only if no injection relates the objects two external calls observe. -/
+def seenObjsNotRefinesB : List (AllocId × Array MemByte) → List (AllocId × Array MemByte) → Bool
   | [], [] => false
-  | (_, bX) :: rX, (_, bY) :: rY => bytesNotRefinesB bX bY || seenNotRefinesB rX rY
+  | (_, bX) :: rX, (_, bY) :: rY => bytesNotRefinesB bX bY || seenObjsNotRefinesB rX rY
   | _, _ => true
 
-theorem not_seenIsRefinedBy_of_seenNotRefinesB :
-    ∀ {sX sY : Seen}, seenNotRefinesB sX sY = true → ∀ inj, ¬ SeenIsRefinedBy inj sX sY
-  | [], [], h, _, _ => by simp [seenNotRefinesB] at h
+theorem not_seenObjsIsRefinedBy_of_seenObjsNotRefinesB :
+    ∀ {sX sY : List (AllocId × Array MemByte)}, seenObjsNotRefinesB sX sY = true → ∀ inj,
+      ¬ SeenObjsIsRefinedBy inj sX sY
+  | [], [], h, _, _ => by simp [seenObjsNotRefinesB] at h
   | [], _ :: _, _, _, hr => hr
   | _ :: _, [], _, _, hr => hr
   | (_, bX) :: rX, (_, bY) :: rY, h, inj, hr => by
-    simp only [seenNotRefinesB, Bool.or_eq_true] at h
+    simp only [seenObjsNotRefinesB, Bool.or_eq_true] at h
     rcases h with h | h
     · exact not_byteArrayIsRefinedBy_of_bytesNotRefinesB h inj hr.2.1
-    · exact not_seenIsRefinedBy_of_seenNotRefinesB h inj hr.2.2
+    · exact not_seenObjsIsRefinedBy_of_seenObjsNotRefinesB h inj hr.2.2
+
+/-- `true` only if no injection relates what two external calls observe. -/
+def seenNotRefinesB (sX sY : Seen) : Bool := seenObjsNotRefinesB sX.objs sY.objs
+
+theorem not_seenIsRefinedBy_of_seenNotRefinesB {sX sY : Seen} (h : seenNotRefinesB sX sY = true)
+    (inj : MemoryInjection) : ¬ SeenIsRefinedBy inj sX sY :=
+  fun hr => not_seenObjsIsRefinedBy_of_seenObjsNotRefinesB h inj hr.1
 
 mutual
 /-- `true` only if no injection relates the event lists (decided by evaluation). -/

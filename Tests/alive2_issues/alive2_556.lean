@@ -100,6 +100,7 @@ declare void @g(ptr)
       case hev =>
         simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
+        llvm_norm_nocapture
         rw [hrel1.extSeen_eq rfl (by
           intro a ha
           simp only [List.flatMap_nil, List.nil_append, RegisterValue.ptrIdsList, List.append_nil] at ha
@@ -113,7 +114,8 @@ declare void @g(ptr)
           exact hvalk a ha
         simp only [externalCallStep, externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
-        simp only [extSeen_eq_seenOf, ite_true]
+        llvm_norm_nocapture
+        simp only [extSeen_eq_seenOf, ite_true, seenOf_mk_objs]
         rw [hrel1.seenOf_eq hk1]
         simp only [finishRegInstr, CallFrame.advance, MachineState.withFramesAndMemory, List.nil_append,
           Option.map_some, Option.getD_some]
@@ -179,12 +181,14 @@ declare void @g(ptr)
         case hev =>
           simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
           llvm_defeq_norm
-          simp only [extSeen_eq_seenOf, ite_true]
+          llvm_norm_nocapture
+          simp only [extSeen_eq_seenOf, ite_true, seenOf_mk_objs]
           rw [hrel2.seenOf_eq hk2]
         case h =>
           simp only [externalCallStep, externalCallEvent, tailHidden, MemoryState.hide_nil]
           llvm_defeq_norm
-          simp only [extSeen_eq_seenOf, ite_true]
+          llvm_norm_nocapture
+          simp only [extSeen_eq_seenOf, ite_true, seenOf_mk_objs]
           rw [hrel2.seenOf_eq hk2]
           simp only [finishVoidInstr, CallFrame.advance, MachineState.withFramesAndMemory,
             Option.map_some, Option.getD_some]
