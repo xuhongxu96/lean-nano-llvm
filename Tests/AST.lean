@@ -247,3 +247,32 @@ example : [llvm-exp| 0x3800000000000000] = LeanNanoLlvm.AST.Exp.floatBits 0x3800
 example : [llvm-exp| 56] = LeanNanoLlvm.AST.Exp.int 56 := rfl
 
 end
+
+/-! Attributes without value semantics (`nocapture`, `signext`, ...) parse to nothing; only
+`dead_on_return` parses to `ValueAttr.deadOnReturn`. -/
+section ValueAttrParsing
+open LeanNanoLlvm.AST LeanNanoLlvm.AST.Parser
+
+/-- The value attributes of the call arguments in a one-call function. -/
+def callArgAttrs (src : String) : List (List ValueAttr) :=
+  match parseLlvmModule src with
+  | .ok m => m.topLevel.entities.flatMap fun
+      | .definition d => d.blocks.flatMap fun b => b.code.flatMap fun
+          | (_, .call _ _ _ args _ _ _ _) => args.map (·.2.2)
+          | _ => []
+      | _ => []
+  | .error _ => []
+
+#guard callArgAttrs "declare void @f(ptr)
+define void @g(ptr %p) {
+  call void @f(ptr nocapture readonly signext writeonly captures(none) %p)
+  ret void
+}" == [[.readonly]]
+
+#guard callArgAttrs "declare void @f(ptr)
+define void @g(ptr %p) {
+  call void @f(ptr nocapture dead_on_return %p)
+  ret void
+}" == [[.deadOnReturn]]
+
+end ValueAttrParsing
