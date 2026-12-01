@@ -139,7 +139,7 @@ private theorem step_mul_undef_2_ret (w : Nat) (initMem : MemoryState) (b : BitV
 theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
     undefAddDefGeneric w ⊒[SemanticsConfig.withUndef] undefMul2DefGeneric w := by
   refine ⟨rfl, ?_⟩
-  intro initMem args ext _ hargs
+  intro initMem args ext _ hargs _hmono
   cases args with
   | cons _ _ =>
     llvm_wf [undefAddDefGeneric] at hargs
@@ -192,7 +192,7 @@ theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) 
   rintro ⟨_, hbeh⟩
   have hstep1 := step_mul_undef_2_inv (ext := {}) w {}
   have hinst := hbeh {} [] {} MemoryState.empty_wf
-    (by llvm_wf [undefMul2DefGeneric])
+    (by llvm_wf [undefMul2DefGeneric]) ExtEnv.default_monotone
   have hnoab : ¬ CanAbort (initCallConfig .withUndef .default64LE {} ∅ ∅ (undefMul2DefGeneric w) []) := by
     rintro (⟨tr, msg, hstar⟩ | ⟨tr, err, hstar⟩)
     · cases hstar with

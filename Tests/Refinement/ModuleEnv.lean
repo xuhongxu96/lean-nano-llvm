@@ -46,7 +46,7 @@ def callerDirectDef : AST.Definition := [llvm-definition|
 theorem caller_add0_is_refined_by_direct_in_module :
     callerWithAdd0Def ⊒⟨helperId32Env⟩ callerDirectDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args ext _ hargs
+  intro initMem args ext _ hargs _hmono
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [callerWithAdd0Def] at hargs
   · cases arg <;> llvm_wf [callerWithAdd0Def] at hargs

@@ -163,6 +163,44 @@ def deadOnReturnWrites (mem : MemoryState) (d : Declaration) (siteAttrs : List (
       | _ => none
     else none
 
+/-- No argument position of a call carries `dead_on_return` (decided on the attributes only). -/
+def noDeadOnReturnB (d : Declaration) (siteAttrs : List (List ValueAttr)) (n : Nat) : Bool :=
+  (List.range n).all fun i =>
+    !(withSiteAttrs (d.argAttrs.getD i []) (siteAttrs.getD i [])).contains .deadOnReturn
+
+theorem deadOnReturnWrites_eq_nil {mem : MemoryState} {d : Declaration}
+    {siteAttrs : List (List ValueAttr)} {argVals : List RegisterValue}
+    (h : noDeadOnReturnB d siteAttrs argVals.length = true) :
+    deadOnReturnWrites mem d siteAttrs argVals = [] := by
+  unfold deadOnReturnWrites
+  rw [List.filterMap_eq_nil_iff]
+  rintro ⟨v, i⟩ hmem
+  have hi : i < argVals.length := by simpa using (List.mem_zipIdx hmem).2.1
+  simp only [noDeadOnReturnB, List.all_eq_true, List.mem_range, Bool.not_eq_true'] at h
+  have := h i hi
+  simp only [Bool.not_eq_eq_eq_not, Bool.not_true] at this
+  simp only [this, Bool.false_eq_true, ↓reduceIte]
+
+/-- Whether a value is a pointer (the arguments `dead_on_return` acts on). -/
+def RegisterValue.isPtrB : RegisterValue → Bool
+  | .ptr .. => true
+  | _ => false
+
+/-- A call without pointer arguments: `dead_on_return` has nothing to act on. -/
+theorem deadOnReturnWrites_eq_nil_of_noPtr {mem : MemoryState} {d : Declaration}
+    {siteAttrs : List (List ValueAttr)} {argVals : List RegisterValue}
+    (h : argVals.all (fun v => !v.isPtrB) = true) :
+    deadOnReturnWrites mem d siteAttrs argVals = [] := by
+  unfold deadOnReturnWrites
+  rw [List.filterMap_eq_nil_iff]
+  rintro ⟨v, i⟩ hmem
+  have hv : v ∈ argVals := by
+    obtain ⟨_, _, hx⟩ := List.mem_zipIdx hmem
+    rw [hx]; exact List.getElem_mem _
+  rw [List.all_eq_true] at h
+  have := h v hv
+  cases v <;> simp_all [RegisterValue.isPtrB]
+
 /-- A call to a function the module only declares. UB if the declaration's type does not match
 the call or an argument violates its parameter attributes; with `SemanticsConfig.extCalls` the
 external environment then answers it: the call is recorded (`externalCall` event, history), the

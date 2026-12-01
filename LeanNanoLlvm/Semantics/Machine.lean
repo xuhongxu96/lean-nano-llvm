@@ -265,6 +265,188 @@ structure ExtEnv : Type where
 /-- The default environment: every call returns zero (of its type) and writes nothing. -/
 def ExtEnv.default : ExtEnv := {}
 
+/-- One external call refined by another: its name, refined arguments and refined observations
+(as their events, `TraceEvent.IsRefinedBy`). -/
+def ExtCall.IsRefinedBy (inj : MemoryInjection) (cX cY : ExtCall) : Prop :=
+  TraceEvent.IsRefinedBy inj (.externalCall cX.1 cX.2.1 cX.2.2) (.externalCall cY.1 cY.2.1 cY.2.2)
+
+/-- A history of external calls refined call by call. -/
+def ExtHistIsRefinedBy (inj : MemoryInjection) : List ExtCall → List ExtCall → Prop
+  | [], [] => True
+  | cX :: hX, cY :: hY => ExtCall.IsRefinedBy inj cX cY ∧ ExtHistIsRefinedBy inj hX hY
+  | _, _ => False
+
+theorem ExtHistIsRefinedBy.length_eq {inj : MemoryInjection} :
+    ∀ {hX hY : List ExtCall}, ExtHistIsRefinedBy inj hX hY → hX.length = hY.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, h => by simp [ExtHistIsRefinedBy.length_eq h.2]
+  | [], _ :: _, h | _ :: _, [], h => False.elim h
+
+/-- The environment's writes refined: into related objects (`inj`), at the same offsets, with
+refined bytes. -/
+def ExtWritesIsRefinedBy (inj : MemoryInjection) :
+    List (AllocId × Nat × Array MemByte) → List (AllocId × Nat × Array MemByte) → Prop
+  | [], [] => True
+  | (aX, oX, bX) :: wX, (aY, oY, bY) :: wY =>
+    inj.map aX = some aY ∧ oX = oY ∧ ByteArrayIsRefinedBy inj bX bY ∧ ExtWritesIsRefinedBy inj wX wY
+  | _, _ => False
+
+/-- **A monotone environment**: given a call history refined by another, its result and its writes
+are refined by the other's. This is how a real function behaves (LLVM's refinement is a
+congruence: a callee's behaviour on more-defined inputs refines its behaviour on less-defined
+ones; Alive2 models unknown calls so), and what lets a caller pass a frozen value where it passed
+`poison`. Refinement quantifies over the monotone environments (`Definition.IsRefinedByIn`). -/
+structure ExtEnv.Monotone (ext : ExtEnv) : Prop where
+  result : ∀ inj hX hY, ExtHistIsRefinedBy inj hX hY →
+    RegisterValue.IsRefinedBy inj (ext.result hX) (ext.result hY)
+  writes : ∀ inj hX hY, ExtHistIsRefinedBy inj hX hY →
+    ExtWritesIsRefinedBy inj (ext.writes hX) (ext.writes hY)
+
+theorem ExtEnv.default_monotone : ExtEnv.default.Monotone :=
+  ⟨fun _ _ _ _ => trivial, fun _ _ _ _ => trivial⟩
+
+/-! ### Refined writes keep memories refined -/
+
+section WriteRel
+open MemoryState
+
+/-- What a write leaves at the written object: its bytes, overwritten (`writeObjectBytes.go`). -/
+theorem objects_get?_writeObjectBytes_self (mem : MemoryState) (aid off : Nat) (bs : Array MemByte) :
+    (mem.writeObjectBytes aid off bs).objects.get? aid =
+      (mem.objects.get? aid).map fun mo =>
+        { mo with bytes := MemoryState.writeObjectBytes.go off bs 0 bs.size mo.bytes } := by
+  cases mem with
+  | mk nA nAd uM objs eG eP gA fA aF wR ia =>
+    simp only [writeObjectBytes]
+    cases h : objs.get? aid with
+    | none => simp [h]
+    | some mo =>
+      simp only [Option.map_some]
+      rw [AssocMap.get?_insert, beq_self_eq_true]
+      cases mo; rfl
+
+theorem MemByte.isRefinedBy_poison_poison (inj : MemoryInjection) :
+    MemByte.IsRefinedBy inj MemByte.poison MemByte.poison := by
+  intro i hi
+  have : MemByte.poison.getBit i = .poison := by
+    unfold MemByte.getBit MemByte.poison; split <;> rfl
+  rw [this]; simp [MemBit.IsRefinedBy]
+
+/-- The overwriting loop keeps the size, and refined bytes written into refined arrays give
+refined arrays. -/
+theorem writeObjectBytes.go_size (off : Nat) (bs : Array MemByte) :
+    ∀ (i rem : Nat) (arr : Array MemByte),
+      (MemoryState.writeObjectBytes.go off bs i rem arr).size = arr.size
+  | _, 0, _ => rfl
+  | i, rem + 1, arr => by
+    simp only [MemoryState.writeObjectBytes.go]
+    rw [writeObjectBytes.go_size off bs (i + 1) rem]
+    split <;> simp
+
+theorem writeObjectBytes.go_refined {inj : MemoryInjection} (off : Nat) {bX bY : Array MemByte}
+    (hb : ByteArrayIsRefinedBy inj bX bY) :
+    ∀ (i rem : Nat) {aX aY : Array MemByte}, ByteArrayIsRefinedBy inj aX aY →
+      ByteArrayIsRefinedBy inj (MemoryState.writeObjectBytes.go off bX i rem aX)
+        (MemoryState.writeObjectBytes.go off bY i rem aY)
+  | _, 0, _, _, h => h
+  | i, rem + 1, aX, aY, h => by
+    simp only [MemoryState.writeObjectBytes.go]
+    apply writeObjectBytes.go_refined off hb (i + 1) rem
+    have hsz := h.1
+    by_cases hi : off + i < aX.size
+    · have hi' : off + i < aY.size := hsz ▸ hi
+      rw [dif_pos hi, dif_pos hi']
+      refine ⟨by simp [hsz], fun j hj => ?_⟩
+      simp only [Array.size_set] at hj
+      by_cases hji : j = off + i
+      · subst hji
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set_self, Option.getD_some]
+        by_cases hib : i < bX.size
+        · simpa only [Array.getD_eq_getD_getElem?] using hb.2 i hib
+        · have hib' : ¬ i < bY.size := hb.1 ▸ hib
+          simp only [Array.getElem?_eq_none (Nat.le_of_not_lt hib),
+            Array.getElem?_eq_none (Nat.le_of_not_lt hib'), Option.getD_none]
+          exact MemByte.isRefinedBy_poison_poison inj
+      · have hne : off + i ≠ j := fun e => hji e.symm
+        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set, hne, if_false]
+        simpa only [Array.getD_eq_getD_getElem?] using h.2 j hj
+    · have hi' : ¬ off + i < aY.size := hsz ▸ hi
+      rw [dif_neg hi, dif_neg hi']
+      exact h
+
+/-- Two memories related object by object: the same objects with the same size, state and byte
+array length, the bytes refined (`inj`). What refined writes (`ExtWritesIsRefinedBy .id`) into one
+memory keep. -/
+def MemoryState.WriteRel (mX mY : MemoryState) : Prop :=
+  ∀ id, match mX.objects.get? id, mY.objects.get? id with
+    | some moX, some moY => moX.size = moY.size ∧ moX.state = moY.state ∧
+        ByteArrayIsRefinedBy .id moX.bytes moY.bytes
+    | none, none => True
+    | _, _ => False
+
+theorem MemoryState.WriteRel.refl (m : MemoryState) : MemoryState.WriteRel m m := by
+  intro id
+  cases m.objects.get? id with
+  | none => trivial
+  | some mo => exact ⟨rfl, rfl, ByteArrayIsRefinedBy.refl _⟩
+
+theorem MemoryState.WriteRel.write {mX mY : MemoryState} (h : MemoryState.WriteRel mX mY)
+    (a off : Nat) {bX bY : Array MemByte} (hb : ByteArrayIsRefinedBy .id bX bY) :
+    MemoryState.WriteRel (mX.writeObjectBytes a off bX) (mY.writeObjectBytes a off bY) := by
+  intro id
+  by_cases ha : a = id
+  · subst ha
+    rw [objects_get?_writeObjectBytes_self, objects_get?_writeObjectBytes_self]
+    have := h a
+    revert this
+    rcases hX : mX.objects.get? a with _ | moX <;> rcases hY : mY.objects.get? a with _ | moY <;>
+      simp only [Option.map_some, Option.map_none] <;> intro this
+    · trivial
+    · exact this.elim
+    · exact this.elim
+    · obtain ⟨h1, h2, h3⟩ := this
+      refine ⟨h1, h2, ?_⟩
+      rw [hb.1]
+      exact writeObjectBytes.go_refined off hb 0 _ h3
+  · rw [objects_get?_writeObjectBytes_ne _ _ _ _ ha, objects_get?_writeObjectBytes_ne _ _ _ _ ha]
+    exact h id
+
+theorem MemoryState.WriteRel.writes {inj : MemoryInjection} (hinj : inj = .id) :
+    ∀ {wX wY : List (AllocId × Nat × Array MemByte)} {mX mY : MemoryState},
+      MemoryState.WriteRel mX mY → ExtWritesIsRefinedBy inj wX wY →
+      MemoryState.WriteRel (wX.foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mX)
+        (wY.foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mY)
+  | [], [], _, _, h, _ => h
+  | (aX, oX, bX) :: wX, (aY, oY, bY) :: wY, _, _, h, hw => by
+    subst hinj
+    obtain ⟨ha, ho, hb, hr⟩ := hw
+    simp only [MemoryInjection.id, Option.some.injEq] at ha
+    subst ha; subst ho
+    simp only [List.foldl_cons]
+    exact MemoryState.WriteRel.writes rfl (h.write aX oX hb) hr
+  | [], _ :: _, _, _, _, hw | _ :: _, [], _, _, _, hw => False.elim hw
+
+theorem MemoryState.WriteRel.isRefinedBy {mX mY : MemoryState} (h : MemoryState.WriteRel mX mY)
+    (ids : List AllocId) : MemoryState.IsRefinedBy .id ids mX mY := by
+  intro id _
+  have := h id
+  revert this
+  rcases hX : mX.objects.get? id with _ | moX <;> rcases hY : mY.objects.get? id with _ | moY <;>
+    intro this
+  · trivial
+  · exact this.elim
+  · exact this.elim
+  · obtain ⟨h1, h2, h3⟩ := this
+    refine ⟨h1, h2, fun _ i _ => ?_⟩
+    by_cases hi : i < moX.bytes.size
+    · exact h3.2 i hi
+    · have hi' : ¬ i < moY.bytes.size := h3.1 ▸ hi
+      simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hi),
+        Array.getElem?_eq_none (Nat.le_of_not_lt hi'), Option.getD_none]
+      exact MemByte.isRefinedBy_poison_poison _
+
+end WriteRel
+
 instance : Inhabited ExtEnv := ⟨ExtEnv.default⟩
 
 /-- The environment in which the `k`-th external call (in the order the calls are made) returns

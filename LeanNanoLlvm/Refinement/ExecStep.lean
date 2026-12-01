@@ -555,6 +555,96 @@ theorem Config.IsRefinedBy.of_exec_event_both_escape {callerIds : List AllocId}
   rw [h2] at hce
   exact ⟨by rw [← hev']; exact hevY, hce.symm⟩
 
+/-- **A step with refined events**: the source emits `eX`, the target's only step emits `eY`, and
+`eX` is refined by `eY` under every injection the relation allows (a frozen value passed where the
+source passes `poison`, ...). -/
+theorem Config.IsRefinedBy.of_event_step_refined {callerIds ids' : List AllocId} {cX cX' cY' : Config}
+    {stY : MachineState} {eX eY : TraceEvent}
+    (hsub : ∀ a ∈ callerIds, a ∈ ids')
+    (hX : Step cX (some eX) cX')
+    (hY : ∀ ev c', Step (.running stY) ev c' → ev = some eY ∧ c'.erase = cY'.erase)
+    (he : ∀ inj, MemoryInjection.IdOn inj ids' → TraceEvent.IsRefinedBy inj eX eY)
+    (h : Config.IsRefinedBy ids' cX' cY') :
+    Config.IsRefinedBy callerIds cX (.running stY) := by
+  have liftAb : ∀ t, Config.AbortsBefore ids' cX' t → Config.AbortsBefore callerIds cX (eY :: t) := by
+    rintro t ⟨trX, p, q, inj, rfl, hid, hab, hr⟩
+    exact ⟨eX :: trX, eY :: p, q, inj, rfl, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using AbortsAfter.of_step hX hab,
+      ⟨he inj hid, hr⟩⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro t hab
+    obtain ⟨ev, c', t', hs, hab', rfl⟩ := hab.running_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases AbortsAfter.of_erase hce hab' with h1 | h1
+    · simpa using liftAb t' (h.1 t' h1)
+    · simpa using (liftAb [] (h.1 [] h1)).append t'
+  · intro t r m hT
+    cases hT with
+    | step hs hrest =>
+      obtain ⟨rfl, hce⟩ := hY _ _ hs
+      rcases h.2.1 _ r m (Terminates.of_erase hce hrest) with
+        ⟨trX, rX, mX, inj, hid, hTX, htr, hv, hm⟩ | hab
+      · left
+        exact ⟨eX :: trX, rX, mX, inj, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using StarStep.step hX hTX,
+          ⟨he inj hid, htr⟩, hv, MemoryState.IsRefinedBy.mono_ids hm hsub⟩
+      · right; simpa using liftAb _ hab
+  · intro t hd
+    obtain ⟨ev, c', t', hs, hd', rfl⟩ := hd.running_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases h.2.2.1 t' (DivergesAfter.of_erase hce hd') with ⟨trX, inj, hid, hdX, htr⟩ | hab
+    · left
+      exact ⟨eX :: trX, inj, MemoryInjection.IdOn.mono_ids hid hsub, by simpa using DivergesAfter.of_step hX hdX,
+        ⟨he inj hid, htr⟩⟩
+    · right; simpa using liftAb t' hab
+  · intro T hr
+    obtain ⟨ev, c', hs, hcase⟩ := hr.step_inv
+    obtain ⟨rfl, hce⟩ := hY ev c' hs
+    rcases hcase with ⟨h0, _⟩ | ⟨hT0, hr'⟩
+    · cases h0
+    · have hT0' : T 0 = eY := (Option.some.inj hT0).symm
+      rcases h.2.2.2 _ (Reacts.of_erase hce hr') with ⟨TX, hrX, hst⟩ | ⟨n, hab⟩
+      · left
+        refine ⟨streamCons eX TX, Reacts.of_step_event hX hrX, ?_⟩
+        intro n
+        cases n with
+        | zero => exact ⟨.id, MemoryInjection.id_idOn _, trivial⟩
+        | succ n =>
+          obtain ⟨inj, hid, htr⟩ := hst n
+          refine ⟨inj, MemoryInjection.IdOn.mono_ids hid hsub, ?_⟩
+          rw [streamTake_succ, streamTake_succ, hT0']
+          exact ⟨he inj hid, htr⟩
+      · right
+        refine ⟨n + 1, ?_⟩
+        rw [streamTake_succ, hT0']
+        exact liftAb _ hab
+
+/-- The same with both steps by the interpreter (the source's under the default oracle; the
+target's only step, choice-free): the events may differ, the source's refined by the target's,
+and the objects the source's event exposes join the caller's for the rest. -/
+theorem Config.IsRefinedBy.of_exec_event_refined {callerIds : List AllocId}
+    {stX stY : MachineState} {eX eY : TraceEvent}
+    (hwf : Config.WellFormed (.running stX))
+    (hevX : (execStep default (.running stX)).1 = some eX)
+    (hcf : (Config.running stY).nextChoiceFree = true)
+    (hdet : ∀ o, ((execStep o (.running stY)).1, (execStep o (.running stY)).2.1) =
+      ((execStep default (.running stY)).1, (execStep default (.running stY)).2.1))
+    (hevY : (execStep default (.running stY)).1 = some eY)
+    (he : ∀ inj, MemoryInjection.IdOn inj (callerIds ++ eX.ptrIds) → TraceEvent.IsRefinedBy inj eX eY)
+    (h : Config.WellFormed (execStep default (.running stX)).2.1 →
+      Config.IsRefinedBy (callerIds ++ eX.ptrIds) (execStep default (.running stX)).2.1
+      (execStep default (.running stY)).2.1) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  have hs := execStep_sound (o := default) (ev := (execStep default (.running stX)).1)
+    (c' := (execStep default (.running stX)).2.1) (o' := (execStep default (.running stX)).2.2) hwf rfl
+  have hwf' := Step.preserves_wf hwf hs
+  rw [hevX] at hs
+  refine Config.IsRefinedBy.of_event_step_refined (fun a ha => List.mem_append_left _ ha) hs
+    (fun ev c' hsY => ?_) he (h hwf')
+  obtain ⟨o, hev', hce⟩ := Step.exec_complete hcf hsY
+  obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
+  rw [h1] at hev'
+  rw [h2] at hce
+  exact ⟨by rw [← hev']; exact hevY, hce.symm⟩
+
 /-! ### Accesses through address 0
 
 No object of a well-formed memory contains address 0 (`MemoryState.verifyMemAccess_addr_zero`),

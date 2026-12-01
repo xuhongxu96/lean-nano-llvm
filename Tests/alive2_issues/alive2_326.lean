@@ -13,11 +13,13 @@ open LeanNanoLlvm Semantics Refinement
 
 /-- The issue's counterexample needs an argument that is partly `undef` (`%b` with only its low bit
 defined). Arguments in our relation are values or `poison` (as in Alive2 with
-`--disable-undef-input`): there, `@tgt` refines `@src` (the claim is reversed). Not yet decided
-(`llvm_refine`): `sdiv`/`srem` with a frozen operand over symbolic values (`bv_decide` is not used
-in tests). -/
-def alive2_326_claim : Prop :=
-  ll_refines% "define void @src(i8 %a, i8 %b) {
+`--disable-undef-input`), and there `@tgt` refines `@src`: where `%a` is `poison`, `@src` passes
+`poison` to `@foo` and `@tgt` a frozen value, which a callee (a monotone environment,
+`ExtEnv.Monotone`) cannot tell apart from it; otherwise `a - sdiv a b * b = srem a b`
+(`BitVec.sub_sdiv_mul_eq_srem`), and `@tgt`'s overflow (`%a.fr = INT_MIN`, `%b = -1`) is
+`@src`'s too (a `poison` dividend with `-1` is UB). -/
+theorem alive2_326 :
+    ll_refines% "define void @src(i8 %a, i8 %b) {
   %rem = srem i8 %a, %b
   %div = sdiv i8 %a, %b
   call void @foo(i8 %rem, i8 %div)
@@ -33,6 +35,7 @@ define void @tgt(i8 %a, i8 %b) {
   ret void
 }
 declare void @foo(i8, i8)
-"
+" := by
+  llvm_refine
 
 end LeanNanoLlvm.Tests.Alive2Issues

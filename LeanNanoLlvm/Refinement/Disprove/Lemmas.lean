@@ -129,6 +129,33 @@ theorem Config.IsRefinedBy.not_of_halted_float {callerIds : List AllocId}
   cases pX <;> cases pY <;> simp [RegisterValue.IsRefinedBy, PoisonOr.IsRefinedBy] at hret hnot
   exact hnot hret
 
+/-- A scalar value (an integer, a float, `void`): refined by itself under every injection. -/
+def _root_.LeanNanoLlvm.Semantics.RegisterValue.scalarB : RegisterValue → Bool
+  | .bv .. | .float .. | .void => true
+  | _ => false
+
+theorem RegisterValue.isRefinedBy_self_of_scalarB (inj : MemoryInjection) :
+    ∀ v : RegisterValue, v.scalarB = true → RegisterValue.IsRefinedBy inj v v
+  | .bv _ x, _ => by cases x using PoisonOr.casesOn' <;> simp [RegisterValue.IsRefinedBy]
+  | .float _ x, _ => by cases x using PoisonOr.casesOn' <;> simp [RegisterValue.IsRefinedBy]
+  | .void, _ => trivial
+  | .byte .., h | .ptr .., h | .vector .., h | .array .., h | .struct .., h => by
+    simp [RegisterValue.scalarB] at h
+
+/-- A counterexample's environment (`ExtEnv.ofResults`) with scalar results is monotone: what it
+returns depends on how many calls were made only. -/
+theorem ExtEnv.ofResults_monotone (rs : List RegisterValue) (h : rs.all RegisterValue.scalarB = true) :
+    (ExtEnv.ofResults rs).Monotone := by
+  refine ⟨fun inj hX hY hh => ?_, fun _ _ _ _ => trivial⟩
+  simp only [ExtEnv.ofResults]
+  rw [hh.length_eq]
+  apply RegisterValue.isRefinedBy_self_of_scalarB
+  rw [List.all_eq_true] at h
+  rw [List.getD_eq_getElem?_getD]
+  cases hg : rs[hY.length - 1]? with
+  | none => rfl
+  | some r => exact h r (List.mem_of_getElem? hg)
+
 /-- Refute `x ⊒ y` by exhibiting a single well-formed concrete argument list on empty memory. -/
 theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
     (args : List RegisterValue)
@@ -138,20 +165,21 @@ theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
       (initCallConfig .modern .default64LE {} ∅ ∅ y args)) :
     ¬ (x ⊒ y) := by
   intro h
-  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs)
+  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs ExtEnv.default_monotone)
 
 /-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by a witness: a well-formed initial
-memory (the empty one, or a module's globals, `moduleMem`), an external environment and a
-well-formed argument list. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
+memory (the empty one, or a module's globals, `moduleMem`), a monotone external environment and
+a well-formed argument list. `x ⊒ y` and `x ⊒[cfg] y` are instances. -/
 theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST.Definition}
     {ext : ExtEnv} {initMem : MemoryState} (hwf : initMem.WellFormed) (args : List RegisterValue)
     (hargs : Semantics.Definition.ArgValuesWellFormed env.cfg.vscale x args)
+    (hmono : ext.Monotone)
     (hnot : ¬ Config.IsRefinedBy initMem.allocIds
       (initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext)
       (initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext)) :
     ¬ Definition.IsRefinedByIn env x y := by
   intro h
-  exact hnot (h.2 initMem args ext hwf hargs)
+  exact hnot (h.2 initMem args ext hwf hargs hmono)
 
 /-- `sdiv`/`udiv`/`srem`/`urem` division-by-zero or signed overflow immediately aborts. -/
 theorem Step.intBinaryOp_ub_canAbort {st frame callers iid op ty e1 e2 rest v1 v2 msg}

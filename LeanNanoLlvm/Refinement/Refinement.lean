@@ -775,7 +775,8 @@ Full behavioral small-step semantic refinement on LLVM definitions in a `Refinem
 
 Source `x` is refined by target `y` in `env` iff:
 - `x` and `y` have compatible function signatures (`Definition.SignatureCompatible x y`), and
-- For every well-formed initial caller memory `initMem` and well-formed argument list `args`:
+- For every well-formed initial caller memory `initMem`, well-formed argument list `args` and
+  monotone external environment `ext` (`ExtEnv.Monotone`):
   `Config.IsRefinedBy initMem.allocIds cX cY`, where `cX` and `cY` are the initial call
   configurations of `x` and `y` in `(env.cfg, env.dl, initMem, env.fns, env.decls)`.
 -/
@@ -784,7 +785,9 @@ def Definition.IsRefinedByIn (env : RefinementEnv) (x y : AST.Definition) : Prop
   ∀ (initMem : MemoryState) (args : List RegisterValue) (ext : ExtEnv),
     MemoryState.WellFormed initMem →
     Semantics.Definition.ArgValuesWellFormed env.cfg.vscale x args →
-    -- both run against the same external environment (`SemanticsConfig.extCalls`)
+    -- both run against the same external environment (`SemanticsConfig.extCalls`), one that
+    -- behaves like a function (`ExtEnv.Monotone`)
+    ext.Monotone →
     let cX := initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext
     let cY := initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext
     Config.IsRefinedBy initMem.allocIds cX cY
@@ -810,7 +813,7 @@ instance : Refinement AST.Definition where
 /-- Reflexivity holds for every LLVM definition in any `RefinementEnv`. -/
 theorem Definition.IsRefinedByIn.refl (env : RefinementEnv) (d : AST.Definition) :
     Definition.IsRefinedByIn env d d :=
-  ⟨rfl, fun initMem _ _ _ _ => Config.IsRefinedBy.refl initMem.allocIds _⟩
+  ⟨rfl, fun initMem _ _ _ _ _ => Config.IsRefinedBy.refl initMem.allocIds _⟩
 
 theorem Definition.IsRefinedByWith.refl (cfg : SemanticsConfig)
     (dl : AST.DataLayout := .default64LE) (d : AST.Definition) :
@@ -830,10 +833,10 @@ theorem Definition.IsRefinedByIn.trans {env : RefinementEnv}
   obtain ⟨hsigXY, hbehXY⟩ := hxy
   obtain ⟨hsigYZ, hbehYZ⟩ := hyz
   refine ⟨hsigXY.trans hsigYZ, ?_⟩
-  intro initMem args ext hwfMem hargsX
+  intro initMem args ext hwfMem hargsX hmono
   have hargsY := argValuesWellFormed_of_signatureCompatible hsigXY hargsX
-  exact Config.IsRefinedBy.trans (hbehXY initMem args ext hwfMem hargsX)
-    (hbehYZ initMem args ext hwfMem hargsY)
+  exact Config.IsRefinedBy.trans (hbehXY initMem args ext hwfMem hargsX hmono)
+    (hbehYZ initMem args ext hwfMem hargsY hmono)
 
 theorem Definition.IsRefinedByWith.trans {cfg : SemanticsConfig} {dl : AST.DataLayout}
     {x y z : AST.Definition}
