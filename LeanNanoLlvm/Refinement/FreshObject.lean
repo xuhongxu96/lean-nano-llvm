@@ -1016,4 +1016,330 @@ theorem loadValueChecks_nil (dl : DataLayout) (m : MemoryState) (ty : LlvmType)
     loadValueChecks dl m ty rawVal hasUndef false [] = .ok rawVal := by
   simp [loadValueChecks, applyValueAttrsSeq, applyValueAttrsPure]
 
+/-! ### Intrinsic calls of the source alone; external calls with refined events -/
+
+/-- **An intrinsic call of the source alone**, with a given outcome. -/
+theorem Config.IsRefinedBy.of_intrinsic_left {callerIds : List AllocId} {stX : MachineState}
+    {cY : Config} {frame : CallFrame} {callers : List CallFrame} {iid : InstructionId}
+    {rest : Code} {retTy : LlvmRetType} {fmf : FastMathFlags} {calleeExp : Exp}
+    {args : List (LlvmType × Exp × List ValueAttr)} {retAttrs : List ValueAttr}
+    {bundles : List (String × List (LlvmType × Exp))} {isNoRet : Bool} {site : CallSiteInfo}
+    {argVals : List RegisterValue} {m1 m2 m3 m4 : MemoryState} {fid : FunctionId}
+    {o o' : OracleState} {rawRet finalRet : RegisterValue}
+    (hf : stX.frames = frame :: callers)
+    (hc : frame.remainingCode =
+      (iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: rest)
+    (hargs : EvalCallArgs stX.dataLayout stX.config frame.registers
+      (stX.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)))
+    (hcallee : EvalCallee stX.dataLayout stX.config frame.registers m1 calleeExp (.ok (fid, m2)))
+    (hlib : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hintr : evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frame) m2 fid.toString
+      retTy fmf argVals o (stX.allowLibcallsFor fid) (args.map (fun a => a.2.2)) =
+        some (.ok (rawRet, m3, o')))
+    (hbund : EvalAssumeBundles stX.dataLayout stX.config frame.registers m3
+      (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4))
+    (hret : applyRetFMFAndAttrsPure stX.dataLayout m4 retTy fmf retAttrs rawRet = .ok finalRet)
+    (h : Config.IsRefinedBy callerIds
+      (finishCallResult stX frame callers rest iid retTy finalRet (m4.unhide (tailHidden site frame)))
+      cY) :
+    Config.IsRefinedBy callerIds (.running stX) cY :=
+  Config.IsRefinedBy.of_step_left ((Step.instr_iff hf hc).mpr
+    (StepInstr.call_intrinsic_ok hargs hcallee hlib ⟨o, o', hintr⟩ hbund hret)) h
+
+/-- **An intrinsic call of the source alone that is UB**: refined by anything. -/
+theorem Config.IsRefinedBy.of_intrinsic_ub_left {callerIds : List AllocId} {stX : MachineState}
+    {cY : Config} {frame : CallFrame} {callers : List CallFrame} {iid : InstructionId}
+    {rest : Code} {retTy : LlvmRetType} {fmf : FastMathFlags} {calleeExp : Exp}
+    {args : List (LlvmType × Exp × List ValueAttr)} {retAttrs : List ValueAttr}
+    {bundles : List (String × List (LlvmType × Exp))} {isNoRet : Bool} {site : CallSiteInfo}
+    {argVals : List RegisterValue} {m1 m2 : MemoryState} {fid : FunctionId}
+    {o : OracleState} {msg : String}
+    (hf : stX.frames = frame :: callers)
+    (hc : frame.remainingCode =
+      (iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: rest)
+    (hargs : EvalCallArgs stX.dataLayout stX.config frame.registers
+      (stX.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)))
+    (hcallee : EvalCallee stX.dataLayout stX.config frame.registers m1 calleeExp (.ok (fid, m2)))
+    (hlib : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hintr : evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frame) m2 fid.toString
+      retTy fmf argVals o (stX.allowLibcallsFor fid) (args.map (fun a => a.2.2)) =
+        some (.error (.immediateUB msg))) :
+    Config.IsRefinedBy callerIds (.running stX) cY :=
+  Config.IsRefinedBy.of_step_left (cX' := .ub msg) ((Step.instr_iff hf hc).mpr
+    (StepInstr.call_intrinsic_err hargs hcallee hlib ⟨o, hintr⟩)) Config.IsRefinedBy.of_ub_left
+
+/-- **The same external call on both sides, the events refined** (not necessarily equal: e.g. a
+`nocapture` argument's view on the source a part of the target's). Otherwise as
+`of_extcall_both_gen`; the successors are related with the objects the source's event exposes
+joining the caller's. -/
+theorem Config.IsRefinedBy.of_extcall_both_refined {callerIds : List AllocId}
+    {stX stY : MachineState}
+    {frameX frameY : CallFrame} {callersX callersY : List CallFrame} {iidX iidY : InstructionId}
+    {restX restY : Code} {retTy : LlvmRetType} {fmf : FastMathFlags} {calleeExp : Exp}
+    {argsX argsY : List (LlvmType × Exp × List ValueAttr)} {retAttrs : List ValueAttr}
+    {bundles : List (String × List (LlvmType × Exp))} {isNoRet : Bool} {site : CallSiteInfo}
+    {fid : FunctionId} {argValsX argValsY : List RegisterValue} {eX eY : TraceEvent}
+    (hfX : stX.frames = frameX :: callersX)
+    (hcX : frameX.remainingCode =
+      (iidX, .call retTy fmf calleeExp argsX retAttrs bundles isNoRet site) :: restX)
+    (hfY : stY.frames = frameY :: callersY)
+    (hcY : frameY.remainingCode =
+      (iidY, .call retTy fmf calleeExp argsY retAttrs bundles isNoRet site) :: restY)
+    (hargsX : EvalCallArgs stX.dataLayout stX.config frameX.registers
+      (stX.memory.hide (tailHidden site frameX)) argsX
+      (.ok (argValsX, stX.memory.hide (tailHidden site frameX))))
+    (hargsY : ∀ r, EvalCallArgs stY.dataLayout stY.config frameY.registers
+      (stY.memory.hide (tailHidden site frameY)) argsY r →
+      r = .ok (argValsY, stY.memory.hide (tailHidden site frameY)))
+    (hcalleeX : ∀ m, EvalCallee stX.dataLayout stX.config frameX.registers m calleeExp (.ok (fid, m)))
+    (hcalleeY : ∀ m r, EvalCallee stY.dataLayout stY.config frameY.registers m calleeExp r →
+      r = .ok (fid, m))
+    (hlibX : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hlibY : (stY.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hintrX : ∀ m argVals o, evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frameX)
+      m fid.toString retTy fmf argVals o (stX.allowLibcallsFor fid) (argsX.map (fun a => a.2.2)) = none)
+    (hintrY : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout (frameDenormalCfg stY frameY)
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (argsY.map (fun a => a.2.2)) = none)
+    (hfunX : stX.functions.get? fid = none) (hfunY : stY.functions.get? fid = none)
+    (hspecY : ∀ m argVals, specLoadOracleCall? stY m fid.toString argVals = none)
+    (hevX : externalCallEvent stX fid retTy argValsX site.fnTy?
+        (stX.memory.hide (tailHidden site frameX)) (argsX.map (fun a => a.2.2)) = some eX)
+    (hevY : externalCallEvent stY fid retTy argValsY site.fnTy?
+        (stY.memory.hide (tailHidden site frameY)) (argsY.map (fun a => a.2.2)) = some eY)
+    (he : ∀ inj, MemoryInjection.IdOn inj (callerIds ++ eX.ptrIds) → TraceEvent.IsRefinedBy inj eX eY)
+    (h : Config.IsRefinedBy (callerIds ++ eX.ptrIds)
+        (externalCallStep stX frameX callersX iidX restX fid retTy argValsX site.fnTy?
+          (stX.memory.hide (tailHidden site frameX)) (argsX.map (fun a => a.2.2)) fmf retAttrs
+          site.noWrites).2
+        (externalCallStep stY frameY callersY iidY restY fid retTy argValsY site.fnTy?
+          (stY.memory.hide (tailHidden site frameY)) (argsY.map (fun a => a.2.2)) fmf retAttrs
+          site.noWrites).2) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall_ev
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  have stepX : ∀ {e c}, StepInstr stX frameX callersX iidX restX
+      (.call retTy fmf calleeExp argsX retAttrs bundles isNoRet site) e c → Step (.running stX) e c :=
+    fun hX => (Step.instr_iff hfX hcX).mpr hX
+  cases hs with
+  | call_args_err ha => cases hargsY _ ha
+  | call_callee_err ha hc => cases hargsY _ ha; cases hcalleeY _ _ hc
+  | call_alloc_ok ha hc hl => cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hlibY] at hl; cases hl
+  | call_alloc_retattr_err ha hc hl =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hlibY] at hl; cases hl
+  | call_alloc_err ha hc hl => cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hlibY] at hl; cases hl
+  | call_intrinsic_ok ha hc _ hi =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintrY] at hi; cases hi
+  | call_intrinsic_bundle_err ha hc _ hi =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintrY] at hi; cases hi
+  | call_intrinsic_retattr_err ha hc _ hi =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintrY] at hi; cases hi
+  | call_intrinsic_err ha hc _ hi =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; obtain ⟨o, hi⟩ := hi; rw [hintrY] at hi; cases hi
+  | call_user_ok ha hc _ _ hu => cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hfunY] at hu; cases hu
+  | call_user_entry_err ha hc _ _ hu =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hfunY] at hu; cases hu
+  | call_user_overflow ha hc _ _ hu =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hfunY] at hu; cases hu
+  | call_spec_oracle_ok ha hc _ hsp =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hspecY] at hsp; cases hsp
+  | call_spec_oracle_entry_err ha hc _ hsp =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hspecY] at hsp; cases hsp
+  | call_spec_oracle_overflow ha hc _ hsp =>
+    cases hargsY _ ha; cases hcalleeY _ _ hc; rw [hspecY] at hsp; cases hsp
+  | call_external_err ha hc _ _ _ =>
+    cases hargsY _ ha
+    cases hcalleeY _ _ hc
+    have hX := stepX (StepInstr.call_external_err hargsX (hcalleeX _) hlibX (fun o => hintrX _ _ o)
+      hfunX)
+    rw [externalCallStep_fst, hevX] at hX
+    rw [externalCallStep_fst, hevY]
+    exact .inr ⟨eX, eY, _, _, rfl, hX, fun a ha => List.mem_append_left _ ha, he, h⟩
+
+/-! ### Views of `nocapture` arguments -/
+
+theorem verify_ok_bounds {m : MemoryState} {p : Pointer} {size A : Nat} {isStore : Bool}
+    {mo : MemoryObject} {off : Nat} (h : m.verifyMemAccess p size A isStore = .ok (mo, off)) :
+    m.resolveObject? p = some mo ∧ mo.baseAddr ≤ p.addr.toNat ∧ size ≤ mo.size ∧
+      off = p.addr.toNat - mo.baseAddr ∧ off ≤ mo.size - size := by
+  unfold MemoryState.verifyMemAccess at h
+  cases hr : m.resolveObject? p with
+  | none => rw [hr] at h; cases h
+  | some mo0 =>
+    rw [hr] at h
+    simp only at h
+    by_cases c1 : m.isInaccessible mo0.allocId = true
+    · simp only [c1, if_true] at h; cases h
+    by_cases c2 : (if isStore = true then mo0.state != MemoryObjectState.alive
+        else mo0.state == MemoryObjectState.freed) = true
+    · simp only [c1, c2, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c3 : (isStore && mo0.isConstant) = true
+    · simp only [c1, c2, c3, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c4 : (p.addr.toNat % max 1 A != 0) = true
+    · simp only [c1, c2, c3, c4, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c5 : (decide (size > mo0.size) || decide (p.addr.toNat < mo0.baseAddr)) = true
+    · simp only [c1, c2, c3, c4, c5, if_true, Bool.false_eq_true, if_false] at h; cases h
+    by_cases c6 : p.addr.toNat - mo0.baseAddr > mo0.size - size
+    · simp only [c1, c2, c3, c4, c5, c6, if_true, Bool.false_eq_true, if_false] at h; cases h
+    simp only [c1, c2, c3, c4, c5, c6, Bool.false_eq_true, if_false, Except.ok.injEq,
+      Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_lt] at c5
+    simp only [gt_iff_lt, Nat.not_lt] at c6
+    exact ⟨rfl, c5.2, c5.1, rfl, c6⟩
+
+/-- The view of a pointer into an object at offset `off`. -/
+theorem argViewOf_eq {mem : MemoryState} {as : Nat} {p : Pointer} {mo : MemoryObject}
+    (hr : mem.resolveObject? p = some mo) (hb : mo.baseAddr ≤ p.addr.toNat)
+    (hle : p.addr.toNat ≤ mo.baseAddr + mo.size) :
+    argViewOf mem (.ptr as (.value p)) =
+      { before := (List.range (p.addr.toNat - mo.baseAddr)).map fun j =>
+          mo.bytes.getD (p.addr.toNat - mo.baseAddr - 1 - j) MemByte.poison
+        after := (List.range (mo.size - (p.addr.toNat - mo.baseAddr))).map fun j =>
+          mo.bytes.getD (p.addr.toNat - mo.baseAddr + j) MemByte.poison } := by
+  simp only [argViewOf, hr, hb, hle, and_self, ↓reduceIte]
+
+theorem MemByte.isRefinedBy_poison_left (inj : MemoryInjection) (b : MemByte) :
+    MemByte.IsRefinedBy inj MemByte.poison b := by
+  intro i _
+  have : MemByte.poison.getBit i = .poison := by
+    unfold MemByte.getBit MemByte.poison; split <;> rfl
+  rw [this]; trivial
+
+/-- What the overwriting loop leaves at each index. -/
+theorem writeObjectBytes.go_getD (off : Nat) (bs : Array MemByte) :
+    ∀ (rem i : Nat) (arr : Array MemByte) (k : Nat), k < arr.size →
+      (MemoryState.writeObjectBytes.go off bs i rem arr).getD k MemByte.poison =
+        if off + i ≤ k ∧ k < off + i + rem then bs.getD (k - off) MemByte.poison
+        else arr.getD k MemByte.poison
+  | 0, i, arr, k, _ => by
+    simp only [MemoryState.writeObjectBytes.go, Nat.add_zero]
+    rw [if_neg (by omega)]
+  | rem + 1, i, arr, k, hk => by
+    simp only [MemoryState.writeObjectBytes.go]
+    have hsz : (if h : off + i < arr.size then arr.set (off + i) (bs.getD i MemByte.poison) h else arr).size =
+        arr.size := by split <;> simp
+    rw [writeObjectBytes.go_getD off bs rem (i + 1) _ k (by rw [hsz]; exact hk)]
+    by_cases hki : k = off + i
+    · subst hki
+      rw [if_neg (by omega), if_pos (by omega)]
+      rw [dif_pos hk]
+      simp [Array.getD_eq_getD_getElem?]
+    · by_cases hin : off + (i + 1) ≤ k ∧ k < off + (i + 1) + rem
+      · rw [if_pos hin, if_pos (by omega)]
+      · rw [if_neg hin, if_neg (by omega)]
+        split
+        · simp only [Array.getD_eq_getD_getElem?]
+          have hne : off + i ≠ k := fun h => hki h.symm
+          rw [Array.getElem?_set_ne _ hne]
+          rw [Array.getElem?_eq_getElem hk]; rfl
+        · rfl
+
+theorem findExposed_get {mem : MemoryState} (gen : Nat) (known? : Option AllocId) (addr : Nat) :
+    ∀ (l : List (AllocId × Nat)) (mo : MemoryObject),
+      MemoryState.resolveObject?.findExposed mem gen known? addr l = some mo →
+      ∃ id, mem.objects.get? id = some mo
+  | [], _, h => by cases h
+  | (id, g) :: l, mo, h => by
+    simp only [MemoryState.resolveObject?.findExposed] at h
+    split at h
+    · split at h
+      · split at h
+        · cases h; exact ⟨id, ‹_›⟩
+        · exact findExposed_get gen known? addr l mo h
+      · exact findExposed_get gen known? addr l mo h
+    · exact findExposed_get gen known? addr l mo h
+
+/-- A resolved object is one of the memory's. -/
+theorem resolveObject?_get {mem : MemoryState} {p : Pointer} {mo : MemoryObject}
+    (hr : mem.resolveObject? p = some mo) : ∃ id, mem.objects.get? id = some mo := by
+  unfold MemoryState.resolveObject? at hr
+  cases hpr : p.prov with
+  | nullary => rw [hpr] at hr; cases hr
+  | concrete c => rw [hpr] at hr; exact ⟨c, hr⟩
+  | wildcard gen known? wid =>
+    rw [hpr] at hr
+    dsimp only at hr
+    split at hr
+    · rename_i fixedId _
+      split at hr
+      · split at hr
+        · rename_i mo' hg
+          split at hr
+          · cases hr; exact ⟨fixedId, hg⟩
+          · cases hr
+        · cases hr
+      · cases hr
+    · exact findExposed_get gen known? _ _ mo hr
+
+/-- The bytes of a view come from the memory's objects (or are `poison`). -/
+theorem argViewOf_bytes_below {n : Nat} {mem : MemoryState} (h : BytesBelow n mem)
+    (v : RegisterValue) :
+    ∀ b ∈ (argViewOf mem v).before ++ (argViewOf mem v).after, b.idsBelowB n = true := by
+  have hget : ∀ (mo : MemoryObject) (p : Pointer), mem.resolveObject? p = some mo →
+      ∀ k, (mo.bytes.getD k MemByte.poison).idsBelowB n = true := by
+    intro mo p hr k
+    have hmo := resolveObject?_get hr
+    obtain ⟨id, hg⟩ := hmo
+    simp only [Array.getD_eq_getD_getElem?]
+    cases hx : mo.bytes[k]? with
+    | none => exact MemByte.idsBelowB_poison n
+    | some b => exact h id mo hg b (Array.mem_of_getElem? hx)
+  intro b hb
+  unfold argViewOf at hb
+  split at hb
+  · split at hb
+    · rename_i mo hr
+      split at hb
+      · simp only [List.mem_append, List.mem_map, List.mem_range] at hb
+        rcases hb with ⟨j, -, rfl⟩ | ⟨j, -, rfl⟩ <;> exact hget mo _ hr _
+      · simp at hb
+    · simp at hb
+  · simp at hb
+
+theorem seenViewIds_lt {n : Nat} {mem : MemoryState} (h : BytesBelow n mem) (v : RegisterValue) :
+    ∀ a ∈ Seen.viewIds [some (argViewOf mem v)], a < n := by
+  intro a ha
+  simp only [Seen.viewIds, List.flatMap_cons, List.flatMap_nil, List.append_nil, List.mem_flatMap] at ha
+  obtain ⟨b, hb, ha⟩ := ha
+  exact MemByte.ids_of_idsBelowB (argViewOf_bytes_below h v b hb) a ha
+
+theorem BytesBelow.of_noFutureIdsB {mem : MemoryState} {args : List RegisterValue}
+    (h : mem.noFutureIdsB args = true) : BytesBelow mem.nextAllocId mem :=
+  fun _ _ hg => noFutureIdsB_objects h hg
+
+/-- An allocation's memory: the new object's bytes name nothing (uninitialized, zero or
+`poison`). -/
+theorem BytesBelow.of_allocSpec {n : Nat} {mem : MemoryState} {dl : DataLayout}
+    {cfg : SemanticsConfig} {size align : Nat} {name : String} {as : Nat} {initK : MemInitKind}
+    {kind : MemAllocKind} {isC : Bool} {obj : MemoryObject} {mem' : MemoryState}
+    (h : BytesBelow n mem)
+    (hs : MemoryState.AllocSpec mem dl cfg size align name as initK kind isC obj mem') :
+    BytesBelow n mem' := by
+  intro id mo hg b hb
+  rw [hs.mem'_eq] at hg
+  simp only [AssocMap.get?_insert] at hg
+  split at hg
+  · cases hg
+    rw [hs.bytes_eq] at hb
+    obtain ⟨-, rfl⟩ := Array.mem_replicate.mp hb
+    have hz : MemByte.zero.idsBelowB n = true := rfl
+    have hp : MemByte.poison.idsBelowB n = true := rfl
+    have hu : (MemByte.uninitFor cfg).idsBelowB n = true := by
+      unfold MemByte.uninitFor; split <;> rfl
+    cases initK <;> assumption
+  · exact h id mo hg b hb
+
+/-- A write into the extra object of the source alone keeps the relation. -/
+theorem ExtraObj.write_k {k : AllocId} {mX mY : MemoryState} (h : ExtraObj k mX mY)
+    (o : Nat) (bs : Array MemByte) : ExtraObj k (mX.writeObjectBytes k o bs) mY := by
+  obtain ⟨hx1, hx2, hx3, hx4, hx5⟩ := writeObjectBytes_fields mX k o bs
+  refine ⟨fun id hid => ?_, h.get_k, h.allocId_ne, ?_, h.exposed_ne, ?_, h.wres_ne, ?_, ?_, ?_⟩
+  · rw [MemoryState.objects_get?_writeObjectBytes_ne _ _ _ _ (Ne.symm hid), h.get_ne id hid]
+  · rw [hx1]; exact h.exposed
+  · rw [hx2]; exact h.wres
+  · rw [hx3]; exact h.globals
+  · rw [hx4]; exact h.funcs
+  · rw [hx5]; exact h.inacc
+
 end LeanNanoLlvm.Refinement
