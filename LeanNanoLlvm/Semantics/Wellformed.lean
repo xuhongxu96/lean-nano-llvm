@@ -397,9 +397,25 @@ end
 -- argument well-formedness instantiates the signature's scalable types (`llvm_wf`)
 attribute [simp_wellform] AST.LlvmType.atVScale AST.LlvmType.atVScaleList AST.LlvmRetType.atVScale
 
+mutual
+/-- Every pointer a value holds has the data layout's width for its address space (a pointer of
+address space `as` is `dl.getPointerSizeInBits as` bits wide). -/
+def RegisterValue.ptrWidthsOkB (dl : AST.DataLayout) : RegisterValue → Bool
+  | .ptr as (.value p) => p.addrWidth == dl.getPointerSizeInBits as
+  | .vector _ es => RegisterValue.ptrWidthsOkListB dl es
+  | .array _ es => RegisterValue.ptrWidthsOkListB dl es
+  | .struct _ _ es => RegisterValue.ptrWidthsOkListB dl es
+  | _ => true
+
+def RegisterValue.ptrWidthsOkListB (dl : AST.DataLayout) : List RegisterValue → Bool
+  | [] => true
+  | v :: vs => RegisterValue.ptrWidthsOkB dl v && RegisterValue.ptrWidthsOkListB dl vs
+end
+
 /-- `argVals` are well-formed arguments of `defn` on a machine with `vscale`: values of its
 parameter types, with scalable vectors instantiated (`LlvmType.atVScale`). -/
 @[simp_wellform]
+
 def Definition.ArgValuesWellFormed (vscale : Nat) (defn : AST.Definition)
     (argVals : List RegisterValue) : Prop :=
   match defn.prototype.type.atVScale vscale with

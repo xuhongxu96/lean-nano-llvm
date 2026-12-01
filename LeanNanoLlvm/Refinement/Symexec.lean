@@ -200,8 +200,10 @@ elab "llvm_intro" : tactic => do
   let hargsId := mkIdent `hargs
   let extId := mkIdent `ext
   let hmonoId := mkIdent `hmono
+  let hptrwId := mkIdent `hptrw
   evalStep (← `(tactic|
-    intro $initMemId:ident $argsId:ident $extId:ident $hwfMemId:ident $hargsId:ident $hmonoId:ident))
+    intro $initMemId:ident $argsId:ident $extId:ident $hwfMemId:ident $hargsId:ident $hmonoId:ident
+      $hptrwId:ident))
   for nm in defNames do
     let id := mkIdent nm
     try evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)) catch _ => pure ()
@@ -314,8 +316,62 @@ macro "llvm_simp_after_step" : tactic => `(tactic| (
         Bool.or_self, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte,
         beq_self_eq_true, Config.ofError]))
 
+/-- Definitional normalization of the goal: projections of structure literals
+(`{ frames := ..., dataLayout := dl }.dataLayout` ↦ `dl`) and `match`es on constructors, also
+where `simp` cannot rewrite (a dependent position: a `getelementptr` index's width, ...). -/
+private def normalizeProjMatch : TacticM Unit := do
+  let g ← getMainGoal
+  g.withContext do
+    let ty ← instantiateMVars (← g.getType)
+    let ty' ← Lean.Meta.transform ty (post := fun e => do
+      if e.hasLooseBVars then return .continue
+      if let some e' ← Lean.Meta.reduceProj? e.getAppFn then
+        return .visit (mkAppN e' e.getAppArgs)
+      if let some fn := e.getAppFn.constName? then
+        if let some info ← getProjectionFnInfo? fn then
+          -- a structure literal's field (not a type class's: `-1` stays `-1`)
+          let structArg := e.getAppArgs.getD info.numParams (mkConst ``Unit)
+          let env ← getEnv
+          let isLit := structArg.getAppFn.constName?.any fun n => (env.find? n).any (·.isCtor)
+          if !info.fromClass && isLit then
+            if let some e' ← withTransparency .default <| unfoldDefinition? e then
+              if let some e'' ← Lean.Meta.reduceProj? e'.getAppFn then
+                return .visit (mkAppN e'' e'.getAppArgs)
+        if Lean.Meta.isMatcherCore (← getEnv) fn then
+          -- the discriminants evaluated (default transparency: `scalarType ty`, ...) first
+          let e ← match ← getMatcherInfo? fn with
+            | some info =>
+              let args := e.getAppArgs
+              let mut args' := args
+              for i in [info.getFirstDiscrPos : info.getFirstDiscrPos + info.numDiscrs] do
+                if h : i < args'.size then
+                  let d := args'[i]
+                  unless d.hasLooseBVars do
+                    let d' ← withTransparency .default <| whnf d
+                    let env ← getEnv
+                    let isCtor := (d'.getAppFn.constName?.any fun n =>
+                        (env.find? n).any (·.isCtor))
+                    if isCtor then
+                      args' := args'.set i d'
+              pure (mkAppN e.getAppFn args')
+            | none => pure e
+          match ← Lean.Meta.reduceMatcher? e with
+          | ReduceMatcherResult.reduced e' => return .visit e'
+          | _ => pure ()
+      return .continue)
+    if ty' != ty then
+      replaceMainGoal [← g.replaceTargetDefEq ty']
+
+/-- `llvm_defeq_norm`: `normalizeProjMatch` as a tactic. -/
+elab "llvm_defeq_norm" : tactic => normalizeProjMatch
+
 /-- Simplify a `Config.IsRefinedBy` goal immediately after taking a symbolic step. -/
 private def simpAfterStep : TacticM Unit := do
+  try normalizeProjMatch catch e =>
+    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+      let h ← IO.FS.Handle.mk f .append
+      h.putStrLn s!"{← IO.monoMsNow}   normalizeProjMatch failed: {(← e.toMessageData.toString).take 300}"
+      h.flush
   -- `match`es on values that became constructors (after a split) and projections of literal
   -- structures (`{ frames := ..., dataLayout := dl }.dataLayout`), definitionally
   try evalStep (← `(tactic| dsimp only)) catch _ => pure ()
@@ -1349,9 +1405,12 @@ private def trySplitIte : TacticM Bool := do
         let h ← IO.FS.Handle.mk f .append
         h.putStrLn s!"{← IO.monoMsNow}   split ite on {← withMainContext do pure ((← ppExpr condExpr).pretty.take 200)}"
         h.flush
-      let hName := mkIdent ((← getMainDecl).lctx.getUnusedName `h_ite_sym)
-      let condStx ← withMainContext (Lean.PrettyPrinter.delab condExpr)
-      evalStep (← `(tactic| by_cases $hName:ident : $condStx))
+      let hNm := (← getMainDecl).lctx.getUnusedName `h_ite_sym
+      let hName := mkIdent hNm
+      -- split on the condition itself (not its pretty-printed syntax, which may not elaborate
+      -- back: structure literals, ...)
+      let (bp, bn) ← (← getMainGoal).byCases condExpr hNm
+      setGoals [bp.mvarId, bn.mvarId]
       let gs ← getGoals
       let mut out : List MVarId := []
       for sg in gs do
@@ -1596,7 +1655,9 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
   if isStep actX && isStep actY && (← stepByExec "event-refined") then return true
   if isStep actX || isStep actY then
     if ← trySplitOnePoisonOr then return true
-    return ← trySplitStoredBit1
+    if ← trySplitStoredBit1 then return true
+    -- a value stored as an `if` (a `getelementptr`'s overflow checks, ...) that the step needs
+    return ← trySplitIte
   return false
 
 /-- Evaluate the closed data layout and configuration of a refinement environment

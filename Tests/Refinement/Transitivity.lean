@@ -26,7 +26,7 @@ theorem undef_mul2_refines_poison_via_trans :
     poisonDef ⊒[SemanticsConfig.withUndef] undefMul2Def8 := by
   have hAddRefPoison : poisonDef ⊒[SemanticsConfig.withUndef] undefAddDef8 := by
     refine ⟨rfl, ?_⟩
-    intro initMem args ext _ hargs _hmono
+    intro initMem args ext _ hargs _hmono _hptrw
     cases args with
     | cons _ _ => llvm_wf [poisonDef] at hargs
     | nil =>

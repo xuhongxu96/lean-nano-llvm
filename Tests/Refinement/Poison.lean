@@ -50,7 +50,7 @@ theorem poison_is_refined_by_zero : poisonDef ⊒ zeroDef := by
 theorem zero_is_not_refined_by_poison : ¬ (zeroDef ⊒ poisonDef) := by
   rintro ⟨_, hbeh⟩
   have hinst := hbeh {} [] {} MemoryState.empty_wf
-    (by llvm_wf [zeroDef]) ExtEnv.default_monotone
+    (by llvm_wf [zeroDef]) ExtEnv.default_monotone rfl
   have hZ := det_step_to_halted (zeroDef_det .modern {})
   have hP : Terminates (initCallConfig .modern .default64LE {} ∅ ∅ poisonDef [])
       [] (.bv 8 .poison) {} :=

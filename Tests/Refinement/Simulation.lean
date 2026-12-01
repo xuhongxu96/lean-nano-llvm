@@ -37,7 +37,7 @@ a 2-to-1 `PlusStep` simulation!
 theorem loop_with_add_is_refined_by_tight_loop :
     loopWithAddDef ⊒ tightLoopDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args ext _ hargs _hmono
+  intro initMem args ext _ hargs _hmono _hptrw
   rcases args with _ | ⟨arg, _ | _⟩
   · llvm_wf [loopWithAddDef] at hargs
   · cases arg <;> llvm_wf [loopWithAddDef] at hargs

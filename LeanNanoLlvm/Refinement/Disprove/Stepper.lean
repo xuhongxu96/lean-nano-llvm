@@ -1401,7 +1401,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   let memWfStx ← Term.exprToSyntax memWf
   evalTactic (← `(tactic|
     refine Definition.IsRefinedByIn.not_of_witness (env := $envStx) (ext := $extStx)
-      (initMem := $memStx) $memWfStx $witnessTerm ?_ ?_ ?_))
+      (initMem := $memStx) $memWfStx $witnessTerm ?_ ?_ ?_ ?_))
   -- the environment's fields, so the entry configurations are concrete
   try evalTactic (← `(tactic| simp only [RefinementEnv.default] at *)) catch _ => pure ()
   -- Goal 1: ArgValuesWellFormed
@@ -1416,6 +1416,8 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     first
     | exact ExtEnv.default_monotone
     | exact ExtEnv.ofResults_monotone _ rfl)))
+  -- Goal 3: the witness's pointers are as wide as the layout's
+  focus (evalTactic (← `(tactic| first | rfl | decide)))
   -- Goal 3: ¬ Config.IsRefinedBy ...
   let s0 ← saveState
   -- 1. Certify both sides by execution: the target's behaviour from an interpreter run

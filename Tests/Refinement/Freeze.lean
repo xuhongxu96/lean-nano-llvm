@@ -31,7 +31,7 @@ theorem freeze_poison_refines_poison : poisonDef ⊒ freezePoisonDef := by
 theorem freeze_poison_not_refines_zero : ¬ (zeroDef ⊒ freezePoisonDef) := by
   rintro ⟨_, hbeh⟩
   have hinst := hbeh {} [] {} MemoryState.empty_wf
-    (by llvm_wf [zeroDef]) ExtEnv.default_monotone
+    (by llvm_wf [zeroDef]) ExtEnv.default_monotone rfl
   have hZ := det_step_to_halted (zeroDef_det .modern {})
   have hterm := fun trY vY mY (hT : Terminates _ trY vY mY) =>
     Config.IsRefinedBy.term_of_noAbort hZ.1 hinst hT
