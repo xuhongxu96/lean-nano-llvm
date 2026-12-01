@@ -808,6 +808,61 @@ theorem Config.Avoids.of_load {callerIds : List AllocId} {st : MachineState}
     cases hE _ he
     rw [hacc] at hv; cases hv
 
+/-- An empty list of operands evaluates to `[]`. -/
+theorem EvalExpList.nil_eq {dl : DataLayout} {cfg : SemanticsConfig}
+    {regs : AssocMap Identifier RegisterValue} {mem : MemoryState} :
+    ∀ r, EvalExpList dl cfg regs mem [] r → r = .ok ([], mem) := by
+  intro r hr; cases hr; rfl
+
+/-- A list of operands headed by a leaf evaluates to the leaf's value before the rest's. -/
+theorem EvalExpList.cons_leaf_eq {dl : DataLayout} {cfg : SemanticsConfig}
+    {regs : AssocMap Identifier RegisterValue} {mem : MemoryState} {t : LlvmType} {e : Exp}
+    {rest : List (LlvmType × Exp)} {v : RegisterValue} {vs : List RegisterValue}
+    (h : evalPureLeafExp? dl cfg regs mem t e = some (.ok v))
+    (ht : ∀ r, EvalExpList dl cfg regs mem rest r → r = .ok (vs, mem)) :
+    ∀ r, EvalExpList dl cfg regs mem ((t, e) :: rest) r → r = .ok (v :: vs, mem) := by
+  intro r hr
+  have hE := fun r hr => (EvalExp.leaf_iff h r).mp hr
+  cases hr with
+  | cons_ok he hl => cases hE _ he; cases ht _ hl; rfl
+  | cons_head_err he => cases hE _ he
+  | cons_tail_err he hl => cases hE _ he; cases ht _ hl
+
+/-- **`getelementptr` in a source that avoids a target behaviour**: the base and indices evaluate
+(leaves) to `baseVal` and `idxVals`, the address computation gives `res`, and the successor avoids
+`b`. -/
+theorem Config.Avoids.of_gep {callerIds : List AllocId} {st : MachineState}
+    {frame : CallFrame} {callers : List CallFrame} {iid : InstructionId} {rest : Code}
+    {flags : GEPFlags} {baseTy ptrTy : LlvmType} {ptrExp : Exp} {idxs : List (LlvmType × Exp)}
+    {baseVal : RegisterValue} {idxVals : List RegisterValue} {res : RegisterValue}
+    {b : TargetBehaviour}
+    (hf : st.frames = frame :: callers)
+    (hc : frame.remainingCode = (iid, .getelementptr flags baseTy ptrTy ptrExp idxs) :: rest)
+    (hbase : evalPureLeafExp? st.dataLayout st.config frame.registers st.memory ptrTy ptrExp =
+      some (.ok baseVal))
+    (hidx : ∀ r, EvalExpList st.dataLayout st.config frame.registers st.memory idxs r →
+      r = .ok (idxVals, st.memory))
+    (hres : evalGEPValuesPure st.dataLayout st.memory flags baseTy ptrTy baseVal idxVals = .ok res)
+    (h : Config.Avoids callerIds (finishRegInstr st frame callers rest iid res st.memory) b) :
+    Config.Avoids callerIds (.running st) b := by
+  apply Config.Avoids.of_step_forall
+  intro ev c' hs
+  rw [Step.instr_iff hf hc] at hs
+  have hE : ∀ r, EvalExp st.dataLayout st.config frame.registers st.memory ptrTy ptrExp r →
+      r = .ok (baseVal, st.memory) := fun r hr => (EvalExp.leaf_iff hbase r).mp hr
+  cases hs with
+  | gep_ok he hl hv =>
+    cases hE _ he
+    cases hidx _ hl
+    rw [hres] at hv; cases hv
+    exact ⟨rfl, h⟩
+  | gep_base_err he => cases hE _ he
+  | gep_idx_err he hl => cases hE _ he; cases hidx _ hl
+  | gep_eval_err he hl hv =>
+    cases hE _ he
+    cases hidx _ hl
+    rw [hres] at hv; cases hv
+
 /-! ### Accesses through address 0
 
 No object of a well-formed memory contains address 0 (`MemoryState.verifyMemAccess_addr_zero`),
