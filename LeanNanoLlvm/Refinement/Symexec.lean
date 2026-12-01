@@ -1540,6 +1540,35 @@ private def trySplitExtResult : TacticM Bool := do
     restoreState s
     return false
 
+/-- A hypothesis `x = c` (or `c = x`) with `x` a local variable and `c` closed (what a branch or
+`switch` split learned): substitute it, so the steps that depend on `x` evaluate. -/
+private def trySubstClosedEqs : TacticM Bool := do
+  let g ← getMainGoal
+  let hs ← g.withContext do
+    let lctx ← getLCtx
+    let mut out : Array FVarId := #[]
+    for d in lctx do
+      if d.isImplementationDetail then continue
+      let t ← instantiateMVars d.type
+      if t.isAppOfArity ``Eq 3 then
+        let a := t.getArg! 1
+        let b := t.getArg! 2
+        if (a.isFVar && !b.hasFVar && !b.hasMVar) || (b.isFVar && !a.hasFVar && !a.hasMVar) then
+          out := out.push d.fvarId
+    return out
+  if hs.isEmpty then return false
+  let s ← saveState
+  try
+    let mut g := g
+    for h in hs do
+      g ← Lean.Meta.subst g h
+    replaceMainGoal [g]
+    simpAfterStep
+    return true
+  catch _ =>
+    restoreState s
+    return false
+
 /-- The last resorts when no step lemma and no split applies: the generic interpreter step on the
 source, then on the target; failing both, split a symbolic value into poison or a value, which may
 let the interpreter step evaluate next time. -/
@@ -1555,6 +1584,7 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
       if (← instantiateMVars (← getMainTarget)) != before then return true
     else return true
     if ← trySplitExtResult then return true
+  if ← trySubstClosedEqs then return true
   if isStep actX && (← stepByExec "left") then return true
   if isStep actY then
     if ← stepByExec "right" then
