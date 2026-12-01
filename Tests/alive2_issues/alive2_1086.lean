@@ -59,7 +59,7 @@ declare void @f(ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 " := by
   refine Definition.IsRefinedByIn.not_of_witness (initMem := valMem) (ext := {})
-    valMem_wf [valPtr] (by llvm_wf) ExtEnv.default_monotone rfl ?_
+    valMem_wf [valPtr] (by llvm_wf) ExtEnv.default_monotone rfl (by decide +kernel) ?_
   refine Config.IsRefinedBy.not_of_avoids
     (Terminates.of_runCfgO_halted default 40 (initCallConfig_wf valMem_wf _ _ _ _ _ _ _) rfl) ?_
   simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,

@@ -59,7 +59,7 @@ define i1 @tgt() {
 declare void @escape(ptr, ptr)
 " := by
   refine Definition.IsRefinedByIn.not_of_witness (initMem := gapMem) (ext := {})
-    gapMem_wf [] (by llvm_wf) ExtEnv.default_monotone rfl ?_
+    gapMem_wf [] (by llvm_wf) ExtEnv.default_monotone rfl (by decide +kernel) ?_
   refine Config.IsRefinedBy.not_of_avoids
     (Terminates.of_runCfgO_halted default 40 (initCallConfig_wf gapMem_wf _ _ _ _ _ _ _) rfl) ?_
   simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,

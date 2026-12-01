@@ -201,9 +201,10 @@ elab "llvm_intro" : tactic => do
   let extId := mkIdent `ext
   let hmonoId := mkIdent `hmono
   let hptrwId := mkIdent `hptrw
+  let hidsId := mkIdent `hids
   evalStep (← `(tactic|
     intro $initMemId:ident $argsId:ident $extId:ident $hwfMemId:ident $hargsId:ident $hmonoId:ident
-      $hptrwId:ident))
+      $hptrwId:ident $hidsId:ident))
   for nm in defNames do
     let id := mkIdent nm
     try evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)) catch _ => pure ()
@@ -217,6 +218,13 @@ elab "llvm_intro" : tactic => do
   let hargsF ← (← getMainGoal).withContext do
     return ((← getLCtx).findFromUserName? `hargs).map (·.fvarId)
   if let some f := hargsF then destructArgs 4096 f (← IO.mkRef 0)
+  -- no future allocation ids: the arguments' part evaluates for scalar arguments, leaving the
+  -- memory's part (which does not mention the arguments, so they can be reverted)
+  try evalStep (← `(tactic|
+    simp only [MemoryState.noFutureIdsB_cons, RegisterValue.idsBelowListB_cons,
+      RegisterValue.idsBelowListB_nil, RegisterValue.idsBelowB_bv, RegisterValue.idsBelowB_float,
+      RegisterValue.idsBelowB_ptr_poison, Bool.and_true] at $hidsId:ident))
+  catch _ => pure ()
   evalStep (← `(tactic|
     simp only [initCallConfig, mkEntryFrameWithMem, mkEntryFrame, bindFrameArgs, bindFrameArgs.go,
       AST.Definition.atVScale_of_hasScalable_false,

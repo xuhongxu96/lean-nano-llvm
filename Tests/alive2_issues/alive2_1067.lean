@@ -35,7 +35,7 @@ define i8 @tgt() {
 }
 " "tgt") := by
   refine Definition.IsRefinedByIn.not_of_witness (initMem := {}) (ext := {})
-    MemoryState.empty_wf [] (by llvm_wf) ExtEnv.default_monotone rfl ?_
+    MemoryState.empty_wf [] (by llvm_wf) ExtEnv.default_monotone rfl rfl ?_
   apply Config.IsRefinedBy.not_of_avoids (trY := []) (vY := .bv 8 .poison)
   case hY =>
     exact (Terminates.of_runCfgO default 4

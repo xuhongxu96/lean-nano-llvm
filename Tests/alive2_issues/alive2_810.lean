@@ -48,7 +48,7 @@ entry:
 }
 " := by
   refine Definition.IsRefinedByIn.not_of_witness (initMem := topMem) (ext := {})
-    topMem_wf [] (by llvm_wf) ExtEnv.default_monotone rfl ?_
+    topMem_wf [] (by llvm_wf) ExtEnv.default_monotone rfl (by decide +kernel) ?_
   apply Config.IsRefinedBy.not_of_avoids (trY := []) (vY := .bv 1 (.value 0#1))
   case hY =>
     exact (Terminates.of_runCfgO default 4

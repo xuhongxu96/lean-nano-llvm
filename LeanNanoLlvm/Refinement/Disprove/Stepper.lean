@@ -1388,6 +1388,13 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
       pure (mkApp2 (mkConst ``MemoryState.placeGlobals) memExpr psE,
         mkApp3 (mkConst ``MemoryState.placeGlobals_wf) memExpr memWf psE,
         mem.placeGlobals (← evalPlacements psE))
+  -- `nextAllocId` above every allocation id the witness names: a pointer to an object the memory
+  -- lacks is to a dead object, not to a future one (`MemoryState.noFutureIdsB`)
+  let (memExpr, memWf, mem) ← do
+    let args ← evalArgs argsExpr
+    if mem.noFutureIdsB args then pure (memExpr, memWf, mem)
+    else pure (mkApp2 (mkConst ``MemoryState.coverIds) memExpr argsExpr,
+      mkApp3 (mkConst ``MemoryState.coverIds_wf) memExpr memWf argsExpr, mem.coverIds args)
   let w : WitnessCtx := { ext, mem, memWf, hints }
   for e in #[srcExpr, tgtExpr] do
     if let some nm := e.getAppFn.constName? then
@@ -1401,7 +1408,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   let memWfStx ← Term.exprToSyntax memWf
   evalTactic (← `(tactic|
     refine Definition.IsRefinedByIn.not_of_witness (env := $envStx) (ext := $extStx)
-      (initMem := $memStx) $memWfStx $witnessTerm ?_ ?_ ?_ ?_))
+      (initMem := $memStx) $memWfStx $witnessTerm ?_ ?_ ?_ ?_ ?_))
   -- the environment's fields, so the entry configurations are concrete
   try evalTactic (← `(tactic| simp only [RefinementEnv.default] at *)) catch _ => pure ()
   -- Goal 1: ArgValuesWellFormed
@@ -1418,7 +1425,10 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     | exact ExtEnv.ofResults_monotone _ rfl)))
   -- Goal 3: the witness's pointers are as wide as the layout's
   focus (evalTactic (← `(tactic| first | rfl | decide)))
-  -- Goal 3: ¬ Config.IsRefinedBy ...
+  -- Goal 4: the witness names no future allocation (by kernel evaluation: the memory's maps are
+  -- built by well-founded recursion, which `decide`'s evaluation does not unfold)
+  focus (evalTactic (← `(tactic| first | rfl | decide +kernel)))
+  -- Goal 5: ¬ Config.IsRefinedBy ...
   let s0 ← saveState
   -- 1. Certify both sides by execution: the target's behaviour from an interpreter run
   --    (`runSteps_sound`), the source's whole behaviour from a kernel-checked deterministic run

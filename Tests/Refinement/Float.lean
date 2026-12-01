@@ -95,7 +95,7 @@ def faddNnanDef : AST.Definition := [llvm-definition|
 
 theorem fadd_refines_fadd_nnan : faddNnanDef ⊒ faddDef := by
   refine ⟨rfl, ?_⟩
-  intro initMem args ext _ hargs _hmono _hptrw
+  intro initMem args ext _ hargs _hmono _hptrw _hids
   rcases args with _ | ⟨a, _ | ⟨b, _ | _⟩⟩
   · llvm_wf [faddNnanDef] at hargs
   · llvm_wf [faddNnanDef] at hargs

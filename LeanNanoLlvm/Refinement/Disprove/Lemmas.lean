@@ -161,12 +161,13 @@ theorem Definition.IsRefinedBy.not_of_witness {x y : AST.Definition}
     (args : List RegisterValue)
     (hargs : Semantics.Definition.ArgValuesWellFormed SemanticsConfig.modern.vscale x args)
     (hptrw : RegisterValue.ptrWidthsOkListB AST.DataLayout.default64LE args = true)
+    (hids : ({} : MemoryState).noFutureIdsB args = true)
     (hnot : ¬ Config.IsRefinedBy ({} : MemoryState).allocIds
       (initCallConfig .modern .default64LE {} ∅ ∅ x args)
       (initCallConfig .modern .default64LE {} ∅ ∅ y args)) :
     ¬ (x ⊒ y) := by
   intro h
-  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs ExtEnv.default_monotone hptrw)
+  exact hnot (h.2 {} args {} MemoryState.empty_wf hargs ExtEnv.default_monotone hptrw hids)
 
 /-- Refute `x ⊒⟨env⟩ y` (any configuration, layout and module) by a witness: a well-formed initial
 memory (the empty one, or a module's globals, `moduleMem`), a monotone external environment and
@@ -176,12 +177,13 @@ theorem Definition.IsRefinedByIn.not_of_witness {env : RefinementEnv} {x y : AST
     (hargs : Semantics.Definition.ArgValuesWellFormed env.cfg.vscale x args)
     (hmono : ext.Monotone)
     (hptrw : RegisterValue.ptrWidthsOkListB env.dl args = true)
+    (hids : initMem.noFutureIdsB args = true)
     (hnot : ¬ Config.IsRefinedBy initMem.allocIds
       (initCallConfig env.cfg env.dl initMem env.fns env.decls x args ext)
       (initCallConfig env.cfg env.dl initMem env.fns env.decls y args ext)) :
     ¬ Definition.IsRefinedByIn env x y := by
   intro h
-  exact hnot (h.2 initMem args ext hwf hargs hmono hptrw)
+  exact hnot (h.2 initMem args ext hwf hargs hmono hptrw hids)
 
 /-- `sdiv`/`udiv`/`srem`/`urem` division-by-zero or signed overflow immediately aborts. -/
 theorem Step.intBinaryOp_ub_canAbort {st frame callers iid op ty e1 e2 rest v1 v2 msg}

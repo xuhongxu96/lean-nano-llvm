@@ -412,6 +412,127 @@ def RegisterValue.ptrWidthsOkListB (dl : AST.DataLayout) : List RegisterValue �
   | v :: vs => RegisterValue.ptrWidthsOkB dl v && RegisterValue.ptrWidthsOkListB dl vs
 end
 
+/-! ### No provenance of a future allocation
+
+A caller cannot hold a pointer to an object that has not been allocated yet: every allocation id
+its memory and arguments mention is below the memory's `nextAllocId`. (Otherwise the callee's
+next allocation, which takes that id, would be reachable through the caller's pointers.) -/
+
+/-- Every allocation id `p` names is below `n`. -/
+def Provenance.idsBelowB (n : Nat) : Provenance → Bool
+  | .nullary => true
+  | .concrete a => decide (a < n)
+  | .wildcard _ k? _ => k?.all (· < n)
+
+/-- Every allocation id a bit's provenance names is below `n`. -/
+def MemBit.idsBelowB (n : Nat) : MemBit → Bool
+  | .concrete _ (some (p, _)) => p.idsBelowB n
+  | _ => true
+
+/-- Every allocation id a byte's bits name is below `n`. -/
+def MemByte.idsBelowB (n : Nat) (b : MemByte) : Bool :=
+  b.b0.idsBelowB n && b.b1.idsBelowB n && b.b2.idsBelowB n && b.b3.idsBelowB n &&
+  b.b4.idsBelowB n && b.b5.idsBelowB n && b.b6.idsBelowB n && b.b7.idsBelowB n
+
+mutual
+/-- Every allocation id a value's pointers and bytes name is below `n`. -/
+def RegisterValue.idsBelowB (n : Nat) : RegisterValue → Bool
+  | .ptr _ (.value p) => p.prov.idsBelowB n
+  | .byte _ bits => bits.all (MemBit.idsBelowB n)
+  | .vector _ es => RegisterValue.idsBelowListB n es
+  | .array _ es => RegisterValue.idsBelowListB n es
+  | .struct _ _ es => RegisterValue.idsBelowListB n es
+  | _ => true
+
+def RegisterValue.idsBelowListB (n : Nat) : List RegisterValue → Bool
+  | [] => true
+  | v :: vs => RegisterValue.idsBelowB n v && RegisterValue.idsBelowListB n vs
+end
+
+/-- A caller's initial state names no future allocation: every allocation id in `mem` (its
+objects' bytes, exposed provenances, global and function addresses, resolved wildcards) and in
+`args` is below `mem.nextAllocId`. -/
+def MemoryState.noFutureIdsB (mem : MemoryState) (args : List RegisterValue) : Bool :=
+  let n := mem.nextAllocId
+  mem.objects.entries.all (fun e => e.2.bytes.all (MemByte.idsBelowB n)) &&
+  mem.exposedProvenances.all (fun e => decide (e.1 < n)) &&
+  mem.globalAddrs.entries.all (fun e => e.2.prov.idsBelowB n) &&
+  mem.funcAddrs.entries.all (fun e => e.2.prov.idsBelowB n) &&
+  mem.wildcardResolved.entries.all (fun e => decide (e.2 < n)) &&
+  RegisterValue.idsBelowListB n args
+
+/-- The memory's part and the arguments' part, separately (for arguments of known shape, whose
+part evaluates; the memory's part then does not mention them). -/
+theorem MemoryState.noFutureIdsB_cons (mem : MemoryState) (a : RegisterValue)
+    (as : List RegisterValue) :
+    mem.noFutureIdsB (a :: as) =
+      (mem.noFutureIdsB [] && RegisterValue.idsBelowListB mem.nextAllocId (a :: as)) := by
+  simp only [noFutureIdsB, RegisterValue.idsBelowListB, Bool.and_true, Bool.and_assoc]
+
+/-- One more than the largest allocation id `p` names (`0` if none). -/
+def Provenance.idBound : Provenance → Nat
+  | .nullary => 0
+  | .concrete a => a + 1
+  | .wildcard _ k? _ => k?.elim 0 (· + 1)
+
+def MemBit.idBound : MemBit → Nat
+  | .concrete _ (some (p, _)) => p.idBound
+  | _ => 0
+
+def MemByte.idBound (b : MemByte) : Nat :=
+  max b.b0.idBound <| max b.b1.idBound <| max b.b2.idBound <| max b.b3.idBound <|
+  max b.b4.idBound <| max b.b5.idBound <| max b.b6.idBound b.b7.idBound
+
+mutual
+def RegisterValue.idBound : RegisterValue → Nat
+  | .ptr _ (.value p) => p.prov.idBound
+  | .byte _ bits => bits.foldl (fun m b => max m b.idBound) 0
+  | .vector _ es => RegisterValue.idBoundList es
+  | .array _ es => RegisterValue.idBoundList es
+  | .struct _ _ es => RegisterValue.idBoundList es
+  | _ => 0
+
+def RegisterValue.idBoundList : List RegisterValue → Nat
+  | [] => 0
+  | v :: vs => max (RegisterValue.idBound v) (RegisterValue.idBoundList vs)
+end
+
+/-- One more than the largest allocation id `mem` and `args` name (the fields
+`MemoryState.noFutureIdsB` checks). -/
+def MemoryState.idsBound (mem : MemoryState) (args : List RegisterValue) : Nat :=
+  let mx := fun {α} (f : α → Nat) (xs : List α) => xs.foldl (fun m x => max m (f x)) 0
+  max (mx (fun e => e.2.bytes.foldl (fun m b => max m b.idBound) 0) mem.objects.entries) <|
+  max (mx (fun e => e.1 + 1) mem.exposedProvenances) <|
+  max (mx (fun e => e.2.prov.idBound) mem.globalAddrs.entries) <|
+  max (mx (fun e => e.2.prov.idBound) mem.funcAddrs.entries) <|
+  max (mx (fun e => e.2 + 1) mem.wildcardResolved.entries) (RegisterValue.idBoundList args)
+
+/-- `mem` with `nextAllocId` above every allocation id it and `args` name: the ids its pointers
+name without an object are then dead objects, not future ones (`MemoryState.noFutureIdsB`). -/
+def MemoryState.coverIds (mem : MemoryState) (args : List RegisterValue) : MemoryState :=
+  { mem with nextAllocId := max mem.nextAllocId (mem.idsBound args) }
+
+theorem MemoryState.coverIds_wf {mem : MemoryState} (hwf : mem.WellFormed)
+    (args : List RegisterValue) : (mem.coverIds args).WellFormed := by
+  refine ⟨Nat.le_trans hwf.nextAllocId_pos (Nat.le_max_left _ _), hwf.nextAddr_ge,
+    fun id mo h => ?_⟩
+  obtain ⟨h1, h2, h3, h4⟩ := hwf.objects_wf id mo h
+  exact ⟨h1, Nat.lt_of_lt_of_le h2 (Nat.le_max_left _ _), h3, h4⟩
+
+@[simp] theorem RegisterValue.idsBelowB_bv (n w : Nat) (v : IntW w) :
+    (RegisterValue.bv w v).idsBelowB n = true := by simp [RegisterValue.idsBelowB]
+@[simp] theorem RegisterValue.idsBelowB_float (n : Nat) (ft : AST.FloatType) (v : FloatW ft) :
+    (RegisterValue.float ft v).idsBelowB n = true := by simp [RegisterValue.idsBelowB]
+@[simp] theorem RegisterValue.idsBelowB_ptr_poison (n as : Nat) :
+    (RegisterValue.ptr as .poison).idsBelowB n = true := by simp [RegisterValue.idsBelowB]
+@[simp] theorem RegisterValue.idsBelowListB_nil (n : Nat) :
+    RegisterValue.idsBelowListB n [] = true := by simp [RegisterValue.idsBelowListB]
+@[simp] theorem RegisterValue.idsBelowListB_cons (n : Nat) (v : RegisterValue)
+    (vs : List RegisterValue) :
+    RegisterValue.idsBelowListB n (v :: vs) =
+      (RegisterValue.idsBelowB n v && RegisterValue.idsBelowListB n vs) := by
+  simp [RegisterValue.idsBelowListB]
+
 /-- `argVals` are well-formed arguments of `defn` on a machine with `vscale`: values of its
 parameter types, with scalable vectors instantiated (`LlvmType.atVScale`). -/
 @[simp_wellform]
