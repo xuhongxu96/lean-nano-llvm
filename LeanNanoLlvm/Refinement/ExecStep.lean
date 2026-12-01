@@ -697,6 +697,334 @@ theorem Config.IsRefinedBy.of_load_both {callerIds : List AllocId} {stX stY : Ma
       (Config.IsRefinedBy.refl _ _)⟩
 
 
+/-- **The same non-volatile `store` on both sides**, with the same registers, memory and context:
+every outcome of the target's store (a write, UB, an error) is the source's too. It suffices
+that the successors are related for every write the store may make (its value, pointer and
+object). -/
+theorem Config.IsRefinedBy.of_store_both {callerIds : List AllocId} {stX stY : MachineState}
+    {frameX frameY : CallFrame} {callersX callersY : List CallFrame} {iidX iidY : InstructionId}
+    {restX restY : Code} {valTy ptrTy : LlvmType} {valExp ptrExp : Exp} {align? : Option Nat}
+    (hfX : stX.frames = frameX :: callersX)
+    (hcX : frameX.remainingCode = (iidX, .store valTy valExp ptrTy ptrExp align? false) :: restX)
+    (hfY : stY.frames = frameY :: callersY)
+    (hcY : frameY.remainingCode = (iidY, .store valTy valExp ptrTy ptrExp align? false) :: restY)
+    (hregs : frameX.registers = frameY.registers) (hmem : stX.memory = stY.memory)
+    (hdl : stX.dataLayout = stY.dataLayout) (hcfg : stX.config = stY.config)
+    (h : ∀ val m1 as p m2 mo offset,
+      EvalExp stY.dataLayout stY.config frameY.registers stY.memory valTy valExp (.ok (val, m1)) →
+      EvalExp stY.dataLayout stY.config frameY.registers m1 ptrTy ptrExp
+        (.ok (.ptr as (.value p), m2)) →
+      m2.verifyMemAccess p (stY.dataLayout.typeStoreSize valTy)
+        (align?.getD (stY.dataLayout.typeABIAlign valTy)) true = .ok (mo, offset) →
+      Config.IsRefinedBy callerIds
+        (finishVoidInstr stX frameX callersX restX
+          ((m2.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId offset
+            (valueToBytes stY.dataLayout stY.config val valTy)))
+        (finishVoidInstr stY frameY callersY restY
+          ((m2.bindWildcard p.prov mo.allocId).writeObjectBytes mo.allocId offset
+            (valueToBytes stY.dataLayout stY.config val valTy)))) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  have stepX : ∀ {e c}, StepInstr stX frameX callersX iidX restX
+      (.store valTy valExp ptrTy ptrExp align? false) e c → Step (.running stX) e c :=
+    fun hX => (Step.instr_iff hfX hcX).mpr hX
+  cases hs with
+  | store_ok hv hp ha =>
+    refine ⟨rfl, Config.IsRefinedBy.of_step_left (stepX (e := none) ?_) (h _ _ _ _ _ _ _ hv hp ha)⟩
+    have := StepInstr.store_ok (st := stX) (frame := frameX) (callers := callersX) (iid := iidX)
+      (rest := restX) (isVol := false)
+      (by rw [hregs, hmem, hdl, hcfg]; exact hv) (by rw [hregs, hdl, hcfg]; exact hp)
+      (by rw [hdl]; exact ha)
+    simpa [hdl, hcfg] using this
+  | store_val_err hv =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left
+      (stepX (StepInstr.store_val_err (by rw [hregs, hmem, hdl, hcfg]; exact hv)))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | store_ptr_err hv hp =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left
+      (stepX (StepInstr.store_ptr_err (by rw [hregs, hmem, hdl, hcfg]; exact hv)
+        (by rw [hregs, hdl, hcfg]; exact hp)))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | @store_ptr_poison _ _ _ _ _ _ _ _ _ _ msg hv hp =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .ub msg)
+      (stepX (StepInstr.store_ptr_poison (by rw [hregs, hmem, hdl, hcfg]; exact hv)
+        (by rw [hregs, hdl, hcfg]; exact hp)))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | @store_ptr_nonptr _ _ _ _ _ _ _ _ _ _ msg hv hp hne =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .staticError msg)
+      (stepX (StepInstr.store_ptr_nonptr (by rw [hregs, hmem, hdl, hcfg]; exact hv)
+        (by rw [hregs, hdl, hcfg]; exact hp) hne))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | store_mem_err hv hp ha =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left
+      (stepX (StepInstr.store_mem_err (by rw [hregs, hmem, hdl, hcfg]; exact hv)
+        (by rw [hregs, hdl, hcfg]; exact hp) (by rw [hdl]; exact ha)))
+      (Config.IsRefinedBy.refl _ _)⟩
+
+theorem Config.IsRefinedBy.of_step_right_forall_ev {callerIds : List AllocId}
+    {stY : MachineState} {cX : Config}
+    (hinv : ∀ ev cY', Step (.running stY) ev cY' →
+      (ev = none ∧ Config.IsRefinedBy callerIds cX cY') ∨
+      (∃ eX eY cX' ids', ev = some eY ∧ Step cX (some eX) cX' ∧ (∀ a ∈ callerIds, a ∈ ids') ∧
+        (∀ inj, MemoryInjection.IdOn inj ids' → TraceEvent.IsRefinedBy inj eX eY) ∧
+        Config.IsRefinedBy ids' cX' cY')) :
+    Config.IsRefinedBy callerIds cX (.running stY) := by
+  have liftAb : ∀ {eX eY cX' ids'} (_ : Step cX (some eX) cX') (_ : ∀ a ∈ callerIds, a ∈ ids')
+      (_ : ∀ inj, MemoryInjection.IdOn inj ids' → TraceEvent.IsRefinedBy inj eX eY) (t : List TraceEvent),
+      Config.AbortsBefore ids' cX' t → Config.AbortsBefore callerIds cX (eY :: t) := by
+    rintro eX eY cX' ids' hX hsub he t ⟨trX, p, q, inj, rfl, hid, hab, hr⟩
+    exact ⟨eX :: trX, eY :: p, q, inj, rfl, MemoryInjection.IdOn.mono_ids hid hsub,
+      by simpa using AbortsAfter.of_step hX hab, ⟨he inj hid, hr⟩⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro t ht
+    obtain ⟨ev, c', t', hs, hab, rfl⟩ := ht.running_inv
+    rcases hinv _ _ hs with ⟨rfl, href⟩ | ⟨eX, eY, cX', ids', rfl, hX, hsub, he, h⟩
+    · simpa using href.1 t' hab
+    · simpa using liftAb hX hsub he t' (h.1 t' hab)
+  · intro trY retY memY htY
+    cases htY with
+    | step hs hrest =>
+      rcases hinv _ _ hs with ⟨rfl, href⟩ | ⟨eX, eY, cX', ids', rfl, hX, hsub, he, h⟩
+      · simpa using href.2.1 _ _ _ hrest
+      · rcases h.2.1 _ _ _ hrest with ⟨trX, rX, mX, inj, hid, hTX, htr, hv, hm⟩ | hab
+        · left
+          exact ⟨eX :: trX, rX, mX, inj, MemoryInjection.IdOn.mono_ids hid hsub,
+            by simpa using StarStep.step hX hTX, ⟨he inj hid, htr⟩, hv,
+            MemoryState.IsRefinedBy.mono_ids hm hsub⟩
+        · right; simpa using liftAb hX hsub he _ hab
+  · intro t hd
+    obtain ⟨ev, c', t', hs, hd', rfl⟩ := hd.running_inv
+    rcases hinv _ _ hs with ⟨rfl, href⟩ | ⟨eX, eY, cX', ids', rfl, hX, hsub, he, h⟩
+    · simpa using href.2.2.1 t' hd'
+    · rcases h.2.2.1 t' hd' with ⟨trX, inj, hid, hdX, htr⟩ | hab
+      · left
+        exact ⟨eX :: trX, inj, MemoryInjection.IdOn.mono_ids hid hsub,
+          by simpa using DivergesAfter.of_step hX hdX, ⟨he inj hid, htr⟩⟩
+      · right; simpa using liftAb hX hsub he t' hab
+  · intro T hr
+    obtain ⟨ev, c', hs, hcase⟩ := hr.step_inv
+    rcases hinv _ _ hs with ⟨rfl, href⟩ | ⟨eX, eY, cX', ids', rfl, hX, hsub, he, h⟩
+    · rcases hcase with ⟨_, hr'⟩ | ⟨h0, _⟩
+      · exact href.2.2.2 T hr'
+      · cases h0
+    · rcases hcase with ⟨h0, _⟩ | ⟨hT0, hr'⟩
+      · cases h0
+      · have hT0' : T 0 = eY := (Option.some.inj hT0).symm
+        rcases h.2.2.2 _ hr' with ⟨TX, hrX, hst⟩ | ⟨n, hab⟩
+        · left
+          refine ⟨streamCons eX TX, Reacts.of_step_event hX hrX, ?_⟩
+          intro n
+          cases n with
+          | zero => exact ⟨.id, MemoryInjection.id_idOn _, trivial⟩
+          | succ n =>
+            obtain ⟨inj, hid, htr⟩ := hst n
+            refine ⟨inj, MemoryInjection.IdOn.mono_ids hid hsub, ?_⟩
+            rw [streamTake_succ, streamTake_succ, hT0']
+            exact ⟨he inj hid, htr⟩
+        · right
+          refine ⟨n + 1, ?_⟩
+          rw [streamTake_succ, hT0']
+          exact liftAb hX hsub he _ hab
+
+
+/-- `st` with other frames. -/
+abbrev _root_.LeanNanoLlvm.Semantics.MachineState.setFrames (st : MachineState) (fs : List CallFrame) : MachineState :=
+  { st with frames := fs }
+
+/-- `f` in another function, with other code and terminator. -/
+abbrev _root_.LeanNanoLlvm.Semantics.CallFrame.setCode (f : CallFrame) (defn : Definition) (code : Code)
+    (term : InstructionId × Terminator) : CallFrame :=
+  { f with defn := defn, remainingCode := code, terminator := term }
+
+/-- The event of an external call (`externalCallStep`'s first component): it depends neither on
+the caller's frames nor on the environment's answer. -/
+def externalCallEvent (st : MachineState) (fid : FunctionId) (retTy : LlvmRetType)
+    (argVals : List RegisterValue) (callTy? : Option LlvmType) (mem : MemoryState)
+    (siteAttrs : List (List ValueAttr)) : Option TraceEvent :=
+  match st.declarations.get? fid with
+  | some d =>
+    match callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with
+    | some _ => none
+    | none =>
+      match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with
+      | .error (.immediateUB _) => none
+      | _ => if st.config.extCalls then
+          some (TraceEvent.externalCall fid.toString argVals (st.extSeen mem argVals))
+        else none
+  | none => none
+
+theorem externalCallStep_fst (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
+    (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
+    (argVals : List RegisterValue) (callTy? : Option LlvmType) (mem : MemoryState)
+    (siteAttrs : List (List ValueAttr)) (fmf : FastMathFlags) (retAttrs : List ValueAttr) :
+    (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf
+      retAttrs).1 = externalCallEvent st fid retTy argVals callTy? mem siteAttrs := by
+  unfold externalCallStep externalCallEvent
+  rcases st.declarations.get? fid with _ | d
+  · rfl
+  · dsimp only
+    rcases callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with _ | msg
+    · dsimp only
+      rcases checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with e | u
+      · cases e <;> dsimp only <;> (try split) <;> rfl
+      · dsimp only; split <;> rfl
+    · rfl
+
+/-- **The same external call on both sides**, in states that differ only in the top frame's code
+after the call and its terminator. The callee evaluates to `fid` (`hcallee`), a function that is
+not an allocation libcall, an intrinsic, a defined function, or a speculative-load oracle: so
+every step of the target either fails evaluating the arguments, as the source's does, or is the
+external call (`externalCallStep`), the source's being the same with the same event. It
+suffices that the successors are related for every argument evaluation, with the objects the
+event exposes joining the caller's. -/
+theorem Config.IsRefinedBy.of_extcall_both {callerIds : List AllocId} {stY : MachineState}
+    {frameY : CallFrame} {callers : List CallFrame} {iid : InstructionId}
+    {restX restY : Code} {termX : InstructionId × Terminator} {defnX : Definition}
+    {retTy : LlvmRetType} {fmf : FastMathFlags} {calleeExp : Exp}
+    {args : List (LlvmType × Exp × List ValueAttr)} {retAttrs : List ValueAttr}
+    {bundles : List (String × List (LlvmType × Exp))} {isNoRet : Bool} {site : CallSiteInfo}
+    {fid : FunctionId}
+    (hfY : stY.frames = frameY :: callers)
+    (hcY : frameY.remainingCode =
+      (iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restY)
+    (hcallee : ∀ m r, EvalCallee stY.dataLayout stY.config frameY.registers m calleeExp r →
+      r = .ok (fid, m))
+    (hlib : (stY.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hintr : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout (frameDenormalCfg stY frameY)
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+    (hintrX : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout
+      (frameDenormalCfg stY (frameY.setCode defnX
+        ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX))
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+    (hfun : stY.functions.get? fid = none)
+    (hspec : ∀ m argVals, specLoadOracleCall? stY m fid.toString argVals = none)
+    (h : ∀ argVals m1, EvalCallArgs stY.dataLayout stY.config frameY.registers
+        (stY.memory.hide (tailHidden site frameY)) args (.ok (argVals, m1)) →
+      Config.IsRefinedBy (callerIds ++ ((externalCallEvent stY fid retTy argVals site.fnTy? m1
+          (args.map (fun a => a.2.2))).map TraceEvent.ptrIds).getD [])
+        (externalCallStep (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers))
+          (frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX)
+          callers iid restX fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) fmf
+          retAttrs).2
+        (externalCallStep stY frameY callers iid restY fid retTy argVals site.fnTy? m1
+          (args.map (fun a => a.2.2)) fmf retAttrs).2) :
+    Config.IsRefinedBy callerIds
+      (.running (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers)))
+      (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall_ev
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  have stepX : ∀ {e c}, StepInstr (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers))
+      (frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) callers iid restX
+      (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) e c →
+      Step (.running (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers))) e c :=
+    fun hX => (Step.instr_iff rfl rfl).mpr hX
+  cases hs with
+  | call_args_err ha =>
+    exact .inl ⟨rfl, Config.IsRefinedBy.of_step_left (stepX (StepInstr.call_args_err ha))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | call_callee_err _ hc => cases hcallee _ _ hc
+  | call_alloc_ok _ hc hl => cases hcallee _ _ hc; rw [hlib] at hl; cases hl
+  | call_alloc_retattr_err _ hc hl => cases hcallee _ _ hc; rw [hlib] at hl; cases hl
+  | call_alloc_err _ hc hl => cases hcallee _ _ hc; rw [hlib] at hl; cases hl
+  | call_intrinsic_ok _ hc _ hi =>
+    cases hcallee _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintr] at hi; cases hi
+  | call_intrinsic_bundle_err _ hc _ hi =>
+    cases hcallee _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintr] at hi; cases hi
+  | call_intrinsic_retattr_err _ hc _ hi =>
+    cases hcallee _ _ hc; obtain ⟨o, _, hi⟩ := hi; rw [hintr] at hi; cases hi
+  | call_intrinsic_err _ hc _ hi =>
+    cases hcallee _ _ hc; obtain ⟨o, hi⟩ := hi; rw [hintr] at hi; cases hi
+  | call_user_ok _ hc _ _ hu => cases hcallee _ _ hc; rw [hfun] at hu; cases hu
+  | call_user_entry_err _ hc _ _ hu => cases hcallee _ _ hc; rw [hfun] at hu; cases hu
+  | call_user_overflow _ hc _ _ hu => cases hcallee _ _ hc; rw [hfun] at hu; cases hu
+  | call_spec_oracle_ok _ hc _ hsp => cases hcallee _ _ hc; rw [hspec] at hsp; cases hsp
+  | call_spec_oracle_entry_err _ hc _ hsp => cases hcallee _ _ hc; rw [hspec] at hsp; cases hsp
+  | call_spec_oracle_overflow _ hc _ hsp => cases hcallee _ _ hc; rw [hspec] at hsp; cases hsp
+  | @call_external_err _ _ _ _ _ _ _ _ argVals m1 _ _ ha hc hl hi hf =>
+    cases hcallee _ _ hc
+    have hX := stepX (StepInstr.call_external_err ha hc hl (fun o => hintrX _ _ o) hf)
+    have hc' := h argVals m1 ha
+    rw [externalCallStep_fst] at hX ⊢
+    have hev : externalCallEvent (stY.setFrames ((frameY.setCode defnX ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX) :: callers)) fid retTy argVals site.fnTy? m1
+          (args.map (fun a => a.2.2)) =
+        externalCallEvent stY fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) := rfl
+    rw [hev] at hX
+    revert hX hc'
+    cases externalCallEvent stY fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) with
+    | none =>
+      intro hX hc'
+      exact .inl ⟨rfl, Config.IsRefinedBy.of_step_left hX (by simpa using hc')⟩
+    | some e =>
+      intro hX hc'
+      exact .inr ⟨e, e, _, _, rfl, hX, fun a ha => List.mem_append_left _ ha,
+        fun inj hid => TraceEvent.isRefinedBy_self_of_idOn fun a ha =>
+          hid a (List.mem_append_right _ ha), hc'⟩
+
+/-- `of_extcall_both` for a source state given as is, `hX` relating it to the target's (closed by
+`rfl` once the target's state is known). -/
+theorem Config.IsRefinedBy.of_extcall_both' {callerIds : List AllocId} {stX stY : MachineState}
+    {frameY : CallFrame} {callers : List CallFrame} {iid : InstructionId}
+    {restX restY : Code} {termX : InstructionId × Terminator} {defnX : Definition}
+    {retTy : LlvmRetType} {fmf : FastMathFlags} {calleeExp : Exp}
+    {args : List (LlvmType × Exp × List ValueAttr)} {retAttrs : List ValueAttr}
+    {bundles : List (String × List (LlvmType × Exp))} {isNoRet : Bool} {site : CallSiteInfo}
+    {fid : FunctionId}
+    (hfY : stY.frames = frameY :: callers)
+    (hcY : frameY.remainingCode =
+      (iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restY)
+    (hX : stX = stY.setFrames (frameY.setCode defnX
+      ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX :: callers))
+    (hcallee : ∀ m r, EvalCallee stY.dataLayout stY.config frameY.registers m calleeExp r →
+      r = .ok (fid, m))
+    (hlib : (stY.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
+    (hintr : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout (frameDenormalCfg stY frameY)
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+    (hintrX : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout
+      (frameDenormalCfg stY (frameY.setCode defnX
+        ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX))
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+    (hfun : stY.functions.get? fid = none)
+    (hspec : ∀ m argVals, specLoadOracleCall? stY m fid.toString argVals = none)
+    (h : ∀ argVals m1, EvalCallArgs stY.dataLayout stY.config frameY.registers
+        (stY.memory.hide (tailHidden site frameY)) args (.ok (argVals, m1)) →
+      Config.IsRefinedBy (callerIds ++ ((externalCallEvent stY fid retTy argVals site.fnTy? m1
+          (args.map (fun a => a.2.2))).map TraceEvent.ptrIds).getD [])
+        (externalCallStep stX
+          (frameY.setCode defnX
+            ((iid, .call retTy fmf calleeExp args retAttrs bundles isNoRet site) :: restX) termX)
+          callers iid restX fid retTy argVals site.fnTy? m1 (args.map (fun a => a.2.2)) fmf
+          retAttrs).2
+        (externalCallStep stY frameY callers iid restY fid retTy argVals site.fnTy? m1
+          (args.map (fun a => a.2.2)) fmf retAttrs).2) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  subst hX
+  exact Config.IsRefinedBy.of_extcall_both hfY hcY hcallee hlib hintr hintrX hfun hspec h
+
+/-- **A `load` of the source alone**, with a given outcome: its pointer operand a leaf, the access
+valid, the bytes read giving `rawVal`, and the checks passing with `val`. -/
+theorem Config.IsRefinedBy.of_load_left {callerIds : List AllocId} {stX : MachineState} {cY : Config}
+    {frame : CallFrame} {callers : List CallFrame} {iid : InstructionId} {rest : Code}
+    {ty ptrTy : LlvmType} {ptrExp : Exp} {align? : Option Nat} {noundef : Bool}
+    {md : List ValueAttr} {as : Nat} {p : Pointer} {mo : MemoryObject} {offset : Nat}
+    {rawVal val : RegisterValue} {hasUndef : Bool}
+    (hf : stX.frames = frame :: callers)
+    (hc : frame.remainingCode = (iid, .load ty ptrTy ptrExp align? false noundef md) :: rest)
+    (hptr : evalPureLeafExp? stX.dataLayout stX.config frame.registers stX.memory ptrTy ptrExp =
+      some (.ok (.ptr as (.value p))))
+    (hv : stX.memory.verifyMemAccess p (stX.dataLayout.typeStoreSize ty)
+      (align?.getD (stX.dataLayout.typeABIAlign ty)) false = .ok (mo, offset))
+    (hb : BytesToValueRel stX.dataLayout stX.config
+      (MemoryState.readObjectBytes mo offset (stX.dataLayout.typeStoreSize ty)) ty rawVal hasUndef)
+    (hchk : loadValueChecks stX.dataLayout stX.memory ty rawVal hasUndef noundef md = .ok val)
+    (h : Config.IsRefinedBy callerIds
+      (finishRegInstr stX frame callers rest iid val (stX.memory.bindWildcard p.prov mo.allocId)) cY) :
+    Config.IsRefinedBy callerIds (.running stX) cY :=
+  Config.IsRefinedBy.of_step_left ((Step.instr_iff hf hc).mpr
+    (StepInstr.load_ok ((EvalExp.leaf_iff hptr _).mpr rfl) hv hb hchk)) h
+
 /-- A `load` whose pointer operand (a leaf) evaluates to an error steps only to that error. -/
 theorem Config.IsRefinedBy.of_load_leaf_err_right {callerIds : List AllocId} {cX : Config}
     {stY : MachineState} {frameY : CallFrame} {callersY : List CallFrame} {iidY : InstructionId}
@@ -808,6 +1136,19 @@ theorem Config.Avoids.of_load {callerIds : List AllocId} {st : MachineState}
     cases hE _ he
     rw [hacc] at hv; cases hv
 
+/-- A direct callee (a global function name) evaluates to that function, leaving memory alone. -/
+theorem EvalCallee.global_eq {dl : DataLayout} {cfg : SemanticsConfig}
+    {regs : AssocMap Identifier RegisterValue} {fid : FunctionId} :
+    ∀ m r, EvalCallee dl cfg regs m (.identifier (.global_id fid)) r → r = .ok (fid, m) := by
+  intro m r h
+  cases h with
+  | direct => rfl
+  | indirect_ok hne => exact absurd rfl (hne _)
+  | indirect_exp_err hne => exact absurd rfl (hne _)
+  | indirect_poison hne => exact absurd rfl (hne _)
+  | indirect_bad_addr hne => exact absurd rfl (hne _)
+  | indirect_nonptr hne => exact absurd rfl (hne _)
+
 /-- An empty list of operands evaluates to `[]`. -/
 theorem EvalExpList.nil_eq {dl : DataLayout} {cfg : SemanticsConfig}
     {regs : AssocMap Identifier RegisterValue} {mem : MemoryState} :
@@ -885,3 +1226,70 @@ theorem AbortsAfter.store_addr_zero {st : MachineState} {frame : CallFrame} {cal
     (StepInstr.store_mem_err (EvalExp.leaf_ok hv) (EvalExp.leaf_ok hp) hm)) (StarStep.refl _)⟩
 
 end LeanNanoLlvm.Refinement
+
+/-! ### An object through writes -/
+
+namespace LeanNanoLlvm.Semantics.MemoryState
+
+@[simp] theorem hide_nil (mem : MemoryState) : mem.hide [] = mem := rfl
+
+/-- Object `k` is `obj` up to its bytes (as many as `obj`'s), and accessible. Writes keep it. -/
+def ObjKept (mem : MemoryState) (k : AllocId) (obj : MemoryObject) : Prop :=
+  ∃ bs : Array MemByte, mem.objects.get? k = some { obj with bytes := bs } ∧
+    bs.size = obj.bytes.size ∧ k ∉ mem.inaccessible
+
+theorem ObjKept.write {mem : MemoryState} {k : AllocId} {obj : MemoryObject}
+    (h : ObjKept mem k obj) (aid off : Nat) (bs : Array MemByte) :
+    ObjKept (mem.writeObjectBytes aid off bs) k obj := by
+  obtain ⟨b, hg, hs, hi⟩ := h
+  by_cases hk : k = aid
+  · subst hk
+    refine ⟨writeObjectBytes.go off bs 0 bs.size b, ?_, ?_, ?_⟩
+    · rw [objects_get?_writeObjectBytes_self, hg]; rfl
+    · rw [writeObjectBytes.go_size]; exact hs
+    · simpa using hi
+  · exact ⟨b, by rw [objects_get?_writeObjectBytes_ne _ _ _ _ (Ne.symm hk), hg], hs, by simpa using hi⟩
+
+theorem ObjKept.foldl {k : AllocId} {obj : MemoryObject} :
+    ∀ (ws : List (AllocId × Nat × Array MemByte)) {mem : MemoryState}, ObjKept mem k obj →
+      ObjKept (ws.foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem) k obj
+  | [], _, h => h
+  | w :: ws, _, h => ObjKept.foldl ws (h.write w.1 w.2.1 w.2.2)
+
+/-- A read through a pointer with concrete provenance to a live, accessible object, at its
+base, fitting and aligned, succeeds at offset 0. -/
+theorem verifyMemAccess_load_of_get? {mem : MemoryState} {k : AllocId} {mo : MemoryObject}
+    {p : Pointer} {acc al : Nat}
+    (hg : mem.objects.get? k = some mo) (hid : mo.allocId = k) (hi : k ∉ mem.inaccessible)
+    (hprov : p.prov = .concrete k) (hst : mo.state = .alive)
+    (haddr : p.addr.toNat = mo.baseAddr) (hal : mo.baseAddr % max 1 al = 0)
+    (hacc : acc ≤ mo.size) :
+    mem.verifyMemAccess p acc al false = .ok (mo, 0) := by
+  unfold verifyMemAccess
+  simp only [resolveObject?, hprov, hg, isInaccessible, List.contains_eq_mem, hid, hi,
+    decide_false, Bool.false_eq_true, ↓reduceIte, hst, haddr, hal]
+  have h1 : ¬ acc > mo.size := Nat.not_lt.mpr hacc
+  simp [h1]
+
+/-- The `dead_on_return` writes of a call with one pointer argument carrying the attribute: the
+object it points into, all `poison`. -/
+theorem deadOnReturnWrites_single {mem : MemoryState} {d : AST.Declaration}
+    {siteAttrs : List (List AST.ValueAttr)} {as : Nat} {p : Pointer} {mo : MemoryObject}
+    (hattr : (withSiteAttrs (d.argAttrs.getD 0 []) (siteAttrs.getD 0 [])).contains .deadOnReturn = true)
+    (hres : mem.resolveObject? p = some mo) :
+    deadOnReturnWrites mem d siteAttrs [.ptr as (.value p)] =
+      [(mo.allocId, 0, Array.replicate mo.size MemByte.poison)] := by
+  simp only [deadOnReturnWrites, List.zipIdx_cons, List.zipIdx_nil, List.filterMap_cons,
+    List.filterMap_nil, hattr, ↓reduceIte, hres, Option.map_some]
+
+/-- `deadOnReturnWrites_single`, knowing only the object's id and size. -/
+theorem deadOnReturnWrites_single' {mem : MemoryState} {d : AST.Declaration}
+    {siteAttrs : List (List AST.ValueAttr)} {as : Nat} {p : Pointer} {k n : Nat}
+    (hattr : (withSiteAttrs (d.argAttrs.getD 0 []) (siteAttrs.getD 0 [])).contains .deadOnReturn = true)
+    (hres : ∃ mo, mem.resolveObject? p = some mo ∧ mo.allocId = k ∧ mo.size = n) :
+    deadOnReturnWrites mem d siteAttrs [.ptr as (.value p)] =
+      [(k, 0, Array.replicate n MemByte.poison)] := by
+  obtain ⟨mo, h, rfl, rfl⟩ := hres
+  exact deadOnReturnWrites_single hattr h
+
+end LeanNanoLlvm.Semantics.MemoryState
