@@ -1489,6 +1489,46 @@ theorem writeObjectBytes_overwrite_singleton (mem : MemoryState) (aid offset : N
         · simp only [Nat.add_zero, hlt, ↓reduceDIte, Array.size_set, Array.set_set]
         · simp only [Nat.add_zero, hlt, ↓reduceDIte]
 
+/-- **An access right after an allocation, through the new pointer**: it resolves to the new
+object at offset 0, provided the access fits in it, its alignment divides the allocation's, and
+the object is live and writable. -/
+theorem AllocSpec.verifyMemAccess_self {mem : MemoryState} {dl : DataLayout} {cfg : SemanticsConfig}
+    {size align : Nat} {name : String} {as : Nat} {initK : MemInitKind} {kind : MemAllocKind}
+    {obj : MemoryObject} {mem' : MemoryState}
+    (hs : AllocSpec mem dl cfg size align name as initK kind false obj mem')
+    (hinit : initK ≠ .poisoned)
+    (hw : dl.getAddressSizeInBits as ≤ dl.getPointerSizeInBits as)
+    {acc al : Nat} {isStore : Bool} (hacc : acc ≤ size) (hal : max 1 al ∣ max 1 align) :
+    mem'.verifyMemAccess (derivePointer dl obj) acc al isStore = .ok (obj, 0) := by
+  have hbase : obj.baseAddr < 2 ^ dl.getPointerSizeInBits obj.addrSpace := by
+    have h1 := hs.addr_in_space
+    rw [Nat.one_shiftLeft] at h1
+    rw [hs.as_eq]
+    have := Nat.pow_le_pow_right (by decide : 0 < 2) hw
+    omega
+  have hstate : obj.state = .alive := by
+    rw [hs.state_eq]; cases initK <;> simp_all
+  have hnotIn : obj.allocId ∉ mem'.inaccessible := hs.not_mem_inaccessible
+  have hget : mem'.objects.get? obj.allocId = some obj := by
+    rw [hs.mem'_eq]; simp [AssocMap.get?_insert]
+  have haddr : (derivePointer dl obj).addr.toNat = obj.baseAddr := by
+    simp only [derivePointer, BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt hbase
+  have halign : obj.baseAddr % max 1 al = 0 :=
+    Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hal (Nat.dvd_of_mod_eq_zero hs.addr_aligned))
+  unfold verifyMemAccess
+  simp only [resolveObject?, derivePointer, hget] at *
+  simp only [isInaccessible, List.contains_eq_mem, hnotIn, decide_false, Bool.false_eq_true,
+    ↓reduceIte, hstate, bne_self_eq_false, hs.const_eq, Bool.and_false]
+  have hbase' : (BitVec.ofNat (dl.getPointerSizeInBits obj.addrSpace) obj.baseAddr).toNat =
+      obj.baseAddr := by rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hbase
+  have hsz : obj.size = size := hs.size_eq
+  have hfreed : (MemoryObjectState.alive == MemoryObjectState.freed) = false := rfl
+  simp only [hbase', halign, hfreed, hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+    Nat.lt_irrefl, decide_false, Bool.or_false, Nat.sub_self, if_false]
+  have h1 : ¬ acc > size := Nat.not_lt.mpr hacc
+  cases isStore <;> simp [h1]
+
 end MemoryState
 
 end LeanNanoLlvm.Semantics

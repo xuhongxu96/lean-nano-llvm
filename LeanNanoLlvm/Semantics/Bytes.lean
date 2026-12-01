@@ -362,4 +362,70 @@ theorem bytesToValue_satisfies_rel {dl cfg bytes ty o val hasUndef o'}
     BytesToValueRel dl cfg bytes ty val hasUndef :=
   ⟨o, o', h⟩
 
+/-! ### Integers read from bytes without `poison` bits -/
+
+section ReadValue
+open AST
+
+
+/-- The bit loop of `readScalarBits` never sets its poison or padding flags when no bit it reads
+is poison, every bit is within the value, and `undef` bits are nondeterministic. -/
+theorem readScalarBits.loop_flags (dl : DataLayout) (cfg : SemanticsConfig) (bytes : Array MemByte)
+    (off numBits : Nat) (hcfg : cfg.undefMode = .nondet) :
+    ∀ (rem i valBits : Nat) (hasU provOk : Bool) (provAcc : Option Provenance) (o : OracleState),
+      (∀ k, k < rem → getLogicalBit dl bytes (off + (i + k)) ≠ .poison) →
+      (∀ k, k < rem → i + k < numBits) →
+      (readScalarBits.loop dl cfg bytes off numBits i rem valBits hasU false provOk provAcc false o).2.2.1 = false ∧
+      (readScalarBits.loop dl cfg bytes off numBits i rem valBits hasU false provOk provAcc false o).2.2.2.2.2.1 = false
+  | 0, _, _, _, _, _, _, _, _ => by simp [readScalarBits.loop]
+  | rem + 1, i, valBits, hasU, provOk, provAcc, o, hp, hin => by
+    have hp' : ∀ k, k < rem → getLogicalBit dl bytes (off + (i + 1 + k)) ≠ .poison := fun k hk => by
+      have := hp (k + 1) (by omega); rwa [show i + (k + 1) = i + 1 + k by omega] at this
+    have hin' : ∀ k, k < rem → i + 1 + k < numBits := fun k hk => by have := hin (k + 1) (by omega); omega
+    have h0 := hp 0 (by omega); simp only [Nat.add_zero] at h0
+    have hi : i < numBits := by have := hin 0 (by omega); omega
+    have ih := fun v h pk pa => readScalarBits.loop_flags dl cfg bytes off numBits hcfg rem (i + 1) v h pk pa o hp' hin'
+    unfold readScalarBits.loop
+    cases hb : getLogicalBit dl bytes (off + i) with
+    | poison => exact absurd hb h0
+    | undef =>
+      simp only [hcfg]
+      repeat' split
+      all_goals first
+        | exact ih _ _ _ _
+        | (exfalso; omega)
+        | (exfalso; simp_all)
+    | concrete b pb =>
+      simp only [hi, decide_true]
+      repeat' split
+      all_goals first
+        | exact ih _ _ _ _
+        | (simp only [↓reduceIte]; exact ih _ _ _ _)
+        | (exfalso; omega)
+        | (exfalso; simp_all)
+
+
+
+/-- Reading an integer whose bits are none `poison` (`undef` bits nondeterministic) gives a value,
+not `poison` (for a type whose size is a whole number of bytes). -/
+theorem readScalarBits_int_value (dl : DataLayout) (cfg : SemanticsConfig) (bytes : Array MemByte)
+    (w : Nat) (o : OracleState) (hcfg : cfg.undefMode = .nondet)
+    (hsz : dl.typeSizeInBits (.int w) = w) (halign : DataLayout.alignTo w 8 = w)
+    (hp : ∀ k, k < w → getLogicalBit dl bytes k ≠ .poison) :
+    ∃ x, (readScalarBits dl cfg bytes (.int w) 0 true o).1 = .bv w (.value x) := by
+  have hp' : ∀ k, k < w → getLogicalBit dl bytes (0 + (0 + k)) ≠ .poison := by simpa using hp
+  have hf1 : ∀ o', (readScalarBits.loop dl cfg bytes 0 w 0 w 0 false false true none false o').2.2.1 = false :=
+    fun o' => (readScalarBits.loop_flags dl cfg bytes 0 w hcfg w 0 0 false true none o' hp'
+      (by intro k hk; omega)).1
+  have hf2 : ∀ o', (readScalarBits.loop dl cfg bytes 0 w 0 w 0 false false true none false o').2.2.2.2.2.1 =
+      false :=
+    fun o' => (readScalarBits.loop_flags dl cfg bytes 0 w hcfg w 0 0 false true none o' hp'
+      (by intro k hk; omega)).2
+  unfold readScalarBits
+  simp only [hsz, Nat.zero_add, halign, Nat.sub_zero, hf1, hf2, Bool.false_or, Bool.and_false,
+    Bool.false_eq_true, ↓reduceIte]
+  exact ⟨_, rfl⟩
+
+end ReadValue
+
 end LeanNanoLlvm.Semantics
