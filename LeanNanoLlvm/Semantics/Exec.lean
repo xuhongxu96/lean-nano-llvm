@@ -1934,4 +1934,60 @@ theorem runSteps_sound (fuel : Nat) (o : OracleState) (c : Config)
     | halted _ _ | ub _ | staticError _ | resourceError _ =>
       exact StarStep.refl _
 
+/-! ### Silent steps
+
+Only `call`s (external calls) and `load`/`store` (volatile accesses) emit events: every other
+step is silent, which a proof can use where evaluating the step is stuck on symbolic data. -/
+
+section SilentSteps
+open AST
+
+/-- Whether an instruction may emit an event: a `call` (external calls) or a `load`/`store`
+(volatile accesses). -/
+def _root_.LeanNanoLlvm.AST.Instruction.mayEmitB : Instruction → Bool
+  | .call .. | .load .. | .store .. => true
+  | _ => false
+
+set_option maxHeartbeats 4000000 in
+theorem execInstr_event_none {st : MachineState} {frame : CallFrame} {callers : List CallFrame}
+    {iid : InstructionId} {rest : Code} {instr : Instruction} {o : OracleState}
+    (h : instr.mayEmitB = false) : (execInstr st frame callers iid rest instr o).1 = none := by
+  cases instr <;> simp only [Instruction.mayEmitB, Bool.true_eq_false] at h <;>
+    (unfold execInstr; dsimp only; repeat' split) <;> rfl
+
+
+/-- Whether the next step of a configuration may emit an event (its next instruction may:
+`Instruction.mayEmitB`; a terminator never does). -/
+def Config.nextMayEmitB : Config → Bool
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, instr) :: _ => instr.mayEmitB
+      | [] => false
+    | [] => false
+  | _ => false
+
+/-- A step whose next instruction cannot emit an event is silent, whatever it computes. -/
+theorem execStep_event_none {o : OracleState} {c : Config} (h : c.nextMayEmitB = false) :
+    (execStep o c).1 = none := by
+  cases c with
+  | running st =>
+    simp only [Config.nextMayEmitB] at h
+    simp only [execStep]
+    cases hf : st.frames with
+    | nil => rfl
+    | cons frame callers =>
+      simp only [hf] at h
+      simp only
+      cases hc : frame.remainingCode with
+      | nil => simp only [hc]
+      | cons p rest =>
+        obtain ⟨iid, instr⟩ := p
+        simp only [hc] at h ⊢
+        exact execInstr_event_none h
+  | _ => rfl
+
+end SilentSteps
+
 end LeanNanoLlvm.Semantics

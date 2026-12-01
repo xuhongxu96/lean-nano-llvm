@@ -494,6 +494,22 @@ theorem Config.IsRefinedBy.of_halted_same_mem {callerIds : List AllocId}
     Config.IsRefinedBy callerIds (.halted retX mem) (.halted retY mem) :=
   Config.IsRefinedBy.of_halted hret (MemoryState.IsRefinedBy.refl callerIds mem)
 
+/-- Memory refinement looks at the objects only (not the exposed provenances, ...). -/
+theorem MemoryState.IsRefinedBy.of_objects_eq {callerIds : List AllocId} {memX memY : MemoryState}
+    (h : memX.objects = memY.objects) : MemoryState.IsRefinedBy .id callerIds memX memY := by
+  intro id hid
+  rw [h]
+  exact MemoryState.IsRefinedBy.refl callerIds memY id hid
+
+/-- Halted configurations whose memories have the same objects (one has exposed a provenance the
+other has not, ...): value refinement suffices. -/
+theorem Config.IsRefinedBy.of_halted_same_objects {callerIds : List AllocId}
+    {retX retY : RegisterValue} {memX memY : MemoryState}
+    (hobj : memX.objects = memY.objects)
+    (hret : RegisterValue.IsRefinedBy .id retX retY) :
+    Config.IsRefinedBy callerIds (.halted retX memX) (.halted retY memY) :=
+  Config.IsRefinedBy.of_halted hret (MemoryState.IsRefinedBy.of_objects_eq hobj)
+
 /-! ### General Backward Simulation Theorem (for CFG, Loops, Traces & Memory) -/
 
 /-- `cX` aborts after events refining a prefix of `t`, under an extension of `inj` (the invariant

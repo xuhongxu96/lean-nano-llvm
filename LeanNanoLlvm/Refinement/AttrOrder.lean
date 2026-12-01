@@ -86,4 +86,61 @@ theorem applySingleAttrPure_range_bv_poison (dl : DataLayout) (mem : MemoryState
     (ty : LlvmType) {w : Nat} (lo hi : Int) :
     applySingleAttrPure dl mem ty (.bv w .poison) (.range lo hi) = .ok (.bv w .poison) := rfl
 
+
+/-! ### Ground data-layout queries
+
+A size or alignment the data layout gives a type (`typeAllocSize dl ty`, ...), with `dl` and `ty`
+closed terms (a literal layout, after `llvm_symexec` evaluates the environment's): computed to a
+numeral, so the checks that use it (a `getelementptr`'s scaling, an access's alignment) decide. -/
+
+/-- Evaluate a closed `Nat`-valued data-layout query to a numeral (`none` if it is not closed or
+does not evaluate). -/
+def groundDLQuery? (e : Expr) : SimpM (Option Expr) := do
+  if e.hasFVar || e.hasMVar || e.hasLooseBVars then return none
+  let r ← instantiateMVars (← withTransparency .default <| whnf e)
+  match r.rawNatLit? with
+  | some n => return some (mkNatLit n)
+  | none => return (← Nat.fromExpr? r).map mkNatLit
+
+dsimproc reduceTypeAllocSize (AST.DataLayout.typeAllocSize _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceTypeStoreSize (AST.DataLayout.typeStoreSize _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceTypeSizeInBits (AST.DataLayout.typeSizeInBits _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceTypeABIAlign (AST.DataLayout.typeABIAlign _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceTypePrefAlign (AST.DataLayout.typePrefAlign _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceGetPointerSizeInBits (AST.DataLayout.getPointerSizeInBits _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceGetIndexSizeInBits (AST.DataLayout.getIndexSizeInBits _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+dsimproc reduceGetAddressSizeInBits (AST.DataLayout.getAddressSizeInBits _ _) := fun e => do
+  match ← groundDLQuery? e with
+  | some r => return .done r
+  | none => return .continue
+
+
 end LeanNanoLlvm.Refinement

@@ -294,6 +294,11 @@ macro "llvm_simp_after_step" : tactic => `(tactic| (
         commitPhiUpdates, freeAllocaList,
         applyRetFMFAndAttrsPure, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
         withSiteAttrs, List.nil_append, List.cons_append,
+        canonicalizeGEPIndex, computePtrAddStep, AST.DataLayout.getPointerLayout, List.find?_nil,
+        ↓reduceDIte,
+        reduceTypeAllocSize, reduceTypeStoreSize, reduceTypeSizeInBits, reduceTypeABIAlign,
+        reduceTypePrefAlign, reduceGetPointerSizeInBits, reduceGetIndexSizeInBits,
+        reduceGetAddressSizeInBits,
         liftBinaryPure_bv, evalIntBinaryScalarPure, evalICmpScalarPure_bv,
         evalSelectPure_bv, evalSelectPure_float, evalSelectPure_ptr,
         evalConversionExec_trunc, evalConversionExec_zext, evalConversionExec_sext,
@@ -306,8 +311,15 @@ macro "llvm_simp_after_step" : tactic => `(tactic| (
 
 /-- Simplify a `Config.IsRefinedBy` goal immediately after taking a symbolic step. -/
 private def simpAfterStep : TacticM Unit := do
+  -- `match`es on values that became constructors (after a split) and projections of literal
+  -- structures (`{ frames := ..., dataLayout := dl }.dataLayout`), definitionally
+  try evalStep (← `(tactic| dsimp only)) catch _ => pure ()
   try evalStep (← `(tactic| llvm_simp_after_step))
-  catch _ => pure ()
+  catch e =>
+    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+      let h ← IO.FS.Handle.mk f .append
+      h.putStrLn s!"{← IO.monoMsNow}   simpAfterStep failed: {(← e.toMessageData.toString).take 300}"
+      h.flush
 
 /-- Step the source (`cX`) side based on its O(1)-inspected `NextAction`. -/
 private def stepSourceAction (act : NextAction) : TacticM Bool := do
@@ -571,6 +583,12 @@ private def tryFinishHalted : TacticM Bool := do
   catch _ =>
     restoreState s
     let s2 ← saveState
+    -- memories with the same objects (a `ptrtoint` exposed a provenance on one side, ...)
+    try
+      evalStep (← `(tactic| apply Config.IsRefinedBy.of_halted_same_objects
+        (by simp only [MemoryState.exposeProvenance_objects])))
+      return true
+    catch _ => restoreState s2
     try
       evalStep (← `(tactic| apply Config.IsRefinedBy.of_halted))
       return true
@@ -850,7 +868,18 @@ private def revealExecSuccessor : TacticM Unit := do
     unless isMatch || [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
         ``Semantics.Config.resourceError, ``Semantics.Config.staticError, ``ite, ``dite].any
         e'.isAppOf do
-      throwError "revealExecSuccessor: the successor does not evaluate"
+      let desc ← g.withContext <| match e' with
+        | .proj _ _ x => do
+          let y := match x with
+            | .proj _ _ y => y
+            | y => if y.isAppOfArity ``Prod.snd 3 then y.getArg! 2 else y
+          let inner ← whnfD y
+          -- the discriminant (the matcher's first argument after the motive) and its arguments
+          let d := inner.getAppArgs.getD 1 inner
+          let args ← (d.getAppArgs.toList.drop 2).mapM fun a => do pure ((← ppExpr a).pretty.take 300)
+          pure s!"inner {inner.getAppFn.constName?}, discriminant {d.getAppFn.constName?} with {args}"
+        | _ => pure s!"head {e'.getAppFn.constName?}"
+      throwError "revealExecSuccessor: the successor does not evaluate ({desc})"
     ty := ty.replace fun x => if x == e then some e' else none
   let g' ← g.replaceTargetDefEq ty
   replaceMainGoal [g']
@@ -873,6 +902,55 @@ private def closeByKernelRfl (g : MVarId) : MetaM Unit := g.withContext do
   let thm ← withOptions (fun o => o.setBool `Elab.async false) do
     mkAuxLemma [] thmTy thmPf (cache := false)
   g.assign (mkAppN (mkConst thm) xs)
+
+/-- Close `(execStep o c).1 = none` when evaluating the step is stuck (on symbolic memory, ...):
+the next instruction cannot emit an event (`execStep_event_none`, its premise decided by the
+kernel). `false` if the goal has another shape or the instruction may emit. -/
+private def closeSilentStep (g : MVarId) : MetaM Bool := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  unless ty.isAppOfArity ``Eq 3 && (ty.getArg! 2).isAppOf ``Option.none do return false
+  let lhs := ty.getArg! 1
+  -- `(execStep o c).1`, as a function or a primitive projection
+  let ex? : Option Expr := match lhs with
+    | .proj ``Prod 0 x => some x
+    | x => if x.isAppOfArity ``Prod.fst 3 then some (x.getArg! 2) else none
+  let some ex := ex? | return false
+  unless ex.isAppOfArity `LeanNanoLlvm.Semantics.execStep 2 do return false
+  let c := ex.getArg! 1
+  let prem ← mkEq (mkApp (mkConst `LeanNanoLlvm.Semantics.Config.nextMayEmitB) c) (mkConst ``Bool.false)
+  let s ← saveState
+  try
+    let hp ← mkFreshExprMVar prem
+    closeByKernelRfl hp.mvarId!
+    g.assign (← mkExpectedTypeHint
+      (mkApp3 (mkConst `LeanNanoLlvm.Semantics.execStep_event_none) (ex.getArg! 0) c hp) ty)
+    return true
+  catch _ =>
+    restoreState s
+    return false
+
+/-- Close `(execStep o c).1 = some e` when the event `c` emits is `e` only up to arithmetic
+identities: evaluate it (`whnf`, default transparency), then prove the two events equal by
+simplification. -/
+private def closeEventEq (g : MVarId) : TacticM Unit := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  unless ty.isAppOfArity ``Eq 3 do throwError "closeEventEq: not an equation"
+  let lhs := ty.getArg! 1
+  let rhs := ty.getArg! 2
+  let ev ← withTransparency .default <| whnf lhs
+  unless ev.isAppOfArity ``Option.some 2 do throwError "closeEventEq: the target emits no event"
+  -- `lhs = ev` definitionally (checked with the proof); `ev = rhs` by simplification
+  let eqTy ← mkEq ev rhs
+  let h ← mkFreshExprSyntheticOpaqueMVar eqTy
+  let saved ← getGoals
+  setGoals [h.mvarId!]
+  evalTactic (← `(tactic| simp [simp_llvm, BitVec.sub_sdiv_mul_eq_srem, BitVec.sub_udiv_mul_eq_umod]))
+  let rest ← getGoals
+  unless rest.isEmpty do
+    setGoals rest
+    evalTactic (← `(tactic| rfl))
+  setGoals saved
+  g.assign (← mkExpectedTypeHint h ty)
 
 /-- The generic step by the interpreter (`LeanNanoLlvm.Refinement.ExecStep`), when the
 instruction-specific lemmas do not apply: the source of a refinement (`left`), its target, or the
@@ -950,7 +1028,14 @@ private def stepByExec (which : String) : TacticM Bool := do
     let n := if which == "left" then 1 else if which == "event" then 4 else 3
     let gs ← getGoals
     if gs.length < n + 1 then throwError "stepByExec: unexpected goals"
-    for g in gs.take n do closeByKernelRfl g
+    for (g, i) in (gs.take n).zipIdx do
+      try closeByKernelRfl g
+      catch e =>
+        -- the target's event, when it is not definitionally the source's: computed, then shown
+        -- equal by simplification (e.g. `a - sdiv a b * b` against `srem a b`)
+        if which == "event" && i == 3 then closeEventEq g
+        else if ← closeSilentStep g then pure ()
+        else throw e
     setGoals (gs.drop n)
     revealExecSuccessor
     -- the source's successor is well formed (for its next interpreter step)
@@ -972,6 +1057,10 @@ private def stepByExec (which : String) : TacticM Bool := do
   catch e =>
     if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
       IO.eprintln s!"stepByExec {which}: failed {(← e.toMessageData.toString).take 150}"
+    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+      let h ← IO.FS.Handle.mk f .append
+      h.putStrLn s!"{← IO.monoMsNow}   stepByExec {which} failed: {(← e.toMessageData.toString).take 1500}"
+      h.flush
     restoreState s
     return false
 
@@ -1201,6 +1290,26 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
     return ← trySplitStoredBit1
   return false
 
+/-- Evaluate the closed data layout and configuration of a refinement environment
+(`(RefinementEnv.ofTopLevel m cfg).dl`, ...) in a goal to literals once: steps that depend on them
+(a `getelementptr`'s index width, ...) then evaluate by simplification. -/
+private def normalizeEnvFields : TacticM Unit := do
+  let gs ← getGoals
+  let mut out : List MVarId := []
+  for g in gs do
+    let g' ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      let isField (e : Expr) : Bool :=
+        (e.isAppOfArity ``RefinementEnv.dl 1 || e.isAppOfArity ``RefinementEnv.cfg 1) &&
+          !e.hasFVar && !e.hasMVar && !e.hasLooseBVars
+      if (ty.find? isField).isNone then return g
+      let ty' ← Lean.Meta.transform ty (pre := fun e => do
+        if isField e then return .done (← withTransparency .default <| Lean.Meta.reduce e)
+        return .continue)
+      g.replaceTargetDefEq ty'
+    out := out ++ [g']
+  setGoals out
+
 /-- Fuel-bounded symbolic execution loop on all open `Config.IsRefinedBy` goals. -/
 private def symexecLoop (fuel : Nat) : TacticM Unit := do
   match fuel with
@@ -1222,6 +1331,14 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
         let cY := tgt.getAppArgs[2]!
         let (actX, actY) ← withMainContext do
           return (← inspectConfig cX, ← inspectConfig cY)
+        -- a log appended as it happens (`LNL_SYMEXEC_LOG`; messages are only shown when the
+        -- command ends, so they are lost when a run is cut short)
+        if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+          let desc : NextAction → String
+            | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {n.componentsRev.headD .anonymous}"
+            | .term n => s!"term {n.componentsRev.headD .anonymous}" | .unknown => "unknown"
+          let h ← IO.FS.Handle.mk f .append
+          h.putStrLn s!"{← IO.monoMsNow} {← g.getTag}: {desc actX} / {desc actY}"; h.flush
         match actX, actY with
         | .halted, .halted =>
           if ← tryFinishHalted then
@@ -1314,6 +1431,7 @@ elab "llvm_symexec" : tactic => do
   let before := (← getMCtx).decls
   let outer ← execFallbackUsed.get
   execFallbackUsed.set false
+  try normalizeEnvFields catch _ => pure ()
   symexecLoop 128
   let used ← execFallbackUsed.get
   execFallbackUsed.set (outer || used)

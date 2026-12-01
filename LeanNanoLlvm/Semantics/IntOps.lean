@@ -484,3 +484,36 @@ def bvUSubSat {w : Nat} (x y : BitVec w) : BitVec w :=
   if BitVec.usubOverflow x y then 0 else x - y
 
 end LeanNanoLlvm.Semantics
+
+namespace BitVec
+
+/-- Unsigned division and remainder: `x = x / y * y + x % y` (also for `y = 0`: `x / 0 = 0`,
+`x % 0 = x`). -/
+theorem sub_udiv_mul_eq_umod {n : Nat} (x y : BitVec n) : x - x / y * y = x % y := by
+  have hle : (x / y).toNat * y.toNat ≤ x.toNat := by
+    rw [toNat_udiv]; exact Nat.div_mul_le_self _ _
+  have hlt : (x / y).toNat * y.toNat < 2 ^ n := Nat.lt_of_le_of_lt hle x.isLt
+  apply eq_of_toNat_eq
+  rw [toNat_sub_of_le, toNat_mul, Nat.mod_eq_of_lt hlt, toNat_umod]
+  · rw [toNat_udiv]
+    have := Nat.div_add_mod x.toNat y.toNat
+    rw [Nat.mul_comm] at this
+    omega
+  · rw [le_def, toNat_mul, Nat.mod_eq_of_lt hlt]; exact hle
+
+/-- Signed: `x - sdiv x y * y = srem x y` (truncated division; holds for every `x`, `y`). -/
+theorem sub_sdiv_mul_eq_srem {n : Nat} (x y : BitVec n) : x - x.sdiv y * y = x.srem y := by
+  unfold sdiv srem
+  cases x.msb <;> cases y.msb <;> simp only
+  · exact sub_udiv_mul_eq_umod x y
+  · show x - -(x / -y) * y = x % -y
+    rw [← sub_udiv_mul_eq_umod x (-y)]
+    simp only [BitVec.neg_mul, BitVec.mul_neg, BitVec.sub_neg]
+  · show x - -(-x / y) * y = -(-x % y)
+    rw [← sub_udiv_mul_eq_umod (-x) y]
+    simp only [BitVec.neg_mul, BitVec.sub_eq_add_neg, BitVec.neg_neg, BitVec.neg_add]
+  · show x - (-x / -y) * y = -(-x % -y)
+    rw [← sub_udiv_mul_eq_umod (-x) (-y)]
+    simp only [BitVec.mul_neg, BitVec.sub_eq_add_neg, BitVec.neg_neg, BitVec.neg_add]
+
+end BitVec

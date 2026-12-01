@@ -766,6 +766,12 @@ def exposeProvenance : MemoryState → Provenance → MemoryState
     | _ =>
       ⟨nextAllocId, nextAddr, usedMem, objects, exposedGeneration, exposedProvenances, globalAddrs, funcAddrs, addrToFunc, wildcardResolved, inaccessible⟩
 
+@[simp] theorem exposeProvenance_objects (m : MemoryState) (p : Provenance) :
+    (m.exposeProvenance p).objects = m.objects := by
+  unfold exposeProvenance
+  repeat' split
+  all_goals rfl
+
 theorem exposeProvenance_preserves_wf {mem : MemoryState} (hwf : WellFormed mem) (prov : Provenance) :
     WellFormed (exposeProvenance mem prov) := by
   cases mem with
