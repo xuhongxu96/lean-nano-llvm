@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,10 +12,9 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` does not refine `@src`. Not yet decided (`llvm_disprove`): the
-refutation search does not cover this loop with a pointer argument. -/
-def alive2_727_claim : Prop :=
-  ¬ ll_refines% "define void @src(i4 %a, i4 %b, i4 %c, ptr %ptr, i4 %n) {
+/-- `@tgt` does not refine `@src`, as the issue says. -/
+theorem alive2_727 :
+    ¬ ll_refines% "define void @src(i4 %a, i4 %b, i4 %c, ptr %ptr, i4 %n) {
  entry:
   %u = urem i4 %n, 4
   %cc = icmp eq i4 %u, 0
@@ -49,6 +49,12 @@ loop:
 exit:
   ret void
 }
-"
+" := by
+  -- `%n = 0`: `%iv` runs 0, 4, 8, 12 and wraps to 0; `@tgt`'s `add nsw` overflows at 4 + 4 (a
+  -- `poison` branch condition, UB) while `@src` terminates. `%ptr` points 8 bytes into a
+  -- 16-byte global, so the stores (offsets -8 to 4) are in bounds.
+  llvm_disprove [.bv 4 (.value 0#4), .bv 4 (.value 0#4), .bv 4 (.value 0#4),
+    ll_global_ptr% "@w = global [16 x i8] zeroinitializer" "w" 8, .bv 4 (.value 0#4)]
+    (module := ll_mod% "@w = global [16 x i8] zeroinitializer")
 
 end LeanNanoLlvm.Tests.Alive2Issues

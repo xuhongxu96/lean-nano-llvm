@@ -455,7 +455,16 @@ private def stepSourceAction (act : NextAction) : TacticM Bool := do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.switch_val_det rfl rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat, bitvec_ofInt_negSucc]; rfl)))
+        -- the cases a symbolic scrutinee was split against (`trySplitSwitch`: `h_sw*`)
+        let hsw ← withMainContext do
+          let lctx ← getLCtx
+          return lctx.foldl (init := #[]) fun acc d =>
+            if !d.isImplementationDetail && d.userName.toString.startsWith "h_sw" then
+              acc.push (mkIdent d.userName) else acc
+        -- `c ≠ b` as `(c == b) = false`, the form `List.find?`'s test takes
+        let hswT ← hsw.mapM fun h => `(term| beq_false_of_ne $h)
+        evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat,
+          bitvec_ofInt_negSucc, beq_iff_eq, $[$hswT:term],*]; rfl)))
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ =>
@@ -572,7 +581,16 @@ private def stepTargetAction (act : NextAction) (side : ForallSide := {}) : Tact
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.switch_val_det_iff rfl rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat, bitvec_ofInt_negSucc]; rfl)))
+        -- the cases a symbolic scrutinee was split against (`trySplitSwitch`: `h_sw*`)
+        let hsw ← withMainContext do
+          let lctx ← getLCtx
+          return lctx.foldl (init := #[]) fun acc d =>
+            if !d.isImplementationDetail && d.userName.toString.startsWith "h_sw" then
+              acc.push (mkIdent d.userName) else acc
+        -- `c ≠ b` as `(c == b) = false`, the form `List.find?`'s test takes
+        let hswT ← hsw.mapM fun h => `(term| beq_false_of_ne $h)
+        evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat,
+          bitvec_ofInt_negSucc, beq_iff_eq, $[$hswT:term],*]; rfl)))
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ => restoreState s; return false
@@ -818,6 +836,119 @@ private def trySplitBranchValue (actX actY : NextAction) (side : ForallSide := {
   if e?.isNone && isCondBr actY then e? ← condBrValue? false side
   let some e := e? | return false
   splitOnBit1 e
+
+/-- The scrutinee of a `switch` the source (or target) is about to take, as a symbolic
+`BitVec w` (read off the step lemma's premise, like `condBrValue?`), with the case values (the
+terminator's, a closed list). -/
+private def switchValue? (source : Bool) (side : ForallSide := {}) :
+    TacticM (Option (Expr × Nat × List Int)) := do
+  let det := mkIdent side.detStep
+  let s ← saveState
+  let r ← try
+      if source then
+        evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
+        evalStep (← `(tactic| apply Step.switch_val_det rfl rfl rfl))
+      else
+        evalStep (← `(tactic| apply $det:ident))
+        evalStep (← `(tactic| apply Step.switch_val_det_iff rfl rfl rfl))
+      -- the premise `evalPureLeafExp? ... = some (.ok (.bv ?w (.value ?b)))`, by evaluation
+      let gs ← getGoals
+      let mut hcond? : Option MVarId := none
+      for g in gs do
+        let t ← instantiateMVars (← g.getType)
+        if t.isAppOfArity ``Eq 3 && (t.getArg! 1).isAppOf ``evalPureLeafExp? then
+          hcond? := some g; break
+      let some hcond := hcond? | throwError "switchValue?: no condition premise"
+      let hcondTy ← instantiateMVars (← hcond.getType)
+      setGoals [hcond]
+      evalStep (← `(tactic|
+        first
+        | rfl
+        | ((try llvm_step); exact ⟨rfl, HEq.rfl⟩)))
+      let rhs := (← instantiateMVars hcondTy).appArg!
+      let some b := (rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!) | pure none
+      let w? ← hcond.withContext do
+        let bTy ← whnfR (← inferType b)
+        let wE ← whnf (bTy.getArg! 0)
+        pure wE.rawNatLit?
+      let some w := w? | pure none
+      pure (some (b, w))
+    catch e =>
+      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+        let h ← IO.FS.Handle.mk f .append
+        h.putStrLn s!"{← IO.monoMsNow}   switchValue? failed: {(← e.toMessageData.toString).take 3000}"
+        h.flush
+      pure none
+  restoreState s
+  let some (b, w) := r | return none
+  unless b.hasFVar && !b.hasMVar do return none
+  let g ← getMainGoal
+  let cases? ← g.withContext do
+    let ty ← instantiateMVars (← g.getType)
+    let c := ty.getArg! (if source then 1 else 2)
+    let some term := (c.find? fun x => x.isAppOfArity ``AST.Terminator.switch 4) | return none
+    let casesE := term.getArg! 3
+    try
+      let cs ← unsafe evalExpr (List (Int × AST.BlockId))
+        (mkApp (mkConst ``List [0]) (← mkAppM ``Prod #[mkConst ``Int, mkConst ``AST.BlockId])) casesE
+      return some (cs.map (·.1))
+    catch e =>
+      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+        let h ← IO.FS.Handle.mk f .append
+        h.putStrLn s!"{← IO.monoMsNow}   switch cases failed: {(← e.toMessageData.toString).take 300}"
+        h.flush
+      return none
+  let some cases := cases? | return none
+  return some (b, w, cases)
+
+/-- Split a goal on the symbolic scrutinee `b : BitVec w` of a `switch` against its case values:
+`b = c₁` (substituted), `b ≠ c₁ ∧ b = c₂`, ..., and the default with every `b ≠ cᵢ` kept as a
+hypothesis (`h_sw*`, which the `switch` step uses to pick the default). -/
+private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
+  let isSwitch : NextAction → Bool
+    | .term nm => nm == ``AST.Terminator.switch
+    | _ => false
+  let mut r? : Option (Expr × Nat × List Int) := none
+  if isSwitch actX then r? ← switchValue? true
+  if r?.isNone && isSwitch actY then r? ← switchValue? false
+  let some (b, w, cases) := r? | return false
+  if cases.isEmpty then return false
+  -- already split against its cases (an `h_sw` hypothesis about it): nothing new to split
+  let already ← withMainContext do
+    let lctx ← getLCtx
+    return lctx.any fun d => d.userName.toString.startsWith "h_sw" && (d.type.find? (· == b)).isSome
+  if already then return false
+  let s ← saveState
+  try
+    let mut pending : MVarId := ← getMainGoal
+    let mut out : List MVarId := []
+    for k in cases do
+      let (posG, negG) ← pending.withContext do
+        let c ← mkAppM ``BitVec.ofInt #[mkNatLit w, toExpr k]
+        -- `c = b`: the orientation of the `switch`'s case test (`BitVec.ofInt w cv == bv`)
+        let prop ← mkEq c b
+        let nm := (← pending.getDecl).lctx.getUnusedName `h_sw
+        let (bp, bn) ← pending.byCases prop nm
+        -- equal: the scrutinee is the case value
+        let gp ← if b.isFVar then
+            try pure (← Lean.Meta.subst bp.mvarId bp.fvarId) catch _ => pure bp.mvarId
+          else pure bp.mvarId
+        -- the case value in the form the `switch` step's simp gives it
+        setGoals [bn.mvarId]
+        let hn := mkIdent nm
+        try evalStep (← `(tactic| simp [bitvec_ofInt_ofNat, bitvec_ofInt_negSucc] at $hn:ident))
+        catch _ => pure ()
+        pure (gp, (← getMainGoal))
+      setGoals [posG]
+      simpAfterStep
+      out := out ++ (← getGoals)
+      pending := negG
+    out := out ++ [pending]
+    setGoals out
+    return true
+  catch _ =>
+    restoreState s
+    return false
 
 /-- Handle nondeterministic `freeze` on `.poison` (peeling target via `of_freeze_poison_right` first,
     then matching source via `freeze_bv_poison_step`). -/
@@ -1531,6 +1662,9 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
                   anyProgress := true
                   remaining := remaining ++ (← getGoals)
                 else if needsSplit && (← trySplitBranchValue actX actY) then
+                  anyProgress := true
+                  remaining := remaining ++ (← getGoals)
+                else if needsSplit && (← trySplitSwitch actX actY) then
                   anyProgress := true
                   remaining := remaining ++ (← getGoals)
                 else if needsSplit then

@@ -69,17 +69,18 @@ private def topLevelOf (txt : String) (what : String) : TermElabM AST.TopLevel :
 elab "ll_mod% " s:str : term => do
   return toExpr (← topLevelOf s.getString "ll_mod%")
 
-/-- `ll_global_ptr% "<module text>" "<global>"`: the pointer to `@<global>` in the module's
-initialized memory (`moduleMem` under `SemanticsConfig.alive2`), as a `RegisterValue`: a
-counterexample's argument that points into an object of its initial memory. -/
-elab "ll_global_ptr% " s:str g:str : term => do
+/-- `ll_global_ptr% "<module text>" "<global>" [offset]`: the pointer to `@<global>` (plus `offset`
+bytes) in the module's initialized memory (`moduleMem` under `SemanticsConfig.alive2`), as a
+`RegisterValue`: a counterexample's argument that points into an object of its initial memory. -/
+elab "ll_global_ptr% " s:str g:str off?:(num)? : term => do
+  let off := (off?.map (·.getNat)).getD 0
   let tl ← topLevelOf s.getString "ll_global_ptr%"
   let mem := Semantics.moduleMem tl .alive2 .default64LE
   match mem.globalAddrs.get? (.name g.getString) with
   | some ⟨.concrete id, w, addr⟩ =>
     let idS := Syntax.mkNumLit (toString id)
     let wS := Syntax.mkNumLit (toString w)
-    let aS := Syntax.mkNumLit (toString addr.toNat)
+    let aS := Syntax.mkNumLit (toString (addr.toNat + off))
     elabTerm (← `(LeanNanoLlvm.Semantics.RegisterValue.ptr 0 (PoisonOr.value
       { prov := LeanNanoLlvm.Semantics.Provenance.concrete $idS, addrWidth := $wS,
         addr := BitVec.ofNat $wS $aS }))) none

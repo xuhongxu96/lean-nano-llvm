@@ -5,16 +5,17 @@ import LeanNanoLlvm.Refinement.LlText
 # Alive2 issue #1383: alive-tv loop unrolling rejects valid transformations (missing or stale exit values)
 
 <https://github.com/AliveToolkit/alive2/issues/1383>: phi folded: equal on every edge.
+Our analogue was a gap in `llvm_symexec`: a `switch` on a symbolic value was not split by its
+cases.
 -/
 
 namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `llvm_refine` does
-not handle this loop. -/
-def alive2_1383_claim : Prop :=
-  ll_refines% "define i32 @src(i32 %0) {
+/-- `@tgt` refines `@src`, as the issue says. -/
+theorem alive2_1383 :
+    ll_refines% "define i32 @src(i32 %0) {
 entry:
   br label %H
 
@@ -68,6 +69,8 @@ X:
   %r = phi i32 [ %4, %J ], [ 0, %H ]
   ret i32 %r
 }
-"
+" := by
+  -- the `switch` on `%0` split by its cases: each path is at most two trips round the loop
+  llvm_refine
 
 end LeanNanoLlvm.Tests.Alive2Issues
