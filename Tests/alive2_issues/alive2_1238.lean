@@ -1,4 +1,5 @@
 import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -11,11 +12,13 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-/-- The issue's claim: `@tgt` refines `@src`. Not yet decided (`llvm_refine`): `allockind` is not
-modelled (as in `llubi`): `@myalloc` is an opaque external call, whose removal changes the
-trace, so under our model the claim does not hold. -/
-def alive2_1238_claim : Prop :=
-  ll_refines% "define i64 @src() {
+/-- Under our semantics `@tgt` does not refine `@src` (the issue's claim, which assumes
+`allockind("alloc")` makes `@myalloc` an allocator, is reversed): `allockind` has no effect here,
+as in `llubi` (`difftest/BUGS.md` M7), so `@myalloc` is an external call, an event `@src` emits
+and `@tgt` does not. A switch modelling `allockind` as Alive2 does (an allocation of unknown size,
+no event) would make the claim hold: `llvm.objectsize`'s maximum form may then return `-1`. -/
+theorem alive2_1238 :
+    ¬ ll_refines% "define i64 @src() {
   %stack = call ptr @myalloc()
   %sz = call i64 @llvm.objectsize.i64.p0(ptr %stack, i1 false, i1 false, i1 false)
   ret i64 %sz
@@ -27,6 +30,7 @@ define i64 @tgt() {
 
 declare ptr @myalloc() allockind(\"alloc\")
 declare i64 @llvm.objectsize.i64.p0(ptr, i1, i1, i1)
-"
+" := by
+  llvm_disprove []
 
 end LeanNanoLlvm.Tests.Alive2Issues
