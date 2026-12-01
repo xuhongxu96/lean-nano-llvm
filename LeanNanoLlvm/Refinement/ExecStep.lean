@@ -645,6 +645,86 @@ theorem Config.IsRefinedBy.of_exec_event_refined {callerIds : List AllocId}
   rw [h2] at hce
   exact ⟨by rw [← hev']; exact hevY, hce.symm⟩
 
+/-- **The same `load` on both sides**, in the same memory and context: every outcome of the
+target's load (a value, UB, an error) is the source's too, provided the source's pointer operand
+evaluates to whatever the target's does (`hptr`; the memory read is the one that evaluation
+leaves). It suffices that the successors are related for
+every value both may read. -/
+theorem Config.IsRefinedBy.of_load_both {callerIds : List AllocId} {stX stY : MachineState}
+    {frameX frameY : CallFrame} {callersX callersY : List CallFrame} {iidX iidY : InstructionId}
+    {restX restY : Code} {ty ptrTy : LlvmType} {ptrExpX ptrExpY : Exp} {align? : Option Nat}
+    {noundef : Bool} {md : List ValueAttr}
+    (hfX : stX.frames = frameX :: callersX)
+    (hcX : frameX.remainingCode = (iidX, .load ty ptrTy ptrExpX align? false noundef md) :: restX)
+    (hfY : stY.frames = frameY :: callersY)
+    (hcY : frameY.remainingCode = (iidY, .load ty ptrTy ptrExpY align? false noundef md) :: restY)
+    (hdl : stX.dataLayout = stY.dataLayout)
+    (hcfg : stX.config = stY.config)
+    (hptr : ∀ r, EvalExp stY.dataLayout stY.config frameY.registers stY.memory ptrTy ptrExpY r →
+      EvalExp stX.dataLayout stX.config frameX.registers stX.memory ptrTy ptrExpX r)
+    (h : ∀ (val : RegisterValue) (m1 : MemoryState) (p : Provenance) (mo : MemoryObject), Config.IsRefinedBy callerIds
+        (finishRegInstr stX frameX callersX restX iidX val (m1.bindWildcard p mo.allocId))
+        (finishRegInstr stY frameY callersY restY iidY val (m1.bindWildcard p mo.allocId))) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  have stepX : ∀ {c}, StepInstr stX frameX callersX iidX restX
+      (.load ty ptrTy ptrExpX align? false noundef md) none c → Step (.running stX) none c :=
+    fun hX => (Step.instr_iff hfX hcX).mpr hX
+  cases hs with
+  | load_ok he hv hb hc =>
+    refine ⟨rfl, Config.IsRefinedBy.of_step_left (stepX ?_) (h _ _ _ _)⟩
+    exact StepInstr.load_ok (hptr _ he) (by rw [hdl, hcfg] at *; exact hv)
+      (by rw [hdl, hcfg]; exact hb) (by rw [hdl]; exact hc)
+  | load_md_err he hv hb hc =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left
+      (stepX (StepInstr.load_md_err (hptr _ he) (by rw [hdl, hcfg] at *; exact hv)
+        (by rw [hdl, hcfg]; exact hb) (by rw [hdl]; exact hc)))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | load_ptr_err he =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left (stepX (StepInstr.load_ptr_err (hptr _ he)))
+      (Config.IsRefinedBy.refl _ _)⟩
+  | @load_ptr_poison _ _ _ _ _ _ _ _ _ msg he =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .ub msg)
+      (stepX (StepInstr.load_ptr_poison (msg := msg) (hptr _ he))) (Config.IsRefinedBy.refl _ _)⟩
+  | @load_ptr_nonptr _ _ _ _ _ _ _ _ _ msg he hne =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .staticError msg)
+      (stepX (StepInstr.load_ptr_nonptr (msg := msg) (hptr _ he) hne)) (Config.IsRefinedBy.refl _ _)⟩
+  | load_mem_err he hv =>
+    exact ⟨rfl, Config.IsRefinedBy.of_step_left
+      (stepX (StepInstr.load_mem_err (hptr _ he) (by rw [hdl, hcfg] at *; exact hv)))
+      (Config.IsRefinedBy.refl _ _)⟩
+
+
+/-- A `load` whose pointer operand (a leaf) evaluates to an error steps only to that error. -/
+theorem Config.IsRefinedBy.of_load_leaf_err_right {callerIds : List AllocId} {cX : Config}
+    {stY : MachineState} {frameY : CallFrame} {callersY : List CallFrame} {iidY : InstructionId}
+    {restY : Code} {ty ptrTy : LlvmType} {ptrExp : Exp} {align? : Option Nat} {isVol noundef : Bool}
+    {md : List ValueAttr} {err : ExecError}
+    (hfY : stY.frames = frameY :: callersY)
+    (hcY : frameY.remainingCode = (iidY, .load ty ptrTy ptrExp align? isVol noundef md) :: restY)
+    (hleaf : evalPureLeafExp? stY.dataLayout stY.config frameY.registers stY.memory ptrTy ptrExp =
+      some (.error err))
+    (h : Config.IsRefinedBy callerIds cX (Config.ofError err)) :
+    Config.IsRefinedBy callerIds cX (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  have hE : ∀ r, EvalExp stY.dataLayout stY.config frameY.registers stY.memory ptrTy ptrExp r →
+      r = .error err := fun r hr => by
+    cases hr with
+    | leaf_ok h' => rw [hleaf] at h'; cases h'
+    | leaf_err h' => rw [hleaf] at h'; cases h'; rfl
+    | _ => simp_all [evalPureLeafExp?]
+  cases hs with
+  | load_ok he => cases hE _ he
+  | load_md_err he => cases hE _ he
+  | load_ptr_err he => cases hE _ he; exact ⟨rfl, h⟩
+  | load_ptr_poison he => cases hE _ he
+  | load_ptr_nonptr he => cases hE _ he
+  | load_mem_err he => cases hE _ he
+
 /-! ### Accesses through address 0
 
 No object of a well-formed memory contains address 0 (`MemoryState.verifyMemAccess_addr_zero`),
