@@ -189,6 +189,7 @@ def applySingleAttrPure (dl : DataLayout) (mem : MemoryState) (ty : LlvmType)
     | other => .ok other
   | .noalias => .ok val
   | .readonly => .ok val
+  | .deadOnReturn => .ok val
 
 /-- Apply attributes in list order. -/
 def applyValueAttrsSeq (dl : DataLayout) (mem : MemoryState) (ty : LlvmType)

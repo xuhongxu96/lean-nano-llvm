@@ -151,10 +151,22 @@ def finishVoidInstr (st : MachineState) (frame : CallFrame) (callers : List Call
   .running (st.withFramesAndMemory
     (frame.advance restCode frame.registers frame.frameAllocas :: callers) mem')
 
+/-- The objects `dead_on_return` arguments of a call point into, each overwritten with `poison`
+(as a write `(id, 0, bytes)`, the shape of the environment's writes). -/
+def deadOnReturnWrites (mem : MemoryState) (d : Declaration) (siteAttrs : List (List ValueAttr))
+    (argVals : List RegisterValue) : List (AllocId × Nat × Array MemByte) :=
+  argVals.zipIdx.filterMap fun (v, i) =>
+    if (withSiteAttrs (d.argAttrs.getD i []) (siteAttrs.getD i [])).contains .deadOnReturn then
+      match v with
+      | .ptr _ (.value p) =>
+        (mem.resolveObject? p).map fun mo => (mo.allocId, 0, Array.replicate mo.size MemByte.poison)
+      | _ => none
+    else none
+
 /-- A call to a function the module only declares. UB if the declaration's type does not match
 the call or an argument violates its parameter attributes; with `SemanticsConfig.extCalls` the
 external environment then answers it: the call is recorded (`externalCall` event, history), the
-environment's writes are applied, and the call returns the environment's value (the type's zero if
+environment's writes are applied (and, with `deadOnReturn`, `dead_on_return` arguments' objects become `poison`), and the call returns the environment's value (the type's zero if
 the environment gives a value of another type). Without `extCalls`, or with no declaration, the call
 is outside what we execute (a static error). -/
 def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
@@ -176,6 +188,11 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
           let seen := st.extSeen mem argVals
           let hist := st.extHistory ++ [(fid.toString, argVals, seen)]
           let mem' := (st.ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
+          -- what `dead_on_return` arguments point to is dead after the call
+          let mem' := if st.config.deadOnReturn then
+              (deadOnReturnWrites mem' d siteAttrs argVals).foldl
+                (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem'
+            else mem'
           let st' := { st with extHistory := hist }
           let ev := some (TraceEvent.externalCall fid.toString argVals seen)
           -- the event does not depend on what the environment returns
@@ -1481,10 +1498,14 @@ theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy?
   unfold externalCallStep
   dsimp only
   repeat' split
+  all_goals dsimp only
+  repeat' split
   all_goals first
     | trivial
     | exact foldl_writeObjectBytes_wf _ hwf
+    | exact foldl_writeObjectBytes_wf _ (foldl_writeObjectBytes_wf _ hwf)
     | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ hwf)
+    | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ (foldl_writeObjectBytes_wf _ hwf))
     | exact configOfError_wf _
 
 private theorem finishCallResult_wf {st frame callers rest iid retTy val mem'}

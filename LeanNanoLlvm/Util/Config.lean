@@ -126,6 +126,10 @@ structure SemanticsConfig : Type where
   default, and `llubi`'s behaviour): they are `undef` bytes when `undef` is enabled and `poison`
   otherwise. On: Alive2's model, where `undef` values exist but memory is never `undef`. -/
   uninitPoison  : Bool := false
+  /-- Whether the memory a `dead_on_return` argument of an external call points to is dead after
+  the call: the object's bytes are `poison` afterwards (LangRef). Off (the default, and `llubi`'s
+  behaviour): the attribute has no effect. -/
+  deadOnReturn  : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig
@@ -141,7 +145,8 @@ uninitialized memory and padding are `poison` (`uninitPoison`), and calls to dec
 functions go to the external environment. On programs with neither `undef` nor such calls it
 coincides with `modern`. (`withUndef` is `llubi`'s model of `undef`: there uninitialized memory
 is `undef` too.) -/
-def alive2 : SemanticsConfig := { undefMode := .nondet, extCalls := true, uninitPoison := true }
+def alive2 : SemanticsConfig :=
+  { undefMode := .nondet, extCalls := true, uninitPoison := true, deadOnReturn := true }
 
 /-- Deterministic execution mode (matches `llubi --deterministic`). -/
 def deterministic : SemanticsConfig :=

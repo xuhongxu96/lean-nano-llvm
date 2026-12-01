@@ -226,6 +226,68 @@ theorem Config.Avoids.of_exec_det {callerIds : List AllocId} {st : MachineState}
     obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
     rw [h1, h2]; exact ⟨hev, h⟩
 
+/-- The name an `alloca` gives its object. -/
+def allocaObjName : InstructionId → String
+  | .id rid => rid.toString
+  | .void n => s!"alloca.{n}"
+
+/-- **The same `alloca` on both sides**, in the same memory: whatever placement the target's
+allocation takes, the source's may take too (`MemoryState.AllocSpec` of the same request), and an
+out-of-memory or size error of the target is the source's as well. So it suffices that the
+successors are related for every allocation the specification allows. -/
+theorem Config.IsRefinedBy.of_alloca_both {callerIds : List AllocId} {stX stY : MachineState}
+    {frameX frameY : CallFrame} {callersX callersY : List CallFrame} {iidX iidY : InstructionId}
+    {restX restY : Code} {allocTy : LlvmType} {align? : Option Nat} {addrSpace : Nat}
+    (hfX : stX.frames = frameX :: callersX)
+    (hcX : frameX.remainingCode = (iidX, .alloca allocTy none align? addrSpace) :: restX)
+    (hfY : stY.frames = frameY :: callersY)
+    (hcY : frameY.remainingCode = (iidY, .alloca allocTy none align? addrSpace) :: restY)
+    (hmem : stX.memory = stY.memory) (hdl : stX.dataLayout = stY.dataLayout)
+    (hcfg : stX.config = stY.config)
+    (hname : allocaObjName iidX = allocaObjName iidY)
+    (hinit : allocaInitKind frameX.defn iidX = allocaInitKind frameY.defn iidY)
+    (h : ∀ obj mem', MemoryState.AllocSpec stY.memory stY.dataLayout stY.config
+        (stY.dataLayout.typeAllocSize allocTy * 1) (align?.getD (stY.dataLayout.typePrefAlign allocTy))
+        (allocaObjName iidY) addrSpace (allocaInitKind frameY.defn iidY) .stack false obj mem' →
+      Config.IsRefinedBy callerIds
+        (finishRegInstr stX frameX callersX restX iidX
+          (.ptr addrSpace (.value (MemoryState.derivePointer stY.dataLayout obj))) mem'
+          (obj.allocId :: frameX.frameAllocas))
+        (finishRegInstr stY frameY callersY restY iidY
+          (.ptr addrSpace (.value (MemoryState.derivePointer stY.dataLayout obj))) mem'
+          (obj.allocId :: frameY.frameAllocas))) :
+    Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
+  apply Config.IsRefinedBy.of_step_right_forall
+  intro ev cY' hs
+  rw [Step.instr_iff hfY hcY] at hs
+  cases hs with
+  | @alloca_ok _ _ _ _ count m1 obj mem' hcnt hspec =>
+    obtain ⟨rfl, rfl⟩ := hcnt
+    have hspec' : MemoryState.AllocSpec stY.memory stY.dataLayout stY.config
+        (stY.dataLayout.typeAllocSize allocTy * 1) (align?.getD (stY.dataLayout.typePrefAlign allocTy))
+        (allocaObjName iidY) addrSpace (allocaInitKind frameY.defn iidY) .stack false obj mem' := hspec
+    refine ⟨rfl, Config.IsRefinedBy.of_step_left ((Step.instr_iff hfX hcX).mpr ?_) (h _ _ hspec')⟩
+    have hsX : MemoryState.AllocSpec stX.memory stX.dataLayout stX.config
+        (stX.dataLayout.typeAllocSize allocTy * 1) (align?.getD (stX.dataLayout.typePrefAlign allocTy))
+        (allocaObjName iidX) addrSpace (allocaInitKind frameX.defn iidX) .stack false obj mem' := by
+      rw [hmem, hdl, hcfg, hname, hinit]; exact hspec'
+    have := StepInstr.alloca_ok (st := stX) (frame := frameX) (callers := callersX) (iid := iidX)
+      (rest := restX) (allocTy := allocTy) (numEl? := none) (align? := align?) (addrSpace := addrSpace)
+      (count := 1) (m1 := stX.memory) ⟨rfl, rfl⟩ hsX
+    rwa [hdl] at this
+  | alloca_bad_size hcnt hbig =>
+    obtain ⟨rfl, rfl⟩ := hcnt
+    refine ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .ub "")
+      ((Step.instr_iff hfX hcX).mpr ?_) Config.IsRefinedBy.of_ub_left⟩
+    exact StepInstr.alloca_bad_size (count := 1) (m1 := stX.memory) (msg := "") ⟨rfl, rfl⟩
+      (by rw [hdl]; exact hbig)
+  | alloca_oom hcnt hoom =>
+    obtain ⟨rfl, rfl⟩ := hcnt
+    refine ⟨rfl, Config.IsRefinedBy.of_step_left (cX' := .resourceError .outOfMemory)
+      ((Step.instr_iff hfX hcX).mpr ?_) (Config.IsRefinedBy.of_canAbort (AbortsAfter.resourceError _))⟩
+    exact StepInstr.alloca_oom (count := 1) (m1 := stX.memory) ⟨rfl, rfl⟩
+      (by rw [hmem, hdl, hcfg]; exact hoom)
+
 /-- **A step with an event, against a target termination**: the source's only step (up to error
 messages, under every oracle) emits `e`. A run of the source refined by the target's events
 starts with `e` refined by the target's first event `eY`; so the source avoids the termination

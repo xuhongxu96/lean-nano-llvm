@@ -174,6 +174,7 @@ against LangRef semantics; these are Alive2's.
 | M5 | Uninitialized memory and padding with `undef` enabled: `llubi` (and `SemanticsConfig.withUndef`, our default `undef` model) makes them `undef` bytes; Alive2 makes them `poison` while keeping `undef` values (its counterexamples read a struct's padding after a store as `poison`). This is a configuration switch, `SemanticsConfig.uninitPoison`, set in `SemanticsConfig.alive2`, which obligations of pairs with `undef` now use (they used `withUndef`). Case `1682f628bc4638ff`. |
 | M6 | `getelementptr inrange(start, end)` is accepted and has no effect, as in `llubi` (a TODO there); LangRef makes an access outside the range through such a pointer UB. Reproducer: Tests/alive2_issues/alive2_1396.ll. |
 | M7 | `allockind`/`allocsize` on a declared function are accepted and have no effect (as in `llubi`, which models only its own allocators): such a function is an external call, so removing an unused allocation through it changes the trace. Reproducer: Tests/alive2_issues/alive2_1238.lean. |
+| M8 | `dead_on_return` on a call argument: `llubi` ignores it; LangRef makes the memory the argument points to dead once the callee returns. With `SemanticsConfig.deadOnReturn` (on in the `alive2` preset) the object becomes `poison` after an external call. Reproducer: Tests/alive2_issues/alive2_1378.lean. |
 
 ## Retracted candidates
 

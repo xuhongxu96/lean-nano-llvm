@@ -436,6 +436,9 @@ inductive ValueAttr : Type where
   | sret (ty : LlvmType)
   | noalias
   | readonly
+  /-- `dead_on_return`: the memory the argument points to is dead once the callee returns (its
+  contents are poison afterwards under `SemanticsConfig.deadOnReturn`). -/
+  | deadOnReturn
 deriving Repr, DecidableEq
 
 /-- LLVM operand expressions and constants. -/

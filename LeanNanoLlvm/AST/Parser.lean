@@ -440,7 +440,11 @@ def parseValueAttrs (fuel : Nat) : ParseM (List ValueAttr) := do
     | .ident "nofree" | .ident "writeonly" | .ident "readnone" | .ident "returned"
     | .ident "immarg" | .ident "dead_on_unwind" | .ident "writable" | .ident "nest"
     | .ident "swiftself" | .ident "swifterror" | .ident "inalloca" | .ident "preallocated"
-    | .ident "captures" | .ident "dead_on_return" | .ident "initializes" | .ident "noread"
+    | .ident "dead_on_return" =>
+      let _ ← bump
+      skipParenGroup fuel
+      attrs := .deadOnReturn :: attrs
+    | .ident "captures" | .ident "initializes" | .ident "noread"
     | .ident "nowrite" =>
       let _ ← bump
       skipParenGroup fuel
