@@ -1342,4 +1342,409 @@ theorem ExtraObj.write_k {k : AllocId} {mX mY : MemoryState} (h : ExtraObj k mX 
   · rw [hx4]; exact h.funcs
   · rw [hx5]; exact h.inacc
 
+/-! ### Memories with the same objects up to bytes -/
+
+/-- An object without its bytes. -/
+def MemoryObject.strip (mo : MemoryObject) : MemoryObject := { mo with bytes := #[] }
+
+/-- Two memories with the same objects up to their bytes (and the same resolution state). -/
+structure SameShape (m1 m2 : MemoryState) : Prop where
+  get : ∀ id, (m1.objects.get? id).map MemoryObject.strip = (m2.objects.get? id).map MemoryObject.strip
+  exposed : m1.exposedProvenances = m2.exposedProvenances
+  wres : m1.wildcardResolved = m2.wildcardResolved
+
+theorem SameShape.refl (m : MemoryState) : SameShape m m := ⟨fun _ => rfl, rfl, rfl⟩
+
+theorem SameShape.trans {m1 m2 m3 : MemoryState} (h12 : SameShape m1 m2) (h23 : SameShape m2 m3) :
+    SameShape m1 m3 := ⟨fun id => (h12.get id).trans (h23.get id), h12.exposed.trans h23.exposed,
+  h12.wres.trans h23.wres⟩
+
+theorem SameShape.write (m : MemoryState) (a o : Nat) (bs : Array MemByte) :
+    SameShape m (m.writeObjectBytes a o bs) := by
+  obtain ⟨h1, h2, -, -, -⟩ := writeObjectBytes_fields m a o bs
+  refine ⟨fun id => ?_, h1.symm, h2.symm⟩
+  by_cases hid : a = id
+  · subst hid
+    rw [objects_get?_writeObjectBytes_self]
+    cases m.objects.get? a <;> rfl
+  · rw [MemoryState.objects_get?_writeObjectBytes_ne _ _ _ _ hid]
+
+theorem strip_eq {mo mo' : MemoryObject} (h : MemoryObject.strip mo = MemoryObject.strip mo') :
+    mo.allocId = mo'.allocId ∧ mo.baseAddr = mo'.baseAddr ∧ mo.size = mo'.size ∧
+      mo.state = mo'.state ∧ mo.isConstant = mo'.isConstant ∧ mo.addrSpace = mo'.addrSpace := by
+  cases mo; cases mo'
+  simp only [MemoryObject.strip, MemoryObject.mk.injEq] at h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, -⟩ := h
+  exact ⟨h1, h2, h3, h7, h9, h5⟩
+
+theorem inBounds_strip {mo mo' : MemoryObject} (h : MemoryObject.strip mo = MemoryObject.strip mo')
+    (a : Nat) : mo.inBounds a = mo'.inBounds a := by
+  obtain ⟨-, hb, hs, -⟩ := strip_eq h
+  unfold MemoryObject.inBounds; rw [hb, hs]
+
+theorem SameShape.findExposed {m1 m2 : MemoryState} (h : SameShape m1 m2) (gen : Nat)
+    (known? : Option AllocId) (addr : Nat) :
+    ∀ l, (MemoryState.resolveObject?.findExposed m1 gen known? addr l).map MemoryObject.strip =
+      (MemoryState.resolveObject?.findExposed m2 gen known? addr l).map MemoryObject.strip
+  | [] => rfl
+  | (id, g) :: l => by
+    have ih := SameShape.findExposed h gen known? addr l
+    have hg := h.get id
+    simp only [MemoryState.resolveObject?.findExposed]
+    split
+    · cases h1 : m1.objects.get? id <;> cases h2 : m2.objects.get? id <;>
+        rw [h1, h2] at hg <;> simp only [Option.map_none, Option.map_some, reduceCtorEq,
+          Option.some.injEq] at hg
+      · exact ih
+      · rename_i mo1 mo2
+        obtain ⟨-, -, -, hst, -⟩ := strip_eq hg
+        simp only [hst, inBounds_strip hg]
+        split
+        · simp [hg]
+        · exact ih
+    · exact ih
+
+theorem SameShape.resolve {m1 m2 : MemoryState} (h : SameShape m1 m2) (p : Pointer) :
+    (m1.resolveObject? p).map MemoryObject.strip = (m2.resolveObject? p).map MemoryObject.strip := by
+  unfold MemoryState.resolveObject?
+  cases p.prov with
+  | nullary => rfl
+  | concrete c => exact h.get c
+  | wildcard gen known? wid =>
+    dsimp only
+    rw [h.wres]
+    split
+    · rename_i fixedId _
+      split
+      · have hg := h.get fixedId
+        cases h1 : m1.objects.get? fixedId <;> cases h2 : m2.objects.get? fixedId <;>
+          rw [h1, h2] at hg <;> simp only [Option.map_none, Option.map_some, reduceCtorEq,
+            Option.some.injEq] at hg
+        all_goals first
+          | rfl
+          | (rename_i mo1 mo2
+             obtain ⟨-, -, -, hst, -⟩ := strip_eq hg
+             simp only [hst, inBounds_strip hg]
+             split <;> simp [hg])
+      · rfl
+    · rw [h.exposed]; exact h.findExposed gen known? _ _
+
+/-! ### An environment whose history names no allocation writes into none -/
+
+theorem ExtWritesIsRefinedBy.below_zero_nil :
+    ∀ {W W' : List (AllocId × Nat × Array MemByte)},
+      ExtWritesIsRefinedBy (MemoryInjection.below 0) W W' → W = []
+  | [], _, _ => rfl
+  | (a, _, _) :: _, (_, _, _) :: _, h => by
+    simp [ExtWritesIsRefinedBy, MemoryInjection.below] at h
+  | _ :: _, [], h => False.elim h
+
+theorem ExtWritesIsRefinedBy.nil_left {inj : MemoryInjection} :
+    ∀ {W : List (AllocId × Nat × Array MemByte)}, ExtWritesIsRefinedBy inj [] W → W = []
+  | [], _ => rfl
+  | _ :: _, h => False.elim h
+
+/-- **A monotone environment given a history that names no allocation writes into no object.** -/
+theorem ExtEnv.Monotone.writes_nil {ext : ExtEnv} {hist : List ExtCall} (hm : ext.Monotone)
+    (hh : ∀ c ∈ hist, (TraceEvent.externalCall c.1 c.2.1 c.2.2).ptrIds = []) :
+    ext.writes hist = [] :=
+  ExtWritesIsRefinedBy.below_zero_nil (hm.writes (MemoryInjection.below 0) hist hist
+    (ExtHistIsRefinedBy.below_self hist fun c hc a ha => by rw [hh c hc] at ha; cases ha))
+
+/-! ### Writes through a `nocapture` argument: a buffer against a window -/
+
+/-- The source's buffer `k` (at `pX`, `len` bytes) and the target's object `dId` (`pY` at offset
+`dOff` in it): the buffer refined by the target's window; everything else as in `mX0` / `mY0`. -/
+def Win (mX0 mY0 : MemoryState) (k dId dOff len : Nat) (pX pY : Pointer)
+    (mX mY : MemoryState) : Prop :=
+  mY.WellFormed ∧ SameShape mY0 mY ∧
+  ExtraObj k mX mY0 ∧
+  (∀ id, id ≠ dId → mY.objects.get? id = mY0.objects.get? id) ∧
+  ∃ ok od od0, mX.objects.get? k = some ok ∧ ok.allocId = k ∧ ok.baseAddr = pX.addr.toNat ∧
+    ok.size = len ∧
+    ok.bytes.size = len ∧ mY.objects.get? dId = some od ∧ mY0.objects.get? dId = some od0 ∧
+    od.allocId = dId ∧ od.baseAddr = od0.baseAddr ∧ od.size = od0.size ∧
+    od.bytes.size = od0.bytes.size ∧
+    pY.addr.toNat = od.baseAddr + dOff ∧ dOff + len ≤ od.size ∧
+    (∀ i, (i < dOff ∨ dOff + len ≤ i) →
+      od.bytes.getD i MemByte.poison = od0.bytes.getD i MemByte.poison) ∧
+    (∀ j < len, dOff + j < od.bytes.size →
+      MemByte.IsRefinedBy .id (ok.bytes.getD j MemByte.poison) (od.bytes.getD (dOff + j) MemByte.poison))
+
+theorem byteArray_size_of_refined {inj : MemoryInjection} {b1 b2 : Array MemByte}
+    (h : ByteArrayIsRefinedBy inj b1 b2) : b1.size = b2.size := h.1
+
+/-- **Refined writes through a `nocapture` argument** (argument 0 of a one-argument call): the
+source's into its buffer `k`, the target's into its window. Each pair either makes the source UB
+(a write outside its buffer) or keeps `Win`. -/
+theorem applyArgWrites_win {cfg : SemanticsConfig} {d : Declaration}
+    {sa : List (List ValueAttr)} (hnc : isNoCaptureArg cfg d sa 0 = true)
+    {mX0 mY0 : MemoryState} {k dId dOff len asX asY : Nat} {pX pY : Pointer}
+    (hpX : pX.prov = .concrete k) (hres0 : ∃ od0, mY0.resolveObject? pY = some od0 ∧ od0.allocId = dId) :
+    ∀ (AX AY : List (Nat × Int × Array MemByte)) (mX mY : MemoryState),
+      ArgWritesIsRefinedBy .id AX AY → Win mX0 mY0 k dId dOff len pX pY mX mY →
+      (∃ msg, applyArgWrites cfg d sa [.ptr asX (.value pX)] mX AX = .error (.immediateUB msg)) ∨
+      (∃ mX' mY', applyArgWrites cfg d sa [.ptr asX (.value pX)] mX AX = .ok mX' ∧
+        applyArgWrites cfg d sa [.ptr asY (.value pY)] mY AY = .ok mY' ∧
+        Win mX0 mY0 k dId dOff len pX pY mX' mY')
+  | [], [], mX, mY, _, hw => .inr ⟨mX, mY, rfl, rfl, hw⟩
+  | [], _ :: _, _, _, h, _ => False.elim h
+  | _ :: _, [], _, _, h, _ => False.elim h
+  | (i, rel, bX) :: AX, (i', rel', bY) :: AY, mX, mY, h, hw => by
+    obtain ⟨rfl, rfl, hb, hrest⟩ := h
+    have ih := applyArgWrites_win (mX0 := mX0) (dOff := dOff) (len := len) (asX := asX) (asY := asY) hnc hpX hres0 AX AY
+    obtain ⟨hwfY, hshY, hgX, hgY, ok, od, od0, hok, hokid, hokb, hoks, hokbs, hod, hod0, hodid, hodb,
+      hods, hodbs, hpY, hwin, hout, hin⟩ := hw
+    simp only [applyArgWrites]
+    by_cases hi : isNoCaptureArg cfg d sa i = true
+    · rw [if_pos hi, if_pos hi]
+      cases i with
+      | succ i =>
+        left
+        simp
+      | zero =>
+        simp only [List.getD_cons_zero]
+        -- the source's buffer
+        have hrX : mX.resolveObject? pX = some ok := by
+          simp only [MemoryState.resolveObject?, hpX]; exact hok
+        -- the target's object, as in `mY0`
+        obtain ⟨od0', hr0, hid0⟩ := hres0
+        have hsr := hshY.resolve pY
+        rw [hr0, Option.map_some] at hsr
+        obtain ⟨od', hr', hstrip⟩ : ∃ od', mY.resolveObject? pY = some od' ∧
+            MemoryObject.strip od0' = MemoryObject.strip od' := by
+          cases h' : mY.resolveObject? pY with
+          | none => rw [h'] at hsr; cases hsr
+          | some od' => rw [h'] at hsr; exact ⟨od', rfl, Option.some.inj hsr⟩
+        obtain ⟨hidd, -⟩ := strip_eq hstrip
+        obtain ⟨key, hkey⟩ := resolveObject?_get hr'
+        have hkeq : key = dId := by
+          have := (hwfY.objects_wf key od' hkey).1; rw [← this, ← hidd, hid0]
+        subst hkeq
+        rw [hod] at hkey
+        cases hkey
+        rw [hrX, hr']
+        simp only []
+        have habsX : ((pX.addr.toNat : Int) - (ok.baseAddr : Int) + rel) = rel := by rw [hokb]; omega
+        rw [habsX]
+        by_cases hbad : rel < 0 ∨ rel + bX.size > ok.size
+        · left; rw [if_pos hbad]; exact ⟨_, rfl⟩
+        · rw [if_neg hbad]
+          have hszb : bX.size = bY.size := hb.1
+          have habsY : ((pY.addr.toNat : Int) - (od.baseAddr : Int) + rel) = (dOff : Int) + rel := by
+            rw [hpY]; omega
+          rw [habsY, if_neg (by omega)]
+          obtain ⟨r, rfl⟩ : ∃ r : Nat, rel = (r : Int) := ⟨rel.toNat, by omega⟩
+          have hr : r + bX.size ≤ len := by rw [← hoks]; omega
+          have hX1 : ((r : Int)).toNat = r := by omega
+          have hY1 : ((dOff : Int) + (r : Int)).toNat = dOff + r := by omega
+          rw [hX1, hY1, hokid, hodid]
+          apply ih _ _ hrest
+          refine ⟨MemoryState.writeObjectBytes_preserves_wf hwfY _ _ _,
+            hshY.trans (SameShape.write mY _ _ _), hgX.write_k _ _, fun id hid => ?_,
+            { ok with bytes := MemoryState.writeObjectBytes.go r bX 0 bX.size ok.bytes },
+            { od with bytes := MemoryState.writeObjectBytes.go (dOff + r) bY 0 bY.size od.bytes }, od0,
+            ?_, hokid, hokb, hoks, ?_, ?_, hod0, hodid, hodb, hods, ?_, hpY, hwin, ?_, ?_⟩
+          · rw [MemoryState.objects_get?_writeObjectBytes_ne _ _ _ _ (Ne.symm hid), hgY id hid]
+          · rw [objects_get?_writeObjectBytes_self, hok]; rfl
+          · simp only [writeObjectBytes.go_size]; exact hokbs
+          · rw [objects_get?_writeObjectBytes_self, hod]; rfl
+          · simp only [writeObjectBytes.go_size]; exact hodbs
+          · intro i hi
+            simp only []
+            by_cases hlt : i < od.bytes.size
+            · rw [writeObjectBytes.go_getD _ _ _ _ _ _ hlt, if_neg (by omega)]
+              exact hout i hi
+            · have h1 : ¬ i < (MemoryState.writeObjectBytes.go (dOff + r) bY 0 bY.size od.bytes).size := by
+                rw [writeObjectBytes.go_size]; exact hlt
+              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt h1),
+                Array.getElem?_eq_none (Nat.le_of_not_lt hlt)] at hout ⊢
+              have := hout i hi
+              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hlt)] at this
+              exact this
+          · intro j hj hjy
+            simp only [writeObjectBytes.go_size] at hjy
+            simp only []
+            rw [writeObjectBytes.go_getD _ _ _ _ _ _ (by rw [hokbs]; exact hj),
+              writeObjectBytes.go_getD _ _ _ _ _ _ hjy]
+            by_cases hj2 : r ≤ j ∧ j < r + bX.size
+            · rw [if_pos (by omega), if_pos (by omega)]
+              have := hb.2 (j - r) (by omega)
+              rw [show dOff + j - (dOff + r) = j - r by omega]
+              simpa using this
+            · rw [if_neg (by omega), if_neg (by omega)]
+              exact hin j hj hjy
+    · rw [if_neg hi, if_neg hi]
+      exact ih mX mY hrest ⟨hwfY, hshY, hgX, hgY, ok, od, od0, hok, hokid, hokb, hoks, hokbs, hod,
+        hod0, hodid, hodb, hods, hodbs, hpY, hwin, hout, hin⟩
+
+/-- Uninitialized bytes (`undef` or `poison`) are refined by any byte. -/
+theorem MemByte.isRefinedBy_uninitFor_left (cfg : SemanticsConfig) (inj : MemoryInjection)
+    (b : MemByte) : MemByte.IsRefinedBy inj (MemByte.uninitFor cfg) b := by
+  intro i _
+  unfold MemByte.uninitFor
+  split
+  · unfold MemByte.undef MemByte.getBit; split <;> trivial
+  · unfold MemByte.poison MemByte.getBit; split <;> trivial
+
+/-- **The window at the start**: the source's fresh, uninitialized buffer (just allocated) and the
+target's argument, pointing `obj.size` accessible bytes into `mo`. -/
+theorem Win.init {initMem : MemoryState} {dl : DataLayout} {cfg : SemanticsConfig}
+    {len align : Nat} {name : String} {as : Nat} {kind : MemAllocKind}
+    {isC : Bool} {obj : MemoryObject} {mem' : MemoryState} {args : List RegisterValue}
+    (hwf : initMem.WellFormed)
+    (hs : MemoryState.AllocSpec initMem dl cfg len align name as .uninitialized kind isC obj mem')
+    (hids : initMem.noFutureIdsB args = true)
+    {pX pY : Pointer} (hpX : pX.addr.toNat = obj.baseAddr)
+    {mo : MemoryObject} (hres : initMem.resolveObject? pY = some mo)
+    (hb : mo.baseAddr ≤ pY.addr.toNat) (hle : pY.addr.toNat - mo.baseAddr + obj.size ≤ mo.size) :
+    Win initMem initMem obj.allocId mo.allocId (pY.addr.toNat - mo.baseAddr) obj.size pX pY mem'
+      initMem := by
+  have hsz := hs.size_eq
+  obtain ⟨key, hkey⟩ := resolveObject?_get hres
+  have hkid : mo.allocId = key := (hwf.objects_wf key mo hkey).1
+  rw [← hkid] at hkey
+  have hk : mem'.objects.get? obj.allocId = some obj := by
+    rw [hs.mem'_eq]; simp [AssocMap.get?_insert]
+  have hbsz : obj.bytes.size = obj.size := by rw [hs.bytes_eq, hsz]; simp
+  refine ⟨hwf, SameShape.refl _, ExtraObj.of_allocSpec hwf hs hids, fun _ _ => rfl, obj, mo, mo,
+    hk, rfl, hpX.symm, rfl, hbsz, hkey, hkey, rfl, rfl, rfl, rfl, by omega, by omega,
+    fun _ _ => rfl, fun j hj _ => ?_⟩
+  have : obj.bytes.getD j MemByte.poison = MemByte.uninitFor cfg := by
+    simp [hs.bytes_eq, Array.getD_eq_getD_getElem?, ← hsz, hj]
+  rw [this]
+  exact MemByte.isRefinedBy_uninitFor_left _ _ _
+
+/-- **Copying the buffer into the window** (the source's `memcpy(pY, pX, len)`): UB, or the
+source's memory, with the buffer freed, refined by the target's. -/
+theorem Win.memcpy {mX0 mY0 : MemoryState} {k dId dOff len : Nat} {pX pY : Pointer}
+    {mX mY : MemoryState} (hw : Win mX0 mY0 k dId dOff len pX pY mX mY)
+    (hwf0 : mY0.WellFormed) (hpX : pX.prov = .concrete k) (hpY : ∀ a ∈ pY.prov.ids, a ≠ k)
+    (hres0 : ∃ od0, mY0.resolveObject? pY = some od0 ∧ od0.allocId = dId)
+    (hlen : 0 < len) (hlen2 : len < 2 ^ 64) (a b : Nat) {ids : List AllocId}
+    (hids : ∀ a ∈ ids, a ≠ k) :
+    (∃ msg, execMemTransferPure mX (.ptr a (.value pY)) (.ptr b (.value pX))
+      (.bv 64 (.value (BitVec.ofNat 64 len))) false false = .error (.immediateUB msg)) ∨
+    (∃ m, execMemTransferPure mX (.ptr a (.value pY)) (.ptr b (.value pX))
+      (.bv 64 (.value (BitVec.ofNat 64 len))) false false = .ok m ∧
+      MemoryState.IsRefinedBy .id ids (m.freeObject k) mY) := by
+  obtain ⟨hwfY, hshY, hgX, hgY, ok, od, od0, hok, hokid, hokb, hoks, hokbs, hod, hod0, hodid, hodb,
+    hods, hodbs, hpYa, hwin, hout, hin⟩ := hw
+  have hdk : dId ≠ k := by
+    intro h; rw [h, hgX.get_k] at hod0; cases hod0
+  have hlenN : (BitVec.ofNat 64 len).toNat = len := by rw [BitVec.toNat_ofNat]; omega
+  unfold execMemTransferPure
+  simp only [hlenN, show ¬ len ≥ 2 ^ 64 by omega, ↓reduceIte, show (len == 0) = false by
+    rw [beq_eq_false_iff_ne]; omega, Bool.false_eq_true]
+  cases hvs : mX.verifyMemAccess pX len 1 false with
+  | error e =>
+    obtain ⟨msg, rfl⟩ := MemoryState.verifyMemAccess_error_is_ub hvs
+    exact .inl ⟨msg, rfl⟩
+  | ok r =>
+    obtain ⟨smo, soff⟩ := r
+    obtain ⟨hrs, -, -, hsoff, -⟩ := verify_ok_bounds hvs
+    have hrX : mX.resolveObject? pX = some ok := by
+      simp only [MemoryState.resolveObject?, hpX]; exact hok
+    rw [hrX] at hrs; cases hrs
+    cases hvd : mX.verifyMemAccess pY len 1 true with
+    | error e =>
+      obtain ⟨msg, rfl⟩ := MemoryState.verifyMemAccess_error_is_ub hvd
+      exact .inl ⟨msg, rfl⟩
+    | ok r =>
+      obtain ⟨dmo, doff⟩ := r
+      obtain ⟨hrd, -, -, hdoff, -⟩ := verify_ok_bounds hvd
+      rw [hgX.resolve_eq hpY] at hrd
+      obtain ⟨o0, hr0, hid0⟩ := hres0
+      rw [hr0] at hrd
+      obtain rfl := Option.some.inj hrd
+      obtain ⟨key, hkey⟩ := resolveObject?_get hr0
+      have hkid : o0.allocId = key := (hwf0.objects_wf key o0 hkey).1
+      have hkd : key = dId := by rw [← hkid, hid0]
+      rw [hkd, hod0] at hkey
+      obtain rfl := Option.some.inj hkey
+      have hdo : doff = dOff := by rw [hdoff, hpYa, hodb]; omega
+      subst hdo
+      have hsoff0 : soff = 0 := by rw [hsoff, hokb]; omega
+      subst hsoff0
+      dsimp only
+      rw [if_neg (by simp [hokid, hid0, Ne.symm hdk])]
+      refine .inr ⟨_, rfl, ?_⟩
+      rw [hid0]
+      intro id hid
+      rw [freeObject_get?_ne _ (hids id hid)]
+      by_cases hiD : id = dId
+      · subst hiD
+        rw [objects_get?_writeObjectBytes_self, hgX.get_ne _ hdk, hod0, hod, Option.map_some]
+        have hst := hshY.get id
+        rw [hod0, hod] at hst
+        obtain ⟨-, hsz, hstate⟩ : od0.allocId = od.allocId ∧ od0.size = od.size ∧ od0.state = od.state := by
+          have h := Option.some.inj hst
+          simp only [MemoryObject.strip, MemoryObject.mk.injEq] at h
+          exact ⟨h.1, h.2.2.1, h.2.2.2.2.2.2.1⟩
+        refine ⟨hsz, hstate, fun _ i hi => ?_⟩
+        dsimp only
+        have hBs : (MemoryState.readObjectBytes ok 0 len).size = len := by
+          unfold MemoryState.readObjectBytes; split <;> simp
+        by_cases hlt : i < od0.bytes.size
+        · rw [writeObjectBytes.go_getD _ _ _ _ _ _ hlt, hBs]
+          by_cases hw : doff + 0 ≤ i ∧ i < doff + 0 + len
+          · rw [if_pos hw]
+            unfold MemoryState.readObjectBytes
+            split
+            · simp only [Array.getD_eq_getD_getElem?, Array.getElem?_replicate,
+                show i - doff < len by omega, ↓reduceIte, Option.getD_some]
+              exact MemByte.isRefinedBy_poison_left _ _
+            · have hb : (Array.ofFn fun j : Fin len => ok.bytes.getD (0 + ↑j) MemByte.poison).getD
+                  (i - doff) MemByte.poison = ok.bytes.getD (i - doff) MemByte.poison := by
+                simp [Array.getD_eq_getD_getElem?, show i - doff < len by omega]
+              rw [hb]
+              have := hin (i - doff) (by omega) (by omega)
+              rwa [show doff + (i - doff) = i by omega] at this
+          · rw [if_neg hw, ← hout i (by omega)]
+            exact MemByte.IsRefinedBy.refl _
+        · have h1 : ¬ i < (MemoryState.writeObjectBytes.go doff (MemoryState.readObjectBytes ok 0 len) 0
+              (MemoryState.readObjectBytes ok 0 len).size od0.bytes).size := by
+            rw [writeObjectBytes.go_size]; exact hlt
+          simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt h1),
+            Option.getD_none]
+          exact MemByte.isRefinedBy_poison_left _ _
+      · rw [MemoryState.objects_get?_writeObjectBytes_ne _ _ _ _ (Ne.symm hiD), hgX.get_ne _ (hids id hid), ← hgY id hiD]
+        cases mY.objects.get? id with
+        | none => trivial
+        | some mo => exact ⟨rfl, rfl, fun _ i _ => MemByte.IsRefinedBy.refl _⟩
+
+
+/-- **An external call's writes, a `nocapture` buffer against a window**: the source's history
+names no allocation (so the environment writes nothing by id on either side), and its writes
+through the argument are the target's, refined. -/
+theorem extCallWrites_win {cfg : SemanticsConfig} {d : Declaration}
+    {sa : List (List ValueAttr)} (hnc : isNoCaptureArg cfg d sa 0 = true)
+    {ext : ExtEnv} (hm : ext.Monotone) {hX hY : List ExtCall}
+    (hh : ExtHistIsRefinedBy .id hX hY)
+    (hx0 : ∀ c ∈ hX, (TraceEvent.externalCall c.1 c.2.1 c.2.2).ptrIds = [])
+    {mX0 mY0 : MemoryState} {k dId dOff len asX asY : Nat} {pX pY : Pointer}
+    (hpX : pX.prov = .concrete k) (hres0 : ∃ od0, mY0.resolveObject? pY = some od0 ∧ od0.allocId = dId)
+    {mX mY : MemoryState} (hw : Win mX0 mY0 k dId dOff len pX pY mX mY) :
+    (∃ msg, extCallWrites cfg d sa [.ptr asX (.value pX)] false ext hX mX = .error (.immediateUB msg)) ∨
+    (∃ mX' mY', extCallWrites cfg d sa [.ptr asX (.value pX)] false ext hX mX = .ok mX' ∧
+      extCallWrites cfg d sa [.ptr asY (.value pY)] false ext hY mY = .ok mY' ∧
+      Win mX0 mY0 k dId dOff len pX pY mX' mY') := by
+  have hwX : ext.writes hX = [] := Refinement.ExtEnv.Monotone.writes_nil hm hx0
+  have hwY : ext.writes hY = [] := by
+    have := hm.writes .id hX hY hh
+    rw [hwX] at this
+    exact ExtWritesIsRefinedBy.nil_left this
+  have hany : ∀ (v : RegisterValue), ((List.range [v].length).any (isNoCaptureArg cfg d sa)) = true := by
+    intro v; simp [hnc]
+  simp only [extCallWrites, Bool.false_eq_true, ↓reduceIte, hwX, hwY, List.foldl_nil, hany]
+  exact applyArgWrites_win hnc hpX hres0 _ _ mX mY (hm.argWrites .id hX hY hh) hw
+
+/-- `llvm.memcpy.p0.p0.i64` runs `execMemTransferPure` (not a memmove, not a libcall). -/
+theorem evalNonAllocIntrinsicExec?_memcpy (dl : DataLayout) (cfg : SemanticsConfig)
+    (mem : MemoryState) (retTy : LlvmRetType) (fmf : FastMathFlags) (d s l v : RegisterValue)
+    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) :
+    evalNonAllocIntrinsicExec? dl cfg mem (RawId.name "llvm.memcpy.p0.p0.i64").toString retTy fmf
+      [d, s, l, v] o allow attrs =
+      some ((execMemTransferPure mem d s l false false).map (fun m' => (.void, m', o))) := rfl
+
 end LeanNanoLlvm.Refinement

@@ -13,13 +13,6 @@ namespace LeanNanoLlvm.Tests.Alive2Issues
 
 open LeanNanoLlvm Semantics Refinement
 
-theorem memcpy_exec (dl : AST.DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
-    (retTy : AST.LlvmRetType) (fmf : AST.FastMathFlags) (d s l v : RegisterValue) (o : OracleState)
-    (allow : Bool) (attrs : List (List AST.ValueAttr)) :
-    evalNonAllocIntrinsicExec? dl cfg mem (AST.RawId.name "llvm.memcpy.p0.p0.i64").toString retTy fmf
-      [d, s, l, v] o allow attrs =
-      some ((execMemTransferPure mem d s l false false).map (fun m' => (.void, m', o))) := rfl
-
 /-- `@tgt` refines `@src`, as the issue says, with `nocapture` modelled
 (`SemanticsConfig.capturesNone`, in the `alive2` preset): `@f` sees its argument as `poison` and
 the bytes of its object around it. `@src`'s copy has the 4 bytes `@f` may read of `%val`'s
@@ -104,7 +97,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
         next => exact EvalCallee.direct
         next => rfl
         next =>
-          rw [memcpy_exec]
+          rw [evalNonAllocIntrinsicExec?_memcpy]
           simp [execMemTransferPure, tailHidden, MemoryState.hide_nil, hrel.verify_eq hp, hv]
           rfl
       | ok r =>
@@ -132,7 +125,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
         next => exact EvalCallee.direct
         next => rfl
         next =>
-          rw [memcpy_exec]
+          rw [evalNonAllocIntrinsicExec?_memcpy]
           simp [execMemTransferPure, tailHidden, MemoryState.hide_nil, hsrc, hdst, hne]
           rfl
         next => exact EvalAssumeBundles.nil
