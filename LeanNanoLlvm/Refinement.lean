@@ -4,3 +4,4 @@ import LeanNanoLlvm.Refinement.Tactic
 import LeanNanoLlvm.Refinement.Disprove
 import LeanNanoLlvm.Refinement.ExecStep
 import LeanNanoLlvm.Refinement.PoisonElim
+import LeanNanoLlvm.Refinement.FreshObject
