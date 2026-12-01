@@ -368,7 +368,9 @@ private def normalizeProjMatch : TacticM Unit := do
           | _ => pure ()
       return .continue)
     if ty' != ty then
-      replaceMainGoal [← g.replaceTargetDefEq ty']
+      let g' ← g.replaceTargetDefEq ty'
+      recordStep g [g'] "llvm_defeq_norm"
+      replaceMainGoal [g']
 
 /-- `llvm_defeq_norm`: `normalizeProjMatch` as a tactic. -/
 elab "llvm_defeq_norm" : tactic => normalizeProjMatch
@@ -402,7 +404,10 @@ private def normNoCaptureGoal : TacticM Unit := do
   unless (ty.find? fun x => x.isAppOf ``LeanNanoLlvm.Semantics.maskNoCaptureArgs ||
       x.isAppOf ``LeanNanoLlvm.Semantics.argViews).isSome do return
   let ty' ← g.withContext <| normEvent ty
-  replaceMainGoal [← g.replaceTargetDefEq ty']
+  if ty' != ty then
+    let g' ← g.replaceTargetDefEq ty'
+    recordStep g [g'] "llvm_norm_nocapture"
+    replaceMainGoal [g']
 
 /-- `llvm_norm_nocapture`: evaluate the `nocapture` masking of external calls' arguments
 (`maskNoCaptureArgs`, `argViews`) where no argument is `nocapture`. -/
@@ -1029,9 +1034,14 @@ private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
         let prop ← mkEq c b
         let nm := (← pending.getDecl).lctx.getUnusedName `h_sw
         let (bp, bn) ← pending.byCases prop nm
+        recordStep pending [bp.mvarId, bn.mvarId] s!"by_cases {nm} : {← pending.withContext (ppExpr prop)}"
         -- equal: the scrutinee is the case value
         let gp ← if b.isFVar then
-            try pure (← Lean.Meta.subst bp.mvarId bp.fvarId) catch _ => pure bp.mvarId
+            try
+              let gSubst ← Lean.Meta.subst bp.mvarId bp.fvarId
+              recordStep bp.mvarId [gSubst] s!"subst {nm}"
+              pure gSubst
+            catch _ => pure bp.mvarId
           else pure bp.mvarId
         -- the case value in the form the `switch` step's simp gives it
         setGoals [bn.mvarId]
@@ -1245,11 +1255,11 @@ instruction-specific lemmas do not apply: the source of a refinement (`left`), i
 configuration of an `Avoids` goal (`avoid`). -/
 private def stepByExec (which : String) : TacticM Bool := do
   if (← IO.getEnv "LNL_SYMEXEC_NO_EXEC").isSome then return false
+  let g0 ← getMainGoal
   let s ← saveState
   -- without error recovery: a failed elaboration must throw (and fall back), not log and `sorry`
-  withoutRecover <| Term.withoutErrToSorry <| try
+  let ok ← withoutRecover <| Term.withoutErrToSorry <| withOptions (fun o => o.setBool `llvm.inStep true) <| try
     -- the side conditions are left as goals and closed by the kernel
-    let g0 ← getMainGoal
     match which with
     | "left" =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_left
@@ -1393,6 +1403,15 @@ private def stepByExec (which : String) : TacticM Bool := do
       h.flush
     restoreState s
     return false
+  if ok then
+    recordStep g0 (← getGoals) s!"llvm_exec_step {repr which}"
+  return ok
+
+/-- `llvm_exec_step "left"|"right"|"event"|"event-refined"|"avoid-event"|"avoid"`:
+    take one generic interpreter step (used by `llvm_symexec` and `llvm_refine??` scripts). -/
+elab "llvm_exec_step " which:str : tactic => do
+  unless ← stepByExec which.getString do
+    throwError "llvm_exec_step {which.getString}: failed"
 
 /-- Case-split on the condition of an `ite` in the goal (a symbolic choice the step lemmas left). -/
 private def trySplitIte : TacticM Bool := do
@@ -1454,7 +1473,9 @@ private def trySplitIte : TacticM Bool := do
       let hName := mkIdent hNm
       -- split on the condition itself (not its pretty-printed syntax, which may not elaborate
       -- back: structure literals, ...)
-      let (bp, bn) ← (← getMainGoal).byCases condExpr hNm
+      let g0 ← getMainGoal
+      let (bp, bn) ← g0.byCases condExpr hNm
+      recordStep g0 [bp.mvarId, bn.mvarId] s!"by_cases {hNm} : {← g0.withContext (ppExpr condExpr)}"
       setGoals [bp.mvarId, bn.mvarId]
       let gs ← getGoals
       let mut out : List MVarId := []
@@ -1495,11 +1516,18 @@ private def revealConfigArg (idx : Nat) : TacticM Bool := do
     if c' == c then throwError "revealConfigArg: no progress"
     let args := ty.getAppArgs.set! idx c'
     let g' ← g.replaceTargetDefEq (mkAppN ty.getAppFn args)
+    recordStep g [g'] s!"llvm_reveal_config {idx}"
     replaceMainGoal [g']
     return true
   catch _ =>
     restoreState s
     return false
+
+/-- `llvm_reveal_config idx`: evaluate the `idx`-th configuration argument of the goal to a
+    constructor (used by `llvm_symexec` and `llvm_refine??` scripts). -/
+elab "llvm_reveal_config " idx:num : tactic => do
+  unless ← revealConfigArg idx.getNat do
+    throwError "llvm_reveal_config {idx.getNat}: failed"
 
 /-- The `Avoids` side (`LeanNanoLlvm.Refinement.Disprove.Avoids`, named here without importing it). -/
 private def avoidsSide : ForallSide :=
@@ -1596,8 +1624,9 @@ quantifies over the environment), once a check of it (its type, its return attri
 both sides: generalize it (every occurrence, so both sides keep the same value) and split it by
 its form, so the checks evaluate (into `if`s on its bits, split next). -/
 private def trySplitExtResult : TacticM Bool := do
+  let g0 ← getMainGoal
   let s ← saveState
-  try
+  let ok ← withOptions (fun o => o.setBool `llvm.inStep true) <| try
     let g ← getMainGoal
     let some e ← g.withContext do
         let tgt ← instantiateMVars (← g.getType)
@@ -1643,6 +1672,15 @@ private def trySplitExtResult : TacticM Bool := do
   catch _ =>
     restoreState s
     return false
+  if ok then
+    recordStep g0 (← getGoals) "llvm_split_ext_result"
+  return ok
+
+/-- `llvm_split_ext_result`: generalize and case-split an external call result
+    (used by `llvm_symexec` and `llvm_refine??` scripts). -/
+elab "llvm_split_ext_result" : tactic => do
+  unless ← trySplitExtResult do
+    throwError "llvm_split_ext_result: failed"
 
 /-- A hypothesis `x = c` (or `c = x`) with `x` a local variable and `c` closed (what a branch or
 `switch` split learned): substitute it, so the steps that depend on `x` evaluate. -/
@@ -1665,7 +1703,10 @@ private def trySubstClosedEqs : TacticM Bool := do
   try
     let mut g := g
     for h in hs do
-      g ← Lean.Meta.subst g h
+      let nm ← g.withContext do return (← h.getDecl).userName
+      let gNext ← Lean.Meta.subst g h
+      recordStep g [gNext] s!"subst {nm}"
+      g := gNext
     replaceMainGoal [g]
     simpAfterStep
     return true
@@ -1721,9 +1762,16 @@ private def normalizeEnvFields : TacticM Unit := do
       let ty' ← Lean.Meta.transform ty (pre := fun e => do
         if isField e then return .done (← withTransparency .default <| Lean.Meta.reduce e)
         return .continue)
-      g.replaceTargetDefEq ty'
+      if ty' == ty then return g
+      let g' ← g.replaceTargetDefEq ty'
+      recordStep g [g'] "llvm_norm_env"
+      return g'
     out := out ++ [g']
   setGoals out
+
+/-- `llvm_norm_env`: evaluate closed `RefinementEnv.dl` / `RefinementEnv.cfg` projections
+    in the goal (used by `llvm_symexec` and `llvm_refine??` scripts). -/
+elab "llvm_norm_env" : tactic => normalizeEnvFields
 
 /-- Fuel-bounded symbolic execution loop on all open `Config.IsRefinedBy` goals. -/
 private def symexecLoop (fuel : Nat) : TacticM Unit := do
