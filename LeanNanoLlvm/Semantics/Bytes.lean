@@ -400,7 +400,6 @@ theorem readScalarBits.loop_flags (dl : DataLayout) (cfg : SemanticsConfig) (byt
       repeat' split
       all_goals first
         | exact ih _ _ _ _
-        | (simp only [↓reduceIte]; exact ih _ _ _ _)
         | (exfalso; omega)
         | (exfalso; simp_all)
 

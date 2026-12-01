@@ -1,4 +1,4 @@
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
 
 /-! # Relocation: Certifying Sources That Allocate
 
@@ -948,7 +948,7 @@ theorem verifyMemAccess_reloc_ok {k0 : AllocId} {β : AllocId → Nat} {n : Nat}
     (hprov : p.prov = .concrete id) (hk : k0 ≤ id) (hw : p.addrWidth = 64)
     (hok : m.verifyMemAccess p size A isStore = .ok (mo, off))
     (hβa : β id % max 1 A = 0) (hβs : β id + mo.size < 2 ^ 64)
-    (hba : mo.baseAddr % max 1 A = 0) (hA : 2 ^ 64 % max 1 A = 0) :
+    (hba : mo.baseAddr % max 1 A = 0) (_hA : 2 ^ 64 % max 1 A = 0) :
     (relocMem k0 β n m).verifyMemAccess (relocPtr m.objects k0 β p) size A isStore =
       .ok ({ mo with baseAddr := β id }, off) := by
   obtain ⟨prov, w, addr⟩ := p
@@ -1261,7 +1261,7 @@ theorem computePtrAddStep_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} 
       simp only [decide_eq_true_eq]; omega
     rw [hN, hS1, hS2, hIeq, hI]
     obtain ⟨ib, nusw, nuw⟩ := flags
-    simp only [apply_ite (relocStepRes mem.objects k0 β), ite_self, GEPFlags.hasNUSW]
+    simp only [apply_ite (relocStepRes mem.objects k0 β), GEPFlags.hasNUSW]
     rcases acc with ⟨_ | a⟩
     · cases ib <;> simp [relocStepRes]
     · cases hs : a.saddOverflow off <;> cases hu : a.uaddOverflow off <;> cases ib <;>
@@ -1270,7 +1270,7 @@ theorem computePtrAddStep_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} 
     have hI2 : (mo.inBounds addr.toNat && mo.inBounds (addr + off).toNat) = false := by simpa using hI
     rw [hIeq, hI2]
     obtain ⟨ib, nusw, nuw⟩ := flags
-    simp only [apply_ite (relocStepRes mem.objects k0 β), ite_self, GEPFlags.hasNUSW]
+    simp only [apply_ite (relocStepRes mem.objects k0 β), GEPFlags.hasNUSW]
     cases ib
     · have ⟨h1, h2⟩ : nuw = false ∧ nusw = false := by simpa using hfl
       subst h1; subst h2

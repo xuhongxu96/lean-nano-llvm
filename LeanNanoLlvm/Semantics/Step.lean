@@ -178,7 +178,6 @@ theorem deadOnReturnWrites_eq_nil {mem : MemoryState} {d : Declaration}
   have hi : i < argVals.length := by simpa using (List.mem_zipIdx hmem).2.1
   simp only [noDeadOnReturnB, List.all_eq_true, List.mem_range, Bool.not_eq_true'] at h
   have := h i hi
-  simp only [Bool.not_eq_eq_eq_not, Bool.not_true] at this
   simp only [this, Bool.false_eq_true, ↓reduceIte]
 
 /-- Whether a value is a pointer (the arguments `dead_on_return` acts on). -/

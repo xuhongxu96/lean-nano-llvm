@@ -1,5 +1,5 @@
-import LeanNanoLlvm.Refinement.Tactic
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Tactic.Refine
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -106,7 +106,7 @@ entry:
           rw [BitVec.lt_def, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb3,
             Nat.mod_eq_of_lt hb4']
           omega
-        simp [notRefinesB, icmp, evalICmpPred, BitVec.ult_iff_lt, hlt]
+        simp [notRefinesB, icmp, evalICmpPred, hlt]
       next err heq =>
         simp (config := { decide := true }) [liftBinaryPure, MemoryState.derivePointer,
           AST.DataLayout.getPointerLayout, MemoryObject.inBounds, Nat.mod_eq_of_lt hb,

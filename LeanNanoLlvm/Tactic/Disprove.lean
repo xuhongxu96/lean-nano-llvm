@@ -1,6 +1,6 @@
 import Lean
-import LeanNanoLlvm.Refinement.Disprove.Search
-import LeanNanoLlvm.Refinement.Disprove.Stepper
+import LeanNanoLlvm.Tactic.Disprove.Search
+import LeanNanoLlvm.Tactic.Disprove.Stepper
 
 /-!
 # Kernel-Pure Refinement Disproof Tactic (`llvm_disprove`)

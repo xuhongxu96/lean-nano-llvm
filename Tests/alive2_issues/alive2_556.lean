@@ -1,6 +1,6 @@
-import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.Refinement.FreshObject
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
 import LeanNanoLlvm.Refinement.LlText
 
 /-!

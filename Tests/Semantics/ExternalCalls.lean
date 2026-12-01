@@ -1,5 +1,5 @@
 import LeanNanoLlvm.AST
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 import LeanNanoLlvm.Semantics
 import LeanNanoLlvm.Refinement.Refinement
 import LeanNanoLlvm.Refinement.LlText

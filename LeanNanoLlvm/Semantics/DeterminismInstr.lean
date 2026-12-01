@@ -319,16 +319,16 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     have h1' := h1.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1', h2]⟩
   | floatUnaryOp_ok h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨o, _, h1⟩ := h1
     have h0' := h0.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h1, h0']⟩
   | floatUnaryOp_e_err h0 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨e', h0', he⟩ := h0.exec_err (by simp_all) default
     exact ⟨default, by simp [execInstr, h0'], by simp [execInstr, h0', -Config.ofError]; exact Config.ofError_erase_eq he⟩
   | floatUnaryOp_eval_err h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨o, h1⟩ := h1
     have h0' := h0.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h1, h0']⟩
@@ -394,16 +394,16 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     have h1' := h1.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h2, h0', h1']⟩
   | conversionOp_ok h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨o, _, h1⟩ := h1
     have h0' := h0.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h1, h0']⟩
   | conversionOp_e_err h0 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨e', h0', he⟩ := h0.exec_err (by simp_all) default
     exact ⟨default, by simp [execInstr, h0'], by simp [execInstr, h0', -Config.ofError]; exact Config.ofError_erase_eq he⟩
   | conversionOp_eval_err h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨o, h1⟩ := h1
     have h0' := h0.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h1, h0']⟩
@@ -443,11 +443,11 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     have h2' := h2.exec_ok (by simp_all) o
     exact ⟨o, by simp [execInstr, h4, h0', h1', h2', h3]⟩
   | load_ptr_err h0 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨e', h0', he⟩ := h0.exec_err (by simp_all) default
     exact ⟨default, by simp [execInstr, h0'], by simp [execInstr, h0', -Config.ofError]; exact Config.ofError_erase_eq he⟩
   | load_mem_err h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     have h0' := h0.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1]⟩
   | store_ok h0 h1 h2 =>
@@ -489,15 +489,15 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     have h1' := h1.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1', h2]⟩
   | extractvalue_ok h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     have h0' := h0.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1]⟩
   | extractvalue_e_err h0 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨e', h0', he⟩ := h0.exec_err (by simp_all) default
     exact ⟨default, by simp [execInstr, h0'], by simp [execInstr, h0', -Config.ofError]; exact Config.ofError_erase_eq he⟩
   | extractvalue_eval_err h0 h1 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     have h0' := h0.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1]⟩
   | insertvalue_ok h0 h1 h2 =>
@@ -585,7 +585,7 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     have h1' := h1.exec_ok (by simp_all) default
     exact ⟨default, by simp [execInstr, h0', h1', h2]⟩
   | freeze_err h0 =>
-    simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
+    simp only [Instruction.choiceFreeSyn] at hcf
     obtain ⟨e', h0', he⟩ := h0.exec_err (by simp_all) default
     exact ⟨default, by simp [execInstr, h0'], by simp [execInstr, h0', -Config.ofError]; exact Config.ofError_erase_eq he⟩
   | bitinsert_ok h0 h1 h2 h3 =>
@@ -714,7 +714,6 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     simp only [MachineState.allowLibcallsFor] at hi
     have ha' : _ = _ := ha.exec_agrees hargs o
     have hb' : _ = _ := hb.exec_agrees (bundlesChoiceFree_ite _ _ hbund) o'
-    try simp only [beq_iff_eq] at hb'
     exact ⟨o, by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hb', hret]⟩
   | call_intrinsic_bundle_err ha hc hna hi hb =>
     simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf
@@ -738,7 +737,6 @@ theorem StepInstr.exec_complete {st frame callers iid rest instr ev c'}
     simp only [MachineState.allowLibcallsFor] at hi
     have ha' : _ = _ := ha.exec_agrees hargs o
     have hb' : _ = _ := hb.exec_agrees (bundlesChoiceFree_ite _ _ hbund) o'
-    try simp only [beq_iff_eq] at hb'
     exact ⟨o, by simp only [execInstr]; rw [ha']; simp [execCallee, hnalloc, specLoadOracleCall?_eq_none hnspec, hi, hb', hret]⟩
   | call_intrinsic_err ha hc hna hi =>
     simp only [Instruction.choiceFreeSyn, Bool.and_eq_true] at hcf

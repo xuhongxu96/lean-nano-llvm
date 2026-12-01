@@ -3,9 +3,9 @@
 -- tactic itself, `Disprove.Stepper`).
 import LeanNanoLlvm.Util
 import LeanNanoLlvm.Semantics
-import LeanNanoLlvm.Refinement.Disprove.Search
-import LeanNanoLlvm.Refinement.Disprove.OracleRun
-import LeanNanoLlvm.Refinement.Disprove.Avoids
+import LeanNanoLlvm.Tactic.Disprove.Search
+import LeanNanoLlvm.Refinement.Refutation.OracleRun
+import LeanNanoLlvm.Refinement.Refutation.Avoids
 import Tests.Semantics.Helpers
 
 /-! Semantics tests: the semantics evaluates in the kernel.

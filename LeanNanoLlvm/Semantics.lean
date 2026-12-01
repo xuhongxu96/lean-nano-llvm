@@ -1,7 +1,6 @@
 import LeanNanoLlvm.Semantics.IntOps
 import LeanNanoLlvm.Semantics.FloatOps
 import LeanNanoLlvm.Semantics.Memory
-import LeanNanoLlvm.Semantics.MemoryRefinement
 import LeanNanoLlvm.Semantics.Value
 import LeanNanoLlvm.Semantics.Display
 import LeanNanoLlvm.Semantics.Bytes

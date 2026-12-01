@@ -1981,7 +1981,7 @@ theorem execStep_event_none {o : OracleState} {c : Config} (h : c.nextMayEmitB =
       simp only [hf] at h
       simp only
       cases hc : frame.remainingCode with
-      | nil => simp only [hc]
+      | nil => rfl
       | cons p rest =>
         obtain ⟨iid, instr⟩ := p
         simp only [hc] at h ⊢

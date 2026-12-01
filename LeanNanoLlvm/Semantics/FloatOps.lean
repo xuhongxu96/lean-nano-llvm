@@ -3,7 +3,7 @@ import LeanNanoLlvm.Util.Config
 import LeanNanoLlvm.Util.IEEEFloat
 import LeanNanoLlvm.Util.Oracle
 import LeanNanoLlvm.AST.AST
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 
 namespace LeanNanoLlvm.Semantics
 

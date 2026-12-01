@@ -5,11 +5,12 @@ See LICENSE and NOTICE in this repository for licensing and attribution details.
 https://github.com/opencompl/lean-mlir
 -/
 
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 import LeanNanoLlvm.AST.AST
 import LeanNanoLlvm.Semantics.StepLemmas
 import LeanNanoLlvm.Semantics.Behaviours
 import LeanNanoLlvm.Semantics.Wellformed
+import LeanNanoLlvm.Refinement.Trace
 
 class HRefinement (α β : Type) where
   /-- Heterogeneous refinement relation (`x ⊒ y` means source `x` is refined by target `y`). -/

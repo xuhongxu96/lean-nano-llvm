@@ -1,5 +1,5 @@
-import LeanNanoLlvm.Refinement.Tactic
-import LeanNanoLlvm.Refinement.Disprove
+import LeanNanoLlvm.Tactic.Refine
+import LeanNanoLlvm.Tactic.Disprove
 import LeanNanoLlvm.Refinement.LlText
 
 /-!

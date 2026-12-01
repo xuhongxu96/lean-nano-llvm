@@ -473,7 +473,7 @@ theorem findPlacement?_some {mem : MemoryState} {dl : DataLayout} {size align ad
   (placementOkB_iff mem dl size align addrSpace b).mp (List.find?_some h)
 
 /-- Helper: an aligned `b ≥ n` is at least `alignTo n align`. -/
-theorem alignTo_le_of_aligned {n b align : Nat} (ha : 1 ≤ align) (hb : b % align = 0) (hnb : n ≤ b) :
+theorem alignTo_le_of_aligned {n b align : Nat} (_ha : 1 ≤ align) (hb : b % align = 0) (hnb : n ≤ b) :
     DataLayout.alignTo n align ≤ b := by
   unfold DataLayout.alignTo
   split
@@ -1525,7 +1525,7 @@ theorem AllocSpec.verifyMemAccess_self {mem : MemoryState} {dl : DataLayout} {cf
   have hsz : obj.size = size := hs.size_eq
   have hfreed : (MemoryObjectState.alive == MemoryObjectState.freed) = false := rfl
   simp only [hbase', halign, hfreed, hsz, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
-    Nat.lt_irrefl, decide_false, Bool.or_false, Nat.sub_self, if_false]
+    Nat.lt_irrefl, decide_false, Bool.or_false, Nat.sub_self]
   have h1 : ¬ acc > size := Nat.not_lt.mpr hacc
   cases isStore <;> simp [h1]
 

@@ -1,4 +1,4 @@
-import LeanNanoLlvm.Refinement.Disprove.Avoids
+import LeanNanoLlvm.Refinement.Refutation.Avoids
 
 /-! # Steps by the interpreter (`execStep`) in refinement proofs
 
@@ -89,7 +89,7 @@ theorem MemBit.isRefinedBy_self_of_idOn {inj : MemoryInjection} :
   | .poison, _ => trivial
   | .undef, _ => trivial
   | .concrete _ none, _ => ⟨rfl, trivial⟩
-  | .concrete _ (some (p, _)), h => ⟨rfl, rfl, Provenance.isRefinedBy_self_of_idOn h⟩
+  | .concrete _ (some (_, _)), h => ⟨rfl, rfl, Provenance.isRefinedBy_self_of_idOn h⟩
 
 theorem MemByte.isRefinedBy_self_of_idOn {inj : MemoryInjection} {b : MemByte}
     (h : ∀ a ∈ b.ids, inj.map a = some a) : MemByte.IsRefinedBy inj b b := by
@@ -531,9 +531,9 @@ theorem Config.IsRefinedBy.of_event_step_escape {callerIds : List AllocId} {cX c
     (hY : ∀ ev c', Step (.running stY) ev c' → ev = some e ∧ c'.erase = cY'.erase)
     (h : Config.IsRefinedBy (callerIds ++ e.ptrIds) cX' cY') :
     Config.IsRefinedBy callerIds cX (.running stY) :=
-  Config.IsRefinedBy.of_event_step_sub (fun a ha => List.mem_append_left _ ha) hX hY
+  Config.IsRefinedBy.of_event_step_sub (fun _ ha => List.mem_append_left _ ha) hX hY
     (fun _ hid => TraceEvent.isRefinedBy_self_of_idOn
-      (MemoryInjection.IdOn.mono_ids hid fun a ha => List.mem_append_right _ ha)) h
+      (MemoryInjection.IdOn.mono_ids hid fun _ ha => List.mem_append_right _ ha)) h
 
 /-- The same with both steps by the interpreter: the source's (default oracle), and the target's
 only step (choice-free, the same for every oracle), emitting the same event. -/

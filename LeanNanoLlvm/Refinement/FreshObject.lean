@@ -878,7 +878,7 @@ theorem seenOf_ids_lt {n : Nat} {hist : List ExtCall} {mem : MemoryState}
   simp only [Seen.ids, seenOf, Seen.viewIds, List.flatMap_nil, List.append_nil, Seen.objIds,
     List.mem_flatMap] at ha
   obtain ⟨⟨id, bs⟩, hm, ha⟩ := ha
-  simp only [seenOf, List.mem_filterMap] at hm
+  simp only [List.mem_filterMap] at hm
   obtain ⟨id', hid', hm⟩ := hm
   cases hg : mem.objects.get? id' with
   | none => rw [hg] at hm; cases hm
@@ -1455,7 +1455,7 @@ theorem ExtEnv.Monotone.writes_nil {ext : ExtEnv} {hist : List ExtCall} (hm : ex
 
 /-- The source's buffer `k` (at `pX`, `len` bytes) and the target's object `dId` (`pY` at offset
 `dOff` in it): the buffer refined by the target's window; everything else as in `mX0` / `mY0`. -/
-def Win (mX0 mY0 : MemoryState) (k dId dOff len : Nat) (pX pY : Pointer)
+def Win (_mX0 mY0 : MemoryState) (k dId dOff len : Nat) (pX pY : Pointer)
     (mX mY : MemoryState) : Prop :=
   mY.WellFormed ∧ SameShape mY0 mY ∧
   ExtraObj k mX mY0 ∧
@@ -1557,10 +1557,9 @@ theorem applyArgWrites_win {cfg : SemanticsConfig} {d : Declaration}
               exact hout i hi
             · have h1 : ¬ i < (MemoryState.writeObjectBytes.go (dOff + r) bY 0 bY.size od.bytes).size := by
                 rw [writeObjectBytes.go_size]; exact hlt
-              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt h1),
-                Array.getElem?_eq_none (Nat.le_of_not_lt hlt)] at hout ⊢
+              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt h1)] at hout ⊢
               have := hout i hi
-              simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (Nat.le_of_not_lt hlt)] at this
+              simp only [Array.getElem?_eq_none (Nat.le_of_not_lt hlt)] at this
               exact this
           · intro j hj hjy
             simp only [writeObjectBytes.go_size] at hjy

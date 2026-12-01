@@ -1,5 +1,5 @@
 import Lean
-import LeanNanoLlvm.Refinement.Symexec
+import LeanNanoLlvm.Tactic.Symexec
 
 /-!
 # Poison Elimination (`llvm_bv`)

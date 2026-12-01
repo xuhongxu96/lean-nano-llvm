@@ -1,4 +1,4 @@
-import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
 import LeanNanoLlvm.AST.Unexpander
 import Tests.Refinement.Helpers

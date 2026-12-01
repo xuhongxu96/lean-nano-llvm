@@ -1,6 +1,6 @@
-import LeanNanoLlvm.Refinement.Tactic
+import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.Refinement.FreshObject
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
 import LeanNanoLlvm.Refinement.LlText
 
 /-!
@@ -119,13 +119,12 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
       next => rfl
       next =>
         apply (EvalCallArgs.leaf_iff ?_ _).mpr rfl
-        simp [leafCallArgs?, applyValueAttrsPure, applySingleAttrPure, liftUnaryPure,
-          byvalDeferredAttrs, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
-          Nat.mod_eq_of_lt hlt, hal, applyValueAttrsSeq, orderValueAttrs, AST.ValueAttr.phase]
+        simp [leafCallArgs?, applyValueAttrsPure, applySingleAttrPure,
+          byvalDeferredAttrs, MemoryState.derivePointer, AST.DataLayout.getPointerLayout]
       next =>
         refine fun r hr => (EvalCallArgs.leaf_iff ?_ _).mp hr
-        simp [leafCallArgs?, applyValueAttrsPure, applySingleAttrPure, liftUnaryPure,
-          byvalDeferredAttrs, halign, applyValueAttrsSeq, orderValueAttrs, AST.ValueAttr.phase]
+        simp [leafCallArgs?, applyValueAttrsPure, applySingleAttrPure,
+          byvalDeferredAttrs]
       next => intro m; exact EvalCallee.direct
       next => exact EvalCallee.global_eq
       next => rfl
@@ -138,29 +137,22 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
       case neg.hevX =>
         simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
-        simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
-          liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
-          AST.ValueAttr.phase, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
-          Nat.mod_eq_of_lt hlt, hal, maskNoCaptureArgs, argViews, isNoCaptureArg,
-          MachineState.extSeen, except_bind_ok, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
+        simp [withSiteAttrs, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
+          maskNoCaptureArgs, argViews, isNoCaptureArg,
+          MachineState.extSeen, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
         rfl
       case neg.hevY =>
         simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
-        simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
-          liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
-          AST.ValueAttr.phase, halign, maskNoCaptureArgs, argViews, isNoCaptureArg,
-          MachineState.extSeen, except_bind_ok, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
+        simp [withSiteAttrs, maskNoCaptureArgs, argViews, isNoCaptureArg,
+          MachineState.extSeen, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
         rfl
       case neg.he => intro inj _; exact hev inj
       case neg.h =>
         simp only [externalCallStep, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
-        simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
-          liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
-          AST.ValueAttr.phase, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
-          Nat.mod_eq_of_lt hlt, hal, halign, except_bind_ok, finishVoidInstr,
-          CallFrame.advance, MachineState.withFramesAndMemory]
+        simp [MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
+          finishVoidInstr, CallFrame.advance, MachineState.withFramesAndMemory]
         have hpXa : (Pointer.mk (Provenance.concrete obj.allocId) 64 (BitVec.ofNat 64 obj.baseAddr)).addr.toNat = obj.baseAddr := by
           simp only [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hlt
         have hW0 : Win initMem initMem obj.allocId mo.allocId (arg0.addr.toNat - mo.baseAddr) 128

@@ -1,4 +1,4 @@
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
 
 /-! # Sources that avoid a target behaviour (`Config.Avoids`)
 

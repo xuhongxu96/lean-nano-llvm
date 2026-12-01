@@ -1,5 +1,5 @@
-import LeanNanoLlvm.Refinement.Tactic
-import LeanNanoLlvm.Refinement.Disprove.Reloc
+import LeanNanoLlvm.Tactic.Refine
+import LeanNanoLlvm.Refinement.Refutation.Reloc
 import LeanNanoLlvm.Refinement.LlText
 
 /-!

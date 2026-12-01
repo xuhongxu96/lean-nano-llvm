@@ -8,7 +8,7 @@ https://github.com/opencompl/lean-mlir
 import LeanNanoLlvm.Util.Poison
 import LeanNanoLlvm.Util.Config
 import LeanNanoLlvm.AST.AST
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 
 namespace LeanNanoLlvm.Semantics
 

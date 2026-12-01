@@ -1,7 +1,7 @@
 import LeanNanoLlvm.AST.AST
 import LeanNanoLlvm.AST.VScale
 import LeanNanoLlvm.Semantics.Operations
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 
 namespace LeanNanoLlvm
 namespace AST

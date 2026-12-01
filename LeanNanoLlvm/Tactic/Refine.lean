@@ -1,5 +1,5 @@
 import Lean
-import LeanNanoLlvm.Refinement.PoisonElim
+import LeanNanoLlvm.Tactic.PoisonElim
 import LeanNanoLlvm.Refinement.ExecStep
 
 /-!
@@ -303,7 +303,7 @@ elab tk:"llvm_refine??" : tactic => do
       if !m.contains o && (← MVarId.isAssigned ⟨o⟩) then skip := skip.insert o
   let (lines, seen) := (renderGoal m skip (recs.size + 1) root.name 0 "").run #[]
   let unreached := (recs.filter (!seen.contains ·.goal)).size
-  let nOpen := (lines.filter (·.trimLeft.endsWith "sorry")).size
+  let nOpen := (lines.filter (·.trimAsciiStart.toString.endsWith "sorry")).size
   let mut header := ""
   if nOpen > 0 then header := header ++ s!"{nOpen} leaf goal(s) left open, marked `sorry`.\n"
   if unreached > 0 then

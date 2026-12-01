@@ -843,7 +843,7 @@ theorem not_isRefinedBy_of_scalarRefinesB {vX vY : RegisterValue} (h : scalarRef
   cases vX <;> cases vY <;> simp_all [scalarRefinesB, RegisterValue.IsRefinedBy]
   all_goals first
     | (rename_i w1 x w2 y; cases x using PoisonOr.casesOn' <;> cases y using PoisonOr.casesOn' <;>
-        simp_all [scalarRefinesB, RegisterValue.IsRefinedBy])
+        simp_all)
     | skip
   all_goals (obtain ⟨hw, hv⟩ := hr; subst hw; exact h rfl (by rw [← hv]))
 

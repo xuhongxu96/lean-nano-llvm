@@ -1,4 +1,4 @@
-import LeanNanoLlvm.Refinement.Disprove
+import LeanNanoLlvm.Tactic.Disprove
 import LeanNanoLlvm.AST.Syntax
 
 /-!

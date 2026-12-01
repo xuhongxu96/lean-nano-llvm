@@ -1,5 +1,5 @@
 import LeanNanoLlvm.AST
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 import LeanNanoLlvm.Semantics
 
 /-! Shared runners (`runCodeToMsg`, `runDefinitionRet`, UB/static-error predicates) for the semantics tests. -/

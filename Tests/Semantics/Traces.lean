@@ -1,5 +1,5 @@
 import LeanNanoLlvm.AST
-import LeanNanoLlvm.Tactic
+import LeanNanoLlvm.Tactic.Simp
 import LeanNanoLlvm.Semantics
 import Tests.Semantics.Helpers
 import Tests.Semantics.ControlFlow

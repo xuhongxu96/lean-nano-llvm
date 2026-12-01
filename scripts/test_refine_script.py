@@ -30,7 +30,7 @@ SAMPLE_FILES = [
 INLINE_CASES: list[tuple[str, str]] = [
     (
         "inline:switch_i8",
-        """import LeanNanoLlvm.Refinement.Tactic
+        """import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
 
 open LeanNanoLlvm LeanNanoLlvm.Refinement LeanNanoLlvm.Semantics
@@ -58,7 +58,7 @@ example : [llvm-definition|
     ),
     (
         "inline:param_attrs",
-        """import LeanNanoLlvm.Refinement.Tactic
+        """import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
 
 open LeanNanoLlvm LeanNanoLlvm.Refinement LeanNanoLlvm.Semantics
@@ -82,7 +82,7 @@ example : [llvm-definition|
     ),
     (
         "inline:ext_call_env",
-        """import LeanNanoLlvm.Refinement.Tactic
+        """import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
 
 open LeanNanoLlvm LeanNanoLlvm.Refinement LeanNanoLlvm.Semantics
@@ -111,7 +111,7 @@ example : [llvm-definition|
     ),
     (
         "inline:gep_exec_step",
-        """import LeanNanoLlvm.Refinement.Tactic
+        """import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
 
 open LeanNanoLlvm LeanNanoLlvm.Refinement LeanNanoLlvm.Semantics

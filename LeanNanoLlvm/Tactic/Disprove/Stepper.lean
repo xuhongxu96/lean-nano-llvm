@@ -1,11 +1,11 @@
 import Lean
-import LeanNanoLlvm.Refinement.Disprove.Lemmas
-import LeanNanoLlvm.Refinement.Disprove.Reloc
-import LeanNanoLlvm.Refinement.Disprove.OracleRun
-import LeanNanoLlvm.Refinement.Disprove.Search
-import LeanNanoLlvm.Refinement.Disprove.Avoids
-import LeanNanoLlvm.Refinement.Disprove.Options
-import LeanNanoLlvm.Refinement.Symexec
+import LeanNanoLlvm.Refinement.Refutation.Lemmas
+import LeanNanoLlvm.Refinement.Refutation.Reloc
+import LeanNanoLlvm.Refinement.Refutation.OracleRun
+import LeanNanoLlvm.Tactic.Disprove.Search
+import LeanNanoLlvm.Refinement.Refutation.Avoids
+import LeanNanoLlvm.Tactic.Disprove.Options
+import LeanNanoLlvm.Tactic.Symexec
 import Std.Tactic.BVDecide
 
 /-! # Kernel-Pure Concrete Stepper for `llvm_disprove`
@@ -768,7 +768,7 @@ private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (src
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
-  let some (cX, cY) ← getNotRefinedConfigs | do
+  let some (_, cY) ← getNotRefinedConfigs | do
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK source-no-goal"
       return false
   let src ← evalDefn srcExpr
@@ -1017,7 +1017,7 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
     for _ in [:m] do
       cs := cs.push (mkApp (mkConst ``succCfg) cs.back!)
     -- `fun β n => (relocCfg k0 β n c).nextChoiceFree = true` by evaluation
-    let hcfOf (ck : Expr) : MetaM Expr :=
+    let hcfOf (_ck : Expr) : MetaM Expr :=
       withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
         mkLambdaFVars #[β, n] reflTrue
     -- `fun o β n => ⟨rfl, rfl⟩` for `(F o β n).1 = none ∧ (F o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase`

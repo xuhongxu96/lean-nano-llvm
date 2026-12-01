@@ -38,7 +38,7 @@ def parseDataLayoutString (s : String) : DataLayout :=
       let afterP := (part.drop 1).toString
       let flags := afterP.takeWhile (fun c => c == 'u' || c == 'e' || c == 'z' || c == 'o')
       let allOnesNull := flags.contains 'o'
-      let restStr := (afterP.drop flags.length).toString
+      let restStr := (afterP.drop flags.positions.count).toString
       -- drop an optional address-space name `(name)` before the first `:`
       let restStr := match restStr.splitOn ":" with
         | asPart :: more => ":".intercalate ((asPart.takeWhile (· != '(')).toString :: more)
