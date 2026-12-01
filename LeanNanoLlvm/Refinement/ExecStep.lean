@@ -226,6 +226,49 @@ theorem Config.Avoids.of_exec_det {callerIds : List AllocId} {st : MachineState}
     obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
     rw [h1, h2]; exact ⟨hev, h⟩
 
+/-- **A step with an event, against a target termination**: the source's only step (up to error
+messages, under every oracle) emits `e`. A run of the source refined by the target's events
+starts with `e` refined by the target's first event `eY`; so the source avoids the termination
+if, assuming that, its successor avoids the rest. (A choice in an event's arguments, a frozen
+value, then meets the target's, e.g. as an equation of bit vectors.) -/
+theorem Config.Avoids.of_exec_event_det {callerIds : List AllocId} {st : MachineState}
+    {e eY : TraceEvent} {trY : List TraceEvent} {vY : RegisterValue} {memY : MemoryState}
+    (hcf : (Config.running st).nextChoiceFree = true)
+    (hdet : ∀ o, ((execStep o (.running st)).1, (execStep o (.running st)).2.1) =
+      ((execStep default (.running st)).1, (execStep default (.running st)).2.1))
+    (hev : (execStep default (.running st)).1 = some e)
+    (h : (∃ inj, MemoryInjection.IdOn inj callerIds ∧ TraceEvent.IsRefinedBy inj e eY) →
+      Config.Avoids callerIds (execStep default (.running st)).2.1 (.terminates trY vY memY)) :
+    Config.Avoids callerIds (.running st) (.terminates (eY :: trY) vY memY) := by
+  -- every step emits `e` and leads to the interpreter's successor (up to error messages)
+  have hstep : ∀ ev c', Step (.running st) ev c' →
+      ev = some e ∧ c'.erase = (execStep default (.running st)).2.1.erase := by
+    intro ev c' hs
+    obtain ⟨o, hev', hce⟩ := Step.exec_complete hcf hs
+    obtain ⟨h1, h2⟩ := Prod.mk.inj (hdet o)
+    rw [h1] at hev'
+    rw [h2] at hce
+    exact ⟨hev' ▸ hev, hce.symm⟩
+  refine ⟨?_, ?_⟩
+  · rintro ⟨trX, p, q, inj, hsplit, hinj, hab, htr⟩
+    obtain ⟨ev, c', t', hs, hab', rfl⟩ := hab.running_inv
+    obtain ⟨rfl, he⟩ := hstep _ _ hs
+    cases p with
+    | nil => exact htr
+    | cons pY p' =>
+      simp only [List.cons_append, List.cons.injEq] at hsplit
+      obtain ⟨rfl, rfl⟩ := hsplit
+      simp only [Option.toList, List.cons_append, List.nil_append] at htr
+      have hav := Config.Avoids.of_erase he (h ⟨inj, hinj, htr.1⟩)
+      exact hav.1 ⟨t', p', q, inj, rfl, hinj, hab', htr.2⟩
+  · intro trX retX memX inj hinj hT htr hv hm
+    cases hT with
+    | step hs hrest =>
+      obtain ⟨rfl, he⟩ := hstep _ _ hs
+      simp only [Option.toList, List.cons_append, List.nil_append] at htr
+      have hav := Config.Avoids.of_erase he (h ⟨inj, hinj, htr.1⟩)
+      exact hav.2 _ retX memX inj hinj hrest htr.2 hv hm
+
 /-- **A step with the same event on both sides** (an external call, a volatile access): the
 source takes a step emitting `e`, the target's only step emits `e` too (up to error messages),
 and `e` is refined by itself under every injection the relation allows (it carries no pointer

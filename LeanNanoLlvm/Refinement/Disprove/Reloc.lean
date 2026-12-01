@@ -71,9 +71,18 @@ def relocFrame (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : Alloc
 
 /-- Relocate the pointer arguments of the external calls made so far (what they observed is bytes,
 which a certified run never makes hold a moved pointer). -/
-def relocHist (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+abbrev relocHist (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
     (h : List ExtCall) : List ExtCall :=
-  h.map fun c => (c.1, relocVs objs k0 β c.2.1, c.2.2)
+  -- by cases on the history first: the kernel then reduces an empty history (the common case)
+  -- without comparing the object tables of the configurations it relates
+  match h with
+  | [] => []
+  | c :: t => (c.1, relocVs objs k0 β c.2.1, c.2.2) :: t.map fun c => (c.1, relocVs objs k0 β c.2.1, c.2.2)
+
+theorem relocHist_eq_map (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
+    (h : List ExtCall) :
+    relocHist objs k0 β h = h.map fun c => (c.1, relocVs objs k0 β c.2.1, c.2.2) := by
+  cases h <;> rfl
 
 /-- Relocated configuration (pointers are moved relative to the bases in `c`'s own memory). -/
 def relocCfg (k0 : AllocId) (β : AllocId → Nat) (n : Nat) : Config → Config
@@ -645,7 +654,7 @@ theorem relocHist_congr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : Allo
     (hag : ∀ i, i < bound → objs1.get? i = objs2.get? i ∧ β1 i = β2 i) (h : List ExtCall)
     (hh : histPtrIdsBelow bound h = true) :
     relocHist objs1 k0 β1 h = relocHist objs2 k0 β2 h := by
-  unfold relocHist
+  rw [relocHist_eq_map, relocHist_eq_map]
   apply List.map_congr_left
   intro c hc
   rw [relocVs_congr hag c.2.1 (List.all_eq_true.mp hh c hc)]
@@ -2649,7 +2658,7 @@ theorem relocCfg_self {k0 : AllocId} {β : AllocId → Nat} {st : MachineState}
       (fun e he => relocV_id e.2 (List.all_eq_true.mp hregs e he)), mapVals_id]
   have hh : relocHist st.memory.objects k0 β st.extHistory = st.extHistory := by
     conv => rhs; rw [← List.map_id st.extHistory]
-    unfold relocHist
+    rw [relocHist_eq_map]
     apply List.map_congr_left
     intro c hc
     rw [relocVs_id c.2.1 (List.all_eq_true.mp hhist c hc)]

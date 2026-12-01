@@ -293,6 +293,7 @@ macro "llvm_simp_after_step" : tactic => `(tactic| (
         MachineState.withFrames, MachineState.withFramesAndMemory,
         commitPhiUpdates, freeAllocaList,
         applyRetFMFAndAttrsPure, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
+        withSiteAttrs, List.nil_append, List.cons_append,
         liftBinaryPure_bv, evalIntBinaryScalarPure, evalICmpScalarPure_bv,
         evalSelectPure_bv, evalSelectPure_float, evalSelectPure_ptr,
         evalConversionExec_trunc, evalConversionExec_zext, evalConversionExec_sext,
@@ -839,7 +840,14 @@ private def revealExecSuccessor : TacticM Unit := do
     -- the successor must be a configuration (a step on a configuration with an unresolved
     -- choice, e.g. an `ite` on a symbolic condition, does not evaluate: the caller falls back);
     -- an `ite` of configurations is split by the loop next
-    unless [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
+    -- a `match` on what an external call returns (checked against its type and return
+    -- attributes) is split by the loop next (`trySplitExtResult`)
+    let env ← getEnv
+    let isMatch := (match e'.getAppFn.constName? with
+      | some n => Lean.Meta.isMatcherCore env n
+      | none => false) &&
+      (e'.find? fun x => x.isAppOfArity ``Semantics.ExtEnv.result 2).isSome
+    unless isMatch || [``Semantics.Config.running, ``Semantics.Config.halted, ``Semantics.Config.ub,
         ``Semantics.Config.resourceError, ``Semantics.Config.staticError, ``ite, ``dite].any
         e'.isAppOf do
       throwError "revealExecSuccessor: the successor does not evaluate"
@@ -892,7 +900,7 @@ private def stepByExec (which : String) : TacticM Bool := do
         let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
         let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]
         let ev ← withTransparency .default <| whnf (← mkAppM ``Prod.fst #[ex])
-        unless ev.isAppOfArity ``Option.some 2 do throwError "stepByExec: the source emits no event"
+        unless ev.isAppOfArity ``Option.some 2 do throwError m!"stepByExec: the source emits no event: {ev}"
         -- any event: the objects it exposes join the caller's for the rest (`…_escape`)
         let lem ← mkConstWithFreshMVarLevels
           `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_both_escape
@@ -911,6 +919,27 @@ private def stepByExec (which : String) : TacticM Bool := do
         rhs.appArg!.mvarId!.assign ev.appArg!
         pure gs.tail
       setGoals gs
+    | "avoid-event" =>
+      -- an event against the target's next one: the continuation assumes they match
+      let g ← getMainGoal
+      let gs ← g.withContext do
+        let ty ← instantiateMVars (← g.getType)
+        let cX := ty.getArg! 1
+        let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
+        let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]
+        let ev ← withTransparency .default <| whnf (← mkAppM ``Prod.fst #[ex])
+        unless ev.isAppOfArity ``Option.some 2 do throwError "stepByExec: the source emits no event"
+        let lem ← mkConstWithFreshMVarLevels `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_event_det
+        let gs ← g.apply lem
+        -- the goals: hcf, hdet, hev (`… = some ?e`), the continuation
+        let hev := gs[2]!
+        let hevTy ← instantiateMVars (← hev.getType)
+        let rhs := hevTy.getArg! 2
+        unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
+          throwError "stepByExec: unexpected event goal"
+        rhs.appArg!.mvarId!.assign ev.appArg!
+        pure gs
+      setGoals gs
     | _ =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_det
       evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
@@ -928,6 +957,14 @@ private def stepByExec (which : String) : TacticM Bool := do
     if which == "left" || which == "event" then
       let nm := (← getMainDecl).lctx.getUnusedName `hwf_exec
       evalStep (← `(tactic| intro $(mkIdent nm):ident))
+    -- the event matched the target's: what that says of the choices so far
+    if which == "avoid-event" then
+      let nm := mkIdent ((← getMainDecl).lctx.getUnusedName `h_ev_match)
+      evalStep (← `(tactic| intro $nm:ident))
+      evalStep (← `(tactic| obtain ⟨_, _, $nm:ident⟩ := $nm:ident))
+      try evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
+        RegisterValue.IsRefinedBy, SeenIsRefinedBy] at $nm:ident))
+      catch _ => pure ()
     simpAfterStep
     execFallbackUsed.set true
     if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then IO.eprintln s!"stepByExec {which}: ok"
@@ -1024,6 +1061,7 @@ private def stepAvoids (act : NextAction) : TacticM Bool := do
     if ← trySplitBranchValue .halted act avoidsSide then return true
     if (match act with | .instr _ | .term _ => true | _ => false) then
       if ← stepByExec "avoid" then return true
+      if ← stepByExec "avoid-event" then return true
     if ← trySplitOnePoisonOr then return true
     if ← trySplitOneBoolBv then return true
     trySplitIte
@@ -1041,6 +1079,100 @@ private def trySplitStoredBit1 : TacticM Bool := do
   let some v := tgt.find? isBit1Val | return false
   splitOnBit1 (v.getArg! 1)
 
+/-- One case of a generalized external result (`trySplitExtResult`): evaluate its type check
+(splitting on its width, substituted when equal), then its attribute checks. -/
+private def splitExtResultCase : TacticM (List MVarId) := do
+  -- its type check: a value of another form is replaced (by zero); one of this form
+  -- whose width (or length) is another, too: split on the width and substitute it
+  try evalStep (← `(tactic| simp only [RegisterValue.matchesType, beq_iff_eq, withSiteAttrs,
+    Bool.false_eq_true, ↓reduceIte])) catch _ => pure ()
+  let cond? ← withMainContext do
+    let tgt ← instantiateMVars (← getMainTarget)
+    let isW (x : Expr) : Bool := x.isAppOfArity ``ite 5 && (x.getArg! 1).isAppOfArity ``Eq 3 &&
+      (((x.getArg! 1).getArg! 1).isFVar || ((x.getArg! 1).getArg! 2).isFVar)
+    return (tgt.find? isW).map (·.getArg! 1)
+  if let some c := cond? then
+    let nm := (← getMainDecl).lctx.getUnusedName `h_ext_w
+    let hn := mkIdent nm
+    let (bcPos, bcNeg) ← (← getMainGoal).byCases c nm
+    let mut gs' : List MVarId := []
+    -- equal: substitute the width
+    let gPos ← try pure (← Lean.Meta.subst bcPos.mvarId bcPos.fvarId)
+      catch _ => pure bcPos.mvarId
+    setGoals [gPos]
+    try evalStep (← `(tactic| simp only [↓reduceIte])) catch _ => pure ()
+    gs' := gs' ++ (← getGoals)
+    setGoals [bcNeg.mvarId]
+    try evalStep (← `(tactic| simp only [$hn:ident, ↓reduceIte, not_false_eq_true]))
+    catch _ => pure ()
+    gs' := gs' ++ (← getGoals)
+    setGoals gs'
+  let mut gs'' : List MVarId := []
+  for g in ← getGoals do
+    setGoals [g]
+    try evalStep (← `(tactic| simp only [RegisterValue.nullOf, List.replicate])) catch _ => pure ()
+    simpValueAttrs
+    -- a `range` check of its bits: the bounds are ground terms
+    try evalStep (← `(tactic| simp only [BitVec.reduceOfInt, BitVec.reduceNeg, BitVec.reduceToNat,
+      Nat.reduceLeDiff, Nat.reduceLTLE, Nat.not_lt_zero, decide_false, Bool.or_false,
+      Bool.and_false, ↓reduceIte, ge_iff_le])) catch _ => pure ()
+    simpAfterStep
+    gs'' := gs'' ++ (← getGoals)
+  return gs''
+
+/-- What an external call returns (`ExtEnv.result ext hist`, an arbitrary value: refinement
+quantifies over the environment), once a check of it (its type, its return attributes) blocks
+both sides: generalize it (every occurrence, so both sides keep the same value) and split it by
+its form, so the checks evaluate (into `if`s on its bits, split next). -/
+private def trySplitExtResult : TacticM Bool := do
+  let s ← saveState
+  try
+    let g ← getMainGoal
+    let some e ← g.withContext do
+        let tgt ← instantiateMVars (← g.getType)
+        return tgt.find? fun e => e.isAppOfArity ``Semantics.ExtEnv.result 2 && !e.hasLooseBVars
+      | return false
+    -- the other sides' calls with the same history (as a term that may be written differently:
+    -- both sides made the same calls, the event step's premise) become this one
+    let g ← g.withContext do
+      let tgt ← instantiateMVars (← g.getType)
+      let acc ← IO.mkRef (#[] : Array Expr)
+      Lean.Meta.forEachExpr tgt fun x => do
+        if x.isAppOfArity ``Semantics.ExtEnv.result 2 && !x.hasLooseBVars && x != e then
+          unless (← acc.get).contains x do acc.modify (·.push x)
+      let others ← acc.get
+      let mut tgt := tgt
+      for x in others do
+        if ← withTransparency .default <| isDefEq x e then
+          tgt := tgt.replace fun y => if y == x then some e else none
+      g.replaceTargetDefEq tgt
+    let nm := (← g.getDecl).lctx.getUnusedName `r_ext
+    let (fvs, g') ← g.generalize #[{ expr := e, xName? := some nm }]
+    let subs ← g'.cases fvs[0]!
+    let mut out : List MVarId := []
+    for sg in subs do
+      setGoals [sg.mvarId]
+      -- its bits: poison or a value (what its attribute checks look at)
+      for f in sg.fields do
+        if !f.isFVar then continue
+        let g ← getMainGoal
+        let ty ← g.withContext do instantiateMVars (← inferType f)
+        if ty.isAppOf ``PoisonOr || ty.isAppOf ``IntW || ty.isAppOf ``FloatW then
+          let nmV := (← g.getDecl).lctx.getUnusedName `r_ext_v
+          let g ← g.rename f.fvarId! nmV
+          setGoals [g]
+          let id := mkIdent nmV
+          evalStep (← `(tactic| cases $id:ident using PoisonOr.casesOn'))
+          break
+      for gF in ← getGoals do
+        setGoals [gF]
+        out := out ++ (← splitExtResultCase)
+    setGoals out
+    return true
+  catch _ =>
+    restoreState s
+    return false
+
 /-- The last resorts when no step lemma and no split applies: the generic interpreter step on the
 source, then on the target; failing both, split a symbolic value into poison or a value, which may
 let the interpreter step evaluate next time. -/
@@ -1055,6 +1187,7 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
     if !(← getGoals).isEmpty then
       if (← instantiateMVars (← getMainTarget)) != before then return true
     else return true
+    if ← trySplitExtResult then return true
   if isStep actX && (← stepByExec "left") then return true
   if isStep actY then
     if ← stepByExec "right" then
@@ -1126,7 +1259,13 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
                   | .unknown, _ => true
                   | _, .unknown => true
                   | _, _ => false
-                if needsSplit && (← trySplitBranchValue actX actY) then
+                let isUnk : NextAction → Bool := fun | .unknown => true | _ => false
+                -- (`trySplitExtResult` runs only for an unknown side: a split here leaves its cases)
+                let splitExt ← if isUnk actX || isUnk actY then trySplitExtResult else pure false
+                if splitExt then
+                  anyProgress := true
+                  remaining := remaining ++ (← getGoals)
+                else if needsSplit && (← trySplitBranchValue actX actY) then
                   anyProgress := true
                   remaining := remaining ++ (← getGoals)
                 else if needsSplit then

@@ -178,16 +178,17 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
           let mem' := (st.ext.writes hist).foldl (fun m w => m.writeObjectBytes w.1 w.2.1 w.2.2) mem
           let st' := { st with extHistory := hist }
           let ev := some (TraceEvent.externalCall fid.toString argVals seen)
-          match retTy with
-          | .void => (ev, finishVoidInstr st' frame callers rest mem')
-          | .ret ty =>
-            let raw := st.ext.result hist
-            let v := if raw.matchesType ty then raw else RegisterValue.nullOf st.dataLayout ty
-            -- the call's fast-math flags and return attributes, with the declaration's
-            match applyRetFMFAndAttrsPure st.dataLayout mem' retTy fmf
-                (withSiteAttrs d.retAttrs retAttrs) v with
-            | .ok v' => (ev, finishRegInstr st' frame callers rest iid v' mem')
-            | .error err => (ev, Config.ofError err)
+          -- the event does not depend on what the environment returns
+          (ev, match retTy with
+            | .void => finishVoidInstr st' frame callers rest mem'
+            | .ret ty =>
+              let raw := st.ext.result hist
+              let v := if raw.matchesType ty then raw else RegisterValue.nullOf st.dataLayout ty
+              -- the call's fast-math flags and return attributes, with the declaration's
+              match applyRetFMFAndAttrsPure st.dataLayout mem' retTy fmf
+                  (withSiteAttrs d.retAttrs retAttrs) v with
+              | .ok v' => finishRegInstr st' frame callers rest iid v' mem'
+              | .error err => Config.ofError err)
         else (none, .staticError s!"Call to undefined external function @{fid}")
   | none => (none, .staticError s!"Call to undefined external function @{fid}")
 
