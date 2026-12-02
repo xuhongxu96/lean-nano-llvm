@@ -271,8 +271,8 @@ private def reduceValueGoal : TacticM (List MVarId) := do
   -- Fast path: source and target already agree (also covers `ptr`, `void` and vector values).
   if ← closesWith `(tactic|
       first
-      | exact RegisterValue.IsRefinedBy.refl _
-      | (simp only [simp_llvm]; exact RegisterValue.IsRefinedBy.refl _)) then
+      | with_reducible exact RegisterValue.IsRefinedBy.refl _
+      | (simp only [simp_llvm]; with_reducible exact RegisterValue.IsRefinedBy.refl _)) then
     return []
   discard <| tryRt (evalStep (← `(tactic|
     first
