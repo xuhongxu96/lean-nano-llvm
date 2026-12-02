@@ -291,11 +291,10 @@ unit's feature classes, so any table can be broken down by feature.
 * **Mutation equivalence.** Some mutants are semantically equivalent to their parent; for
   refinement they are simply `correct` pairs, and for execution they are still valid programs.
 
-## 8. Status
+## 8. Dataset Statistics
 
-Phase 1 (infrastructure and data collection) is complete; the large-scale runs (phase 2) have
-not started. The full collection at the pins (global seed 20261127, 10 first-order mutants per
-unit, 4 argument vectors per function and per mutant) gave:
+Collecting the full dataset at the pinned revisions (global seed `20261127`, 10 first-order mutants
+per unit, 4 argument vectors per function and per mutant) produces:
 
 | Stage | Count |
 |---|---|
@@ -305,5 +304,5 @@ unit, 4 argument vectors per function and per mutant) gave:
 | Refinement pairs | 378,039 (714 Alive2 tests, 37,300 `opt`, 340,025 mutation) |
 | Execution cases | 1,524,148 (5,843 subjects without a driver) |
 
-Generating everything takes about 3 hours on 4 cores. A smoke test of all run stages on a
-25-files-per-source sample found every llubi run matching and no disagreement with Alive2.
+Generating the dataset takes about 3 hours on 4 cores. Findings and bugs discovered by running this
+dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md).
