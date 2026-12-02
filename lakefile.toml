@@ -1,6 +1,6 @@
 name = "lean-nano-llvm"
 version = "0.1.0"
-defaultTargets = ["lean-nano-llvm", "Tests"]
+defaultTargets = ["LeanNanoLlvm", "lean-nano-llvm", "Tests"]
 
 [[lean_lib]]
 name = "LeanNanoLlvm"
