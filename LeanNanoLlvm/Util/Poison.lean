@@ -16,7 +16,6 @@ namespace PoisonOr
 @[match_pattern] def poison : PoisonOr α := ⟨none⟩
 @[match_pattern] def value : α → PoisonOr α := (⟨some ·⟩)
 
--- TODO: elab_as_elim
 @[cases_eliminator]
 def casesOn'.{u} {α : Type} {motive : PoisonOr α → Sort u}
   (a? : PoisonOr α)

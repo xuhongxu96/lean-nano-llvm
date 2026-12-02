@@ -502,26 +502,13 @@ private def runCounting (fuel used : Nat) (o : OracleState) (c : Semantics.Confi
 private def runEvents (fuel : Nat) (c : Semantics.Config) : List TraceEvent :=
   (runSteps fuel default c).1
 
-private unsafe def evalArgsImpl (e : Expr) : MetaM (List RegisterValue) :=
-  Lean.Meta.evalExpr (List RegisterValue) (mkApp (mkConst ``List [levelZero]) (mkConst ``RegisterValue)) e
+private def evalArgs (e : Expr) : MetaM (List RegisterValue) :=
+  evalExprSafe (List RegisterValue) (mkApp (mkConst ``List [levelZero]) (mkConst ``RegisterValue)) e
 
-@[implemented_by evalArgsImpl]
-private def evalArgs (_ : Expr) : MetaM (List RegisterValue) :=
-  throwError "evalArgs requires compiled VM"
+private abbrev evalDefn := evalDef
 
-private unsafe def evalDefnImpl (e : Expr) : MetaM AST.Definition :=
-  Lean.Meta.evalExpr AST.Definition (mkConst ``AST.Definition) e
-
-@[implemented_by evalDefnImpl]
-private def evalDefn (_ : Expr) : MetaM AST.Definition :=
-  throwError "evalDefn requires compiled VM"
-
-private unsafe def evalEnvImpl (e : Expr) : MetaM RefinementEnv :=
-  Lean.Meta.evalExpr RefinementEnv (mkConst ``RefinementEnv) e
-
-@[implemented_by evalEnvImpl]
-def evalEnv (_ : Expr) : MetaM RefinementEnv :=
-  throwError "evalEnv requires compiled VM"
+def evalEnv (e : Expr) : MetaM RefinementEnv :=
+  evalExprSafe RefinementEnv (mkConst ``RefinementEnv) e
 
 /-- The witness's context besides the arguments: the external environment and the initial memory,
 with an expression proving the memory well-formed. -/
@@ -981,10 +968,212 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
   | .halted _ _ | .ub _ => return .ok (kinds, c, tr.toList)
   | _ => return .error s!"the source run does not halt within {fuel} steps"
 
-/-- Certify a source that allocates, for every placement of its objects (`RelocRun`,
-`Config.IsRefinedBy.not_of_relocRun_halted`/`_ub`), and close the goal
-`¬ Config.IsRefinedBy ids cX cY` with `cY` the target's `.ub _` or `.halted vY m`. Every step is
-kernel-checked with the placement `β`, the bump pointer `n` and the oracle free variables. Returns
+/-- Build and kernel-check the `RelocRun` or `RelocRunE` step certificate for a classified source run. -/
+private def buildRelocCert (k0 : AllocId) (c0 : Semantics.Config) (cX : Expr)
+    (kinds : Array RelocKind) (events : Bool) : MetaM Expr := do
+  let natTy := mkConst ``Nat
+  let oracleTy := mkConst ``OracleState
+  let betaTy ← mkArrow (mkConst ``AllocId) natTy
+  let dflt ← mkAppOptM ``Inhabited.default #[some oracleTy, none]
+  let reflTrue := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
+  let evTy := mkApp (mkConst ``Option [0]) (mkConst ``TraceEvent)
+  let cfgTy := mkConst ``Semantics.Config
+  let noneEv := mkApp (mkConst ``Option.none [0]) (mkConst ``TraceEvent)
+  let reflNone := mkApp2 (mkConst ``Eq.refl [1]) evTy noneEv
+  let k0E := mkNatLit k0
+  let m := kinds.size
+  let mut cs : Array Expr := #[cX]
+  for _ in [:m] do
+    cs := cs.push (mkApp (mkConst ``succCfg) cs.back!)
+  let hcfOf (_ck : Expr) : MetaM Expr :=
+    withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
+      mkLambdaFVars #[β, n] reflTrue
+  let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) (evF : Expr → Expr := fun _ => noneEv) :
+      MetaM Expr :=
+    withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+      withLocalDeclD `n natTy fun n => do
+        let r := F o β n
+        let evE := evF β
+        let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
+          (← mkAppM ``Prod #[cfgTy, oracleTy]) r
+        let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
+          (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
+            (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
+        let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
+          (mkApp4 (mkConst ``relocCfg) k0E β n (mkApp (mkConst ``succCfg) ck))
+        let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 evE
+        let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
+        mkLambdaFVars #[o, β, n] (mkApp4 (mkConst ``And.intro) a b (mkApp2 (mkConst ``Eq.refl [1]) evTy evE)
+          (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
+  let premiseArg (k0E ck : Expr) : RelocPremise → MetaM Expr
+    | .evalTrue => pure reflTrue
+    | .eqFn g => mkEqRefl (mkApp (mkConst g) ck)
+    | .eqRel g => do
+      withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
+        withLocalDeclD `n natTy fun n => do
+          mkLambdaFVars #[o, β, n] (← mkEqRefl (mkAppN (mkConst g) #[k0E, β, n, o, ck]))
+    | .step (some kn) => stepEqOf ck fun o β n => mkAppN (mkConst kn) #[k0E, β, n, o, ck]
+    | .step none => stepEqOf ck fun o β n =>
+        mkApp2 (mkConst ``execStep) o (mkApp4 (mkConst ``relocCfg) k0E β n ck)
+    | .choiceFree => hcfOf ck
+    | .choiceFreeUnmoved =>
+      withLocalDeclD `n natTy fun n => mkLambdaFVars #[n] reflTrue
+    | .stepUnmoved =>
+      withLocalDeclD `o oracleTy fun o => withLocalDeclD `n natTy fun n => do
+        let r := mkApp2 (mkConst ``execStep) o
+          (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n ck)
+        let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
+          (← mkAppM ``Prod #[cfgTy, oracleTy]) r
+        let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
+          (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
+            (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
+        let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
+          (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n (mkApp (mkConst ``succCfg) ck))
+        let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 noneEv
+        let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
+        mkLambdaFVars #[o, n] (mkApp4 (mkConst ``And.intro) a b reflNone
+          (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
+  let mut proof := mkConst ``True.intro
+  let mut steps : Array (Nat × Expr) := #[]
+  for k' in [:m] do
+    let k := m - 1 - k'
+    let ck := cs[k]!
+    let step ← match kinds[k]! with
+      | .rule rule => do
+        let mut args : Array Expr := #[k0E, ck]
+        for pr in rule.premises do
+          let arg ← premiseArg k0E ck pr
+          args := args.push arg
+        let st := mkAppN (mkConst rule.lemma) args
+        pure (if events then mkAppN (mkConst ``RelocStepE.of_none) #[k0E, ck, st, reflNone] else st)
+      | .event => do
+        let evF := fun β => mkApp4 (mkConst ``Option.map [0, 0]) (mkConst ``TraceEvent)
+          (mkConst ``TraceEvent) (mkApp3 (mkConst ``relocEv) (mkApp (mkConst ``cfgObjs) ck) k0E β)
+          (mkApp2 (mkConst ``stepEvOf) dflt ck)
+        let hex ← stepEqOf ck (fun o β n => mkApp2 (mkConst ``execStep) o
+          (mkApp4 (mkConst ``relocCfg) k0E β n ck)) evF
+        pure (mkAppN (mkConst ``RelocStepE.of_exec) #[k0E, ck, reflTrue, ← hcfOf ck, hex, reflTrue])
+    proof := mkAppN (mkConst (if events then ``RelocRunE.cons else ``RelocRun.cons))
+      #[k0E, mkNatLit k', ck, reflTrue, step, proof]
+    steps := steps.push (k, step)
+  let stepDescs : Unit → Array String := fun () => Id.run do
+    let mut c := c0
+    let mut descs : Array String := #[]
+    for _ in [:m] do
+      descs := descs.push (nextInstrDesc c)
+      c := (execStep default c).2.1
+    return descs
+  let stepTy (ck : Expr) : Expr :=
+    if events then
+      mkApp4 (mkConst ``RelocStepE) k0E ck (mkApp (mkConst ``succCfg) ck)
+        (mkApp2 (mkConst ``stepEvOf) dflt ck)
+    else mkApp3 (mkConst ``RelocStep) k0E ck (mkApp (mkConst ``succCfg) ck)
+  if (← IO.getEnv "LNL_RELOC_PROFILE").isSome then
+    let descs := stepDescs ()
+    for (k, step) in steps.reverse do
+      let t0 ← IO.monoMsNow
+      try discard <| kernelTheorem (stepTy cs[k]!) step catch _ => pure ()
+      let t1 ← IO.monoMsNow
+      dbgLog m!"DTPROF reloc-step {k} {(kinds[k]!).name} {descs[k]!} {t1 - t0}ms"
+  let certTy := mkApp3 (mkConst (if events then ``RelocRunE else ``RelocRun)) k0E (mkNatLit m) cX
+  try kernelTheorem certTy proof
+  catch e => do
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+      let descs := stepDescs ()
+      for (k, step) in steps.reverse do
+        try discard <| kernelTheorem (stepTy cs[k]!) step
+        catch _ =>
+          dbgLog m!"DTSTUCK reloc-step {k} {(kinds[k]!).name} {descs[k]!}"
+          break
+    throw e
+
+/-- Build the closing refutation term from a checked `RelocRun`/`RelocRunE` certificate. -/
+private def buildRelocClosing (idsE k0E cX cYw cert : Expr) (k0 m : Nat)
+    (srcTr : List TraceEvent) (srcAborts events : Bool) (tgt : TargetCert) : MetaM Expr := do
+  let natTy := mkConst ``Nat
+  let betaTy ← mkArrow (mkConst ``AllocId) natTy
+  let cfgTy := mkConst ``Semantics.Config
+  let rvTy := mkConst ``RegisterValue
+  let reflTrue := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
+  let finE := mkApp2 (mkConst ``finalRun) (mkNatLit m) cX
+  let vXE := mkApp (mkConst ``Semantics.Config.haltedVal!) finE
+  let mXE := mkApp (mkConst ``Semantics.Config.haltedMem!) finE
+  let msgXE := mkApp (mkConst ``Semantics.Config.ubMsg!) finE
+  let haltE := if srcAborts then mkApp (mkConst ``Semantics.Config.ub) msgXE
+    else mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
+  let hfin := mkApp2 (mkConst ``Eq.refl [1]) cfgTy haltE
+  let zeroβ ← withLocalDeclD `i (mkConst ``AllocId) fun i => mkLambdaFVars #[i] (mkNatLit 0)
+  let n0E := mkApp (mkConst ``Semantics.Config.nextAddr!) cX
+  let hid := mkAppN (mkConst ``relocCfg_self_of_check) #[k0E, zeroβ, cX, reflTrue]
+  let hv := mkAppN (mkConst ``Semantics.Config.relocValid_of_noObjs) #[k0E, zeroβ, cX, reflTrue, reflTrue]
+  let hfixOf : MetaM Expr :=
+    withLocalDeclD `β betaTy fun β =>
+      mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
+  if srcAborts then
+    let (hY, cYe, trYE, trY) ← match tgt with
+      | .evented hT cYe trY vY mY tr =>
+        pure (mkAppN (mkConst ``tgtBehaviour_terminates) #[cYe, trY, vY, mY, hT], cYe, trY, tr)
+      | .abortsEvented _ cYe hAb trY tr =>
+        pure (mkAppN (mkConst ``tgtBehaviour_aborts) #[cYe, trY, hAb], cYe, trY, tr)
+      | _ =>
+        let nilE := mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent)
+        if cYw.isAppOf ``Semantics.Config.ub then
+          pure (mkAppN (mkConst ``tgtBehaviour_aborts)
+            #[cYw, nilE, mkApp (mkConst ``AbortsAfter.ub) (cYw.getArg! 0)], cYw, nilE, [])
+        else
+          pure (mkAppN (mkConst ``tgtBehaviour_terminates)
+            #[cYw, nilE, cYw.getArg! 0, cYw.getArg! 1,
+              mkApp2 (mkConst ``Terminates.halted_self) (cYw.getArg! 0) (cYw.getArg! 1)], cYw, nilE, [])
+    if !tracePrefixNotRelocB k0 srcTr trY then
+      throwError "the target's events start with the source's"
+    return mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_aborts)
+      #[idsE, k0E, mkNatLit m, cX, cYe, msgXE, trYE, n0E, cert, hfin, hid, hv, hY, reflTrue]
+  else if events then
+    let abortY : Expr × Expr := match tgt with
+      | .abortsEvented hY cYe .. => (cYe, hY)
+      | _ => (cYw, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0))
+    let target? : Option (Expr × Expr × Expr × Expr × Expr × List TraceEvent) := match tgt with
+      | .evented hT cYe trY vY mY tr => some (hT, cYe, trY, vY, mY, tr)
+      | .abortsEvented .. => none
+      | _ =>
+        if cYw.isAppOf ``Semantics.Config.ub then none
+        else
+          let vY := cYw.getArg! 0
+          let mY := cYw.getArg! 1
+          some (mkApp2 (mkConst ``Terminates.halted_self) vY mY, cYw,
+            mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent), vY, mY, [])
+    match target? with
+    | none =>
+      return mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_abort)
+        #[idsE, k0E, mkNatLit m, cX, abortY.1, vXE, mXE, n0E, cert, hfin, hid, hv, abortY.2]
+    | some (hT, cYe, trYE, vYE, mYE, trY) => do
+      let hfixE ← hfixOf
+      let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
+      let a := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+        (mkApp3 (mkConst ``traceNotRefinesRelocB) k0E trXE trYE) (mkConst ``Bool.true)
+      let b := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
+        (mkApp2 (mkConst ``notRefinesB) vXE vYE) (mkConst ``Bool.true)
+      let hne := if traceNotRefinesRelocB k0 srcTr trY then
+          mkApp3 (mkConst ``Or.inl) a b reflTrue
+        else
+          mkApp3 (mkConst ``Or.inr) a b reflTrue
+      return mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE)
+        #[idsE, k0E, mkNatLit m, cX, cYe, vXE, vYE, mXE, mYE, trYE, n0E,
+          cert, hfin, hid, hv, hfixE, hT, hne]
+  else if cYw.isAppOf ``Semantics.Config.ub then
+    return mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_ub)
+      #[idsE, k0E, mkNatLit m, cX, vXE, mXE, n0E, cYw.getArg! 0, cert, hfin, hid, hv]
+  else do
+    let hfixE ← hfixOf
+    let vYE := cYw.getArg! 0
+    let hne := mkApp3 (mkConst ``not_isRefinedBy_of_notRefinesB) vXE vYE reflTrue
+    return mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_halted)
+      #[idsE, k0E, mkNatLit m, cX, vXE, vYE, mXE, cYw.getArg! 1, n0E,
+        cert, hfin, hid, hv, hfixE, hne]
+
+/-- Certify a source whose run allocates (`alloca`) by proving that every run (for every valid
+placement of its objects) is the interpreter's run with the objects moved (`RelocRun.reach`), then
+closing `¬ Config.IsRefinedBy ids cX cY` with `cY` already `.ub _` or `.halted vY m`. Returns
 `false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
 private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr)
     (tgt : TargetCert := .replaced) : TacticM Bool :=
@@ -1007,244 +1196,25 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
     | .error why =>
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
       return false
-  -- the source halts, or aborts after events (an abort before any is refined by every target)
   let srcAborts := final matches .ub _
   if !(final.isHaltedB || (srcAborts && !srcTr.isEmpty)) then
     dbg m!"DTSTUCK reloc-final-not-halted"; return false
-  -- with events on either side, the certificate carries the source's events (`RelocRunE`)
   let events := !srcTr.isEmpty || match tgt with | .evented .. | .abortsEvented .. => true | _ => false
   let s ← saveState
   try
-    let natTy := mkConst ``Nat
-    let oracleTy := mkConst ``OracleState
-    let betaTy ← mkArrow (mkConst ``AllocId) natTy
-    let dflt ← mkAppOptM ``Inhabited.default #[some oracleTy, none]
-    let reflTrue := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
-    let evTy := mkApp (mkConst ``Option [0]) (mkConst ``TraceEvent)
-    let cfgTy := mkConst ``Semantics.Config
-    let noneEv := mkApp (mkConst ``Option.none [0]) (mkConst ``TraceEvent)
-    let reflNone := mkApp2 (mkConst ``Eq.refl [1]) evTy noneEv
-    let k0E := mkNatLit k0
-    let m := kinds.size
-    let mut cs : Array Expr := #[cX]
-    for _ in [:m] do
-      cs := cs.push (mkApp (mkConst ``succCfg) cs.back!)
-    -- `fun β n => (relocCfg k0 β n c).nextChoiceFree = true` by evaluation
-    let hcfOf (_ck : Expr) : MetaM Expr :=
-      withLocalDeclD `β betaTy fun β => withLocalDeclD `n natTy fun n =>
-        mkLambdaFVars #[β, n] reflTrue
-    -- `fun o β n => ⟨rfl, rfl⟩` for `(F o β n).1 = none ∧ (F o β n).2.1.erase = (relocCfg k0 β n (succCfg c)).erase`
-    let stepEqOf (ck : Expr) (F : Expr → Expr → Expr → Expr) (evF : Expr → Expr := fun _ => noneEv) :
-        MetaM Expr :=
-      withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
-        withLocalDeclD `n natTy fun n => do
-          let r := F o β n
-          let evE := evF β
-          let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
-            (← mkAppM ``Prod #[cfgTy, oracleTy]) r
-          let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
-            (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
-              (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
-          let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
-            (mkApp4 (mkConst ``relocCfg) k0E β n (mkApp (mkConst ``succCfg) ck))
-          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 evE
-          let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
-          mkLambdaFVars #[o, β, n] (mkApp4 (mkConst ``And.intro) a b (mkApp2 (mkConst ``Eq.refl [1]) evTy evE)
-            (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
-    -- the proof of one premise of a rule's lemma
-    let premiseArg (k0E ck : Expr) : RelocPremise → MetaM Expr
-      | .evalTrue => pure reflTrue
-      | .eqFn g => mkEqRefl (mkApp (mkConst g) ck)
-      | .eqRel g => do
-        withLocalDeclD `o oracleTy fun o => withLocalDeclD `β betaTy fun β =>
-          withLocalDeclD `n natTy fun n => do
-            mkLambdaFVars #[o, β, n] (← mkEqRefl (mkAppN (mkConst g) #[k0E, β, n, o, ck]))
-      | .step (some kn) => stepEqOf ck fun o β n => mkAppN (mkConst kn) #[k0E, β, n, o, ck]
-      | .step none => stepEqOf ck fun o β n =>
-          mkApp2 (mkConst ``execStep) o (mkApp4 (mkConst ``relocCfg) k0E β n ck)
-      | .choiceFree => hcfOf ck
-      | .choiceFreeUnmoved =>
-        withLocalDeclD `n natTy fun n => mkLambdaFVars #[n] reflTrue
-      | .stepUnmoved =>
-        withLocalDeclD `o oracleTy fun o => withLocalDeclD `n natTy fun n => do
-          let r := mkApp2 (mkConst ``execStep) o
-            (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n ck)
-          let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
-            (← mkAppM ``Prod #[cfgTy, oracleTy]) r
-          let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
-            (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
-              (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
-          let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
-            (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n (mkApp (mkConst ``succCfg) ck))
-          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 noneEv
-          let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
-          mkLambdaFVars #[o, n] (mkApp4 (mkConst ``And.intro) a b reflNone
-            (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
-    let mut proof := mkConst ``True.intro
-    let mut steps : Array (Nat × Expr) := #[]
-    for k' in [:m] do
-      let k := m - 1 - k'
-      let ck := cs[k]!
-      let step ← match kinds[k]! with
-        | .rule rule => do
-          let mut args : Array Expr := #[k0E, ck]
-          for pr in rule.premises do
-            let arg ← premiseArg k0E ck pr
-            args := args.push arg
-          let st := mkAppN (mkConst rule.lemma) args
-          -- a silent step of a run with events
-          pure (if events then mkAppN (mkConst ``RelocStepE.of_none) #[k0E, ck, st, reflNone] else st)
-        | .event => do
-          -- the event, relocated with the configuration (pointers into moved objects move)
-          let evF := fun β => mkApp4 (mkConst ``Option.map [0, 0]) (mkConst ``TraceEvent)
-            (mkConst ``TraceEvent) (mkApp3 (mkConst ``relocEv) (mkApp (mkConst ``cfgObjs) ck) k0E β)
-            (mkApp2 (mkConst ``stepEvOf) dflt ck)
-          let hex ← stepEqOf ck (fun o β n => mkApp2 (mkConst ``execStep) o
-            (mkApp4 (mkConst ``relocCfg) k0E β n ck)) evF
-          pure (mkAppN (mkConst ``RelocStepE.of_exec) #[k0E, ck, reflTrue, ← hcfOf ck, hex, reflTrue])
-      proof := mkAppN (mkConst (if events then ``RelocRunE.cons else ``RelocRun.cons))
-        #[k0E, mkNatLit k', ck, reflTrue, step, proof]
-      steps := steps.push (k, step)
-    let certTy := mkApp3 (mkConst (if events then ``RelocRunE else ``RelocRun)) k0E (mkNatLit m) cX
-    -- per-step kernel check times (`LNL_RELOC_PROFILE`)
-    if (← IO.getEnv "LNL_RELOC_PROFILE").isSome then
-      let mut c := c0
-      let mut descs : Array String := #[]
-      for _ in [:m] do
-        descs := descs.push (nextInstrDesc c)
-        c := (execStep default c).2.1
-      for (k, step) in steps.reverse do
-        let ck := cs[k]!
-        let ty := if events then
-            mkApp4 (mkConst ``RelocStepE) k0E ck (mkApp (mkConst ``succCfg) ck)
-              (mkApp2 (mkConst ``stepEvOf) dflt ck)
-          else mkApp3 (mkConst ``RelocStep) k0E ck (mkApp (mkConst ``succCfg) ck)
-        let t0 ← IO.monoMsNow
-        try discard <| kernelTheorem ty step catch _ => pure ()
-        let t1 ← IO.monoMsNow
-        dbgLog m!"DTPROF reloc-step {k} {(kinds[k]!).name} {descs[k]!} {t1 - t0}ms"
-    let cert ← try kernelTheorem certTy proof
-      catch e => do
-        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
-          -- find the first step whose certificate the kernel rejects
-          let mut c := c0
-          let mut descs : Array String := #[]
-          for _ in [:m] do
-            descs := descs.push (nextInstrDesc c)
-            c := (execStep default c).2.1
-          for (k, step) in steps.reverse do
-            let ck := cs[k]!
-            let ty := if events then
-                mkApp4 (mkConst ``RelocStepE) k0E ck (mkApp (mkConst ``succCfg) ck)
-                  (mkApp2 (mkConst ``stepEvOf) dflt ck)
-              else mkApp3 (mkConst ``RelocStep) k0E ck (mkApp (mkConst ``succCfg) ck)
-            try discard <| kernelTheorem ty step
-            catch _ =>
-              dbgLog m!"DTSTUCK reloc-step {k} {(kinds[k]!).name} {descs[k]!}"
-              break
-        throw e
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP reloc-cert-done {m}"
-    -- the final configuration, the identity relocation of the start, and the final value
-    let finE := mkApp2 (mkConst ``finalRun) (mkNatLit m) cX
-    let vXE := mkApp (mkConst ``Semantics.Config.haltedVal!) finE
-    let mXE := mkApp (mkConst ``Semantics.Config.haltedMem!) finE
-    let msgXE := mkApp (mkConst ``Semantics.Config.ubMsg!) finE
-    let haltE := if srcAborts then mkApp (mkConst ``Semantics.Config.ub) msgXE
-      else mkApp2 (mkConst ``Semantics.Config.halted) vXE mXE
-    let hfin := mkApp2 (mkConst ``Eq.refl [1]) cfgTy haltE
-    dbg m!"DTSTEP reloc-hfin"
-    let zeroβ ← withLocalDeclD `i (mkConst ``AllocId) fun i => mkLambdaFVars #[i] (mkNatLit 0)
-    let n0E := mkApp (mkConst ``Semantics.Config.nextAddr!) cX
-    let hid := mkAppN (mkConst ``relocCfg_self_of_check) #[k0E, zeroβ, cX, reflTrue]
-    let hv := mkAppN (mkConst ``Semantics.Config.relocValid_of_noObjs) #[k0E, zeroβ, cX, reflTrue, reflTrue]
-    dbg m!"DTSTEP reloc-hid"
+    let cert ← buildRelocCert k0 c0 cX kinds events
+    dbg m!"DTSTEP reloc-cert-done {kinds.size}"
     let cYw ← whnfR cY
-    dbg m!"DTSTEP reloc-cY"
-    -- the closing term, with every argument explicit and the goal's own terms: kernel-checked
-    -- against the goal, so the elaborator never unfolds the configurations
     let goalTy ← instantiateMVars (← getMainTarget)
     let idsE := goalTy.appArg!.getArg! 0
-    let rvTy := mkConst ``RegisterValue
-    let boolTrue : Expr :=
-      mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)
-    let hfixOf : MetaM Expr :=
-      withLocalDeclD `β betaTy fun β =>
-        mkLambdaFVars #[β] (mkApp2 (mkConst ``Eq.refl [1]) rvTy vXE)
-    let closing ← if srcAborts then
-        -- the source aborts after its events: the target's behaviour must not start with a
-        -- refinement of them
-        let (hY, cYe, trYE, trY) ← match tgt with
-          | .evented hT cYe trY vY mY tr =>
-            pure (mkAppN (mkConst ``tgtBehaviour_terminates) #[cYe, trY, vY, mY, hT], cYe, trY, tr)
-          | .abortsEvented _ cYe hAb trY tr =>
-            pure (mkAppN (mkConst ``tgtBehaviour_aborts) #[cYe, trY, hAb], cYe, trY, tr)
-          | _ =>
-            let nilE := mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent)
-            if cYw.isAppOf ``Semantics.Config.ub then
-              pure (mkAppN (mkConst ``tgtBehaviour_aborts)
-                #[cYw, nilE, mkApp (mkConst ``AbortsAfter.ub) (cYw.getArg! 0)], cYw, nilE, [])
-            else
-              pure (mkAppN (mkConst ``tgtBehaviour_terminates)
-                #[cYw, nilE, cYw.getArg! 0, cYw.getArg! 1,
-                  mkApp2 (mkConst ``Terminates.halted_self) (cYw.getArg! 0) (cYw.getArg! 1)], cYw, nilE, [])
-        if !tracePrefixNotRelocB k0 srcTr trY then
-          throwError "the target's events start with the source's"
-        let hne := boolTrue
-        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_aborts)
-          #[idsE, k0E, mkNatLit m, cX, cYe, msgXE, trYE, n0E, cert, hfin, hid, hv, hY, hne])
-      else if events then
-        -- the target's behaviour: an abort, or termination with events `trY` and value `vY`
-        let abortY : Expr × Expr := match tgt with
-          | .abortsEvented hY cYe .. => (cYe, hY)
-          | _ => (cYw, mkApp (mkConst ``CanAbort.ub_self) (cYw.getArg! 0))
-        let target? : Option (Expr × Expr × Expr × Expr × Expr × List TraceEvent) ← match tgt with
-          | .evented hT cYe trY vY mY tr => pure (some (hT, cYe, trY, vY, mY, tr))
-          | .abortsEvented .. => pure none
-          | _ =>
-            if cYw.isAppOf ``Semantics.Config.ub then pure none
-            else
-              let vY := cYw.getArg! 0
-              let mY := cYw.getArg! 1
-              pure (some (mkApp2 (mkConst ``Terminates.halted_self) vY mY, cYw,
-                mkApp (mkConst ``List.nil [0]) (mkConst ``TraceEvent), vY, mY, []))
-        match target? with
-        | none =>
-          pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE_abort)
-            #[idsE, k0E, mkNatLit m, cX, abortY.1, vXE, mXE, n0E, cert, hfin, hid, hv, abortY.2])
-        | some (hT, cYe, trYE, vYE, mYE, trY) => do
-          let hfixE ← hfixOf
-          -- what tells the sides apart: the events if they differ, else the values
-          let trXE := mkApp2 (mkConst ``traceOf) (mkNatLit m) cX
-          let a := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
-            (mkApp3 (mkConst ``traceNotRefinesRelocB) k0E trXE trYE) (mkConst ``Bool.true)
-          let b := mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool)
-            (mkApp2 (mkConst ``notRefinesB) vXE vYE) (mkConst ``Bool.true)
-          let hne := if traceNotRefinesRelocB k0 srcTr trY then
-              mkApp3 (mkConst ``Or.inl) a b boolTrue
-            else
-              mkApp3 (mkConst ``Or.inr) a b boolTrue
-          pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRunE)
-            #[idsE, k0E, mkNatLit m, cX, cYe, vXE, vYE, mXE, mYE, trYE, n0E,
-              cert, hfin, hid, hv, hfixE, hT, hne])
-      else if cYw.isAppOf ``Semantics.Config.ub then
-        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_ub)
-          #[idsE, k0E, mkNatLit m, cX, vXE, mXE, n0E, cYw.getArg! 0, cert, hfin, hid, hv])
-      else do
-        let hfixE ← hfixOf
-        let vYE := cYw.getArg! 0
-        let hne := mkApp3 (mkConst ``not_isRefinedBy_of_notRefinesB) vXE vYE boolTrue
-        pure (mkAppN (mkConst ``Config.IsRefinedBy.not_of_relocRun_halted)
-          #[idsE, k0E, mkNatLit m, cX, vXE, vYE, mXE, cYw.getArg! 1, n0E,
-            cert, hfin, hid, hv, hfixE, hne])
+    let closing ← buildRelocClosing idsE (mkNatLit k0) cX cYw cert k0 kinds.size srcTr srcAborts events tgt
     dbg m!"DTSTEP reloc-closing"
-    -- abstract the local hypotheses the goal mentions, so the theorem is closed
     let fvs := (collectFVars (collectFVars {} goalTy) closing).fvarIds
     let lctx ← (← getMainGoal).withContext getLCtx
     let xs := (lctx.getFVarIds.filter fvs.contains).map mkFVar
     let pf0 ← (← getMainGoal).withContext do
       kernelTheorem (← mkForallFVars xs goalTy) (← mkLambdaFVars xs closing)
-    let pf := mkAppN pf0 xs
-    (← getMainGoal).assign pf
+    (← getMainGoal).assign (mkAppN pf0 xs)
     replaceMainGoal []
     return (← getGoals).isEmpty
   catch e =>
@@ -1349,36 +1319,20 @@ private def unfoldInitConfigs : TacticM Unit := do
       Bool.false_eq_true, ↓reduceIte, ite_self, List.isEmpty_nil,
       Bool.not_true, Bool.not_false, beq_self_eq_true]))
 
-private unsafe def evalExtImpl (e : Expr) : MetaM ExtEnv :=
-  Lean.Meta.evalExpr ExtEnv (mkConst ``ExtEnv) e
+private def evalExt (e : Expr) : MetaM ExtEnv :=
+  evalExprSafe ExtEnv (mkConst ``ExtEnv) e
 
-@[implemented_by evalExtImpl]
-private def evalExt (_ : Expr) : MetaM ExtEnv :=
-  throwError "evalExt requires compiled VM"
+private def evalTopLevel (e : Expr) : MetaM AST.TopLevel :=
+  evalExprSafe AST.TopLevel (mkConst ``AST.TopLevel) e
 
-private unsafe def evalTopLevelImpl (e : Expr) : MetaM AST.TopLevel :=
-  Lean.Meta.evalExpr AST.TopLevel (mkConst ``AST.TopLevel) e
-
-@[implemented_by evalTopLevelImpl]
-private def evalTopLevel (_ : Expr) : MetaM AST.TopLevel :=
-  throwError "evalTopLevel requires compiled VM"
-
-private unsafe def evalGlobalsImpl (e : Expr) : MetaM (List (String × List Nat)) :=
-  Lean.Meta.evalExpr (List (String × List Nat))
+private def evalGlobals (e : Expr) : MetaM (List (String × List Nat)) :=
+  evalExprSafe (List (String × List Nat))
     (mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String)
       (mkApp (mkConst ``List [0]) (mkConst ``Nat)))) e
 
-@[implemented_by evalGlobalsImpl]
-private def evalGlobals (_ : Expr) : MetaM (List (String × List Nat)) :=
-  throwError "evalGlobals requires compiled VM"
-
-private unsafe def evalPlacementsImpl (e : Expr) : MetaM (List (String × Pointer)) :=
-  Lean.Meta.evalExpr (List (String × Pointer))
+private def evalPlacements (e : Expr) : MetaM (List (String × Pointer)) :=
+  evalExprSafe (List (String × Pointer))
     (mkApp (mkConst ``List [0]) (mkApp2 (mkConst ``Prod [0, 0]) (mkConst ``String) (mkConst ``Pointer))) e
-
-@[implemented_by evalPlacementsImpl]
-private def evalPlacements (_ : Expr) : MetaM (List (String × Pointer)) :=
-  throwError "evalPlacements requires compiled VM"
 
 /-- After the target's behaviour is fixed and the configurations unfolded, close the source's
 `Config.Avoids` goal by symbolic execution and the standard bit-vector/arithmetic closers. -/

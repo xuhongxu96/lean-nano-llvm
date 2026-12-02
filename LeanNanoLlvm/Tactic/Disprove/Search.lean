@@ -263,11 +263,14 @@ def findCounterexample (src tgt : AST.Definition) (b : SearchBudget) :
 
 open Lean Elab Tactic Meta
 
-unsafe def evalDefImpl (e : Expr) : MetaM AST.Definition :=
-  Lean.Meta.evalExpr AST.Definition (mkConst ``AST.Definition) e
+private unsafe def evalExprSafeImpl (α : Type) (expectedType : Expr) (e : Expr) : MetaM α :=
+  Lean.Meta.evalExpr α expectedType e
 
-@[implemented_by evalDefImpl]
-def evalDef (_ : Expr) : MetaM AST.Definition :=
-  throwError "evalDef requires compiled VM"
+@[implemented_by evalExprSafeImpl]
+def evalExprSafe (α : Type) (_expectedType : Expr) (_e : Expr) : MetaM α :=
+  throwError "evalExprSafe requires compiled VM"
+
+def evalDef (e : Expr) : MetaM AST.Definition :=
+  evalExprSafe AST.Definition (mkConst ``AST.Definition) e
 
 end LeanNanoLlvm.Refinement

@@ -1948,12 +1948,11 @@ def _root_.LeanNanoLlvm.AST.Instruction.mayEmitB : Instruction → Bool
   | .call .. | .load .. | .store .. => true
   | _ => false
 
-set_option maxHeartbeats 4000000 in
 theorem execInstr_event_none {st : MachineState} {frame : CallFrame} {callers : List CallFrame}
     {iid : InstructionId} {rest : Code} {instr : Instruction} {o : OracleState}
     (h : instr.mayEmitB = false) : (execInstr st frame callers iid rest instr o).1 = none := by
   cases instr <;> simp only [Instruction.mayEmitB, Bool.true_eq_false] at h <;>
-    (unfold execInstr; dsimp only; repeat' split) <;> rfl
+    (simp only [execInstr] <;> (repeat' split) <;> rfl)
 
 
 /-- Whether the next step of a configuration may emit an event (its next instruction may:
