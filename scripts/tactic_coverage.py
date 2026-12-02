@@ -27,6 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_TACTIC_FILES = [
     "LeanNanoLlvm/Tactic/Simp.lean",
+    "LeanNanoLlvm/Tactic/Symexec/Core.lean",
+    "LeanNanoLlvm/Tactic/Symexec/Step.lean",
+    "LeanNanoLlvm/Tactic/Symexec/Exec.lean",
+    "LeanNanoLlvm/Tactic/Symexec/Loop.lean",
     "LeanNanoLlvm/Tactic/Symexec.lean",
     "LeanNanoLlvm/Tactic/PoisonElim.lean",
     "LeanNanoLlvm/Tactic/Refine.lean",
@@ -219,6 +223,10 @@ def main() -> None:
         if not args.include_disprove_internals:
             waves = [
                 ["LeanNanoLlvm/Tactic/Simp.lean"],
+                ["LeanNanoLlvm/Tactic/Symexec/Core.lean"],
+                ["LeanNanoLlvm/Tactic/Symexec/Step.lean"],
+                ["LeanNanoLlvm/Tactic/Symexec/Exec.lean"],
+                ["LeanNanoLlvm/Tactic/Symexec/Loop.lean"],
                 ["LeanNanoLlvm/Tactic/Symexec.lean"],
                 ["LeanNanoLlvm/Tactic/PoisonElim.lean", "LeanNanoLlvm/Tactic/Disprove.lean"],
                 ["LeanNanoLlvm/Tactic/Refine.lean"],
