@@ -4,6 +4,7 @@ import LeanNanoLlvm.Refinement.Refutation.Reloc
 import LeanNanoLlvm.Refinement.Refutation.OracleRun
 import LeanNanoLlvm.Tactic.Disprove.Search
 import LeanNanoLlvm.Refinement.Refutation.Avoids
+import LeanNanoLlvm.Refinement.Refutation.ExecStep
 import LeanNanoLlvm.Tactic.Disprove.Options
 import LeanNanoLlvm.Tactic.Symexec
 import Std.Tactic.BVDecide
@@ -1379,10 +1380,131 @@ private unsafe def evalPlacementsImpl (e : Expr) : MetaM (List (String × Pointe
 private def evalPlacements (_ : Expr) : MetaM (List (String × Pointer)) :=
   throwError "evalPlacements requires compiled VM"
 
-/-- Prove `⊢ ¬ (src ⊒ tgt)` given an explicit `Expr` of type `List RegisterValue` (the arguments),
-optionally one of type `ExtEnv` (the external functions' behaviour; default: every call returns
-zero and writes nothing) and optionally one of type `AST.TopLevel` (a module whose initialized
-memory, its globals, is the initial memory, `moduleMem`; default: empty memory). -/
+/-- After the target's behaviour is fixed and the configurations unfolded, close the source's
+`Config.Avoids` goal by symbolic execution and the standard bit-vector/arithmetic closers. -/
+private def runAvoidsRest (leave : Bool) : TacticM Bool := do
+  if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-unfolded {← getMainTarget}"
+  evalTactic (← `(tactic| llvm_symexec))
+  if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-symexec {(← getGoals).length}"
+  -- a goal still about configurations means the execution got stuck
+  for g in ← getGoals do
+    if (← instantiateMVars (← g.getType)).isAppOf ``Config.Avoids then
+      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+        let c := (← instantiateMVars (← g.getType)).getArg! 1
+        let d ← g.withContext do
+          match ← inspectConcreteConfig c with
+          | .instr n => pure s!"instr {n}" | .term n => pure s!"term {n}" | .halted => pure "halted"
+          | .ub => pure "ub" | .unknown => pure "unknown"
+        dbgLog m!"DTSTUCK avoids-stuck {d}"
+      return false
+  -- the leaves: the source's value (bit vectors in the choice variables) is not the target's
+  evalTactic (← `(tactic| all_goals (try llvm_simp)))
+  if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-simp {← getGoals}"
+  -- each closer within the default budget (a false leaf, a target value the source can
+  -- produce, must fail fast)
+  let mut left : List MVarId := []
+  for g in ← getGoals do
+    setGoals [g]
+    let s ← saveState
+    let closed ← withCurrHeartbeats <| withTheReader Core.Context
+        (fun ctx => { ctx with maxHeartbeats := 200000 * 1000 }) <|
+      tryCatchRuntimeEx (do evalTactic (← `(tactic| first | decide | bv_omega | grind)); pure (← getGoals).isEmpty)
+        (fun _ => pure false)
+    if closed then continue
+    restoreState s
+    left := left ++ [g]
+  setGoals left
+  if (← getGoals).isEmpty then return true
+  if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
+    dbgLog m!"DTSTEP avoids-left {(← getGoals).length}"
+    for g in ← getGoals do
+      dbgLog m!"DTLEAF {← g.withContext do ppExpr (← instantiateMVars (← g.getType))}"
+  if !leave then return false
+  -- with `leaveGoals` (where `bv_decide` is accepted), decide the leaves here: a false leaf
+  -- means this target run is one the source has, and the next candidate is tried
+  for g in left do
+    setGoals [g]
+    let ok ← tryCatchRuntimeEx (do evalTactic (← `(tactic| bv_decide)); pure (← getGoals).isEmpty)
+      (fun _ => pure false)
+    if !ok then
+      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-leaf-refuted"
+      return false
+  setGoals []
+  return true
+
+/-- Try certifying a target run (under `oracle?`) and proving the source avoids it via `llvm_symexec`. -/
+private def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
+    (srcExpr tgtExpr argsExpr : Expr) (leave : Bool)
+    (oracle? : Option (OracleState × Expr)) : TacticM Bool :=
+  withCurrHeartbeats <| withTheReader Core.Context
+    (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats * 50 }) <| tryCatchRuntimeEx (do
+  match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr oracle? with
+  | .replaced => pure ()
+  | .evented hT _ _ vYE mYE tr => do
+    -- a target that terminates after events: the source avoids that termination, its events
+    -- (as literals: the source's event steps meet them one by one) and its value
+    let some trE := quoteTrace? tr | return false
+    let vY ← unsafe evalExpr RegisterValue (mkConst ``RegisterValue) vYE
+    unless vY matches .bv .. | .float .. do return false
+    let g ← getMainGoal
+    let goalTy ← instantiateMVars (← g.getType)
+    let inner := goalTy.appArg!
+    let ids := inner.getArg! 0
+    let cX := inner.getArg! 1
+    let hTE ← instantiateMVars hT
+    let hTTy ← inferType hTE
+    -- `Terminates cY tr v m` with the literals (definitionally the run's)
+    let hTTy' := mkAppN (mkConst ``Semantics.Terminates)
+      #[hTTy.getArg! 0, trE, quoteRegisterValue vY, mYE]
+    let hT' ← mkExpectedTypeHint hTE hTTy'
+    let b := mkApp3 (mkConst ``TargetBehaviour.terminates) trE (quoteRegisterValue vY) mYE
+    let av ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Config.Avoids) ids cX b)
+    g.assign (mkAppN (mkConst ``Config.IsRefinedBy.not_of_avoids)
+      #[ids, cX, hTTy.getArg! 0, trE, quoteRegisterValue vY, mYE, hT', av])
+    let (_, g') ← av.mvarId!.generalize #[{ expr := mYE, xName? := some `memY }]
+    replaceMainGoal [g']
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-evented-start"
+    unfoldInitConfigs
+    return ← runAvoidsRest leave
+  | _ => return false
+  let some (cX, cY) ← getNotRefinedConfigs | return false
+  let cY ← whnfR cY
+  -- the target's value as a literal (the replacement leaves the run's result unevaluated); the
+  -- kernel checks the definitional equality with the whole proof
+  if cY.isAppOf ``Semantics.Config.halted then
+    let v ← unsafe evalExpr RegisterValue (mkConst ``RegisterValue) (cY.getArg! 0)
+    match v with
+    | .bv .. | .float .. =>
+      let goalTy ← instantiateMVars (← getMainTarget)
+      let ids := goalTy.appArg!.getArg! 0
+      let cY' := mkApp2 (mkConst ``Semantics.Config.halted) (quoteRegisterValue v) (cY.getArg! 1)
+      let g' ← (← getMainGoal).replaceTargetDefEq
+        (mkNot (mkApp3 (mkConst ``Config.IsRefinedBy) ids cX cY'))
+      replaceMainGoal [g']
+    | _ => return false
+  if cY.isAppOf ``Semantics.Config.ub then
+    evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids_abort (AbortsAfter.ub _) ?_))
+  else if cY.isAppOf ``Semantics.Config.halted then
+    evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids (Terminates.halted_self _ _) ?_))
+    -- the target's final memory (an unevaluated run) plays no part in a value mismatch
+    let g ← getMainGoal
+    let ty ← instantiateMVars (← g.getType)
+    let b := ty.getArg! 2
+    if b.isAppOfArity ``TargetBehaviour.terminates 3 then
+      let (_, g') ← g.generalize #[{ expr := b.getArg! 2, xName? := some `memY }]
+      replaceMainGoal [g']
+  else return false
+  if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-start"
+  unfoldInitConfigs
+  runAvoidsRest leave)
+  (fun e => do
+    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK avoids-error {e.toMessageData}"
+    pure false)
+
+/-- Given a goal `¬ (src ⊒ tgt)` (or `¬ Definition.IsRefinedByIn env src tgt`) and a witness
+`argsExpr : List RegisterValue`, construct a kernel-checked disproof (optionally with an external
+call environment `extExpr?` and a module `modExpr?` whose memory, its globals, is the initial
+memory, `moduleMem`; default: empty memory). -/
 def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     (modExpr? : Option Expr := none) (globalsExpr? : Option Expr := none)
     (hints : List Nat := []) (placementsExpr? : Option Expr := none) : TacticM Unit := do
@@ -1523,122 +1645,6 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   -- execution (its choices become universally quantified variables). What remains is about bit
   -- vectors in those variables: closed by the standard closers, or left (`llvm_disprove.leaveGoals`).
   let leave := llvm_disprove.leaveGoals.get (← getOptions)
-  -- after the target's behaviour is fixed and the configurations unfolded: the source avoids it
-  -- by symbolic execution, and the leaves (bit vectors in the choice variables) are closed
-  let avoidsRest : TacticM Bool := do
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-unfolded {← getMainTarget}"
-    evalTactic (← `(tactic| llvm_symexec))
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-symexec {(← getGoals).length}"
-    -- a goal still about configurations means the execution got stuck
-    for g in ← getGoals do
-      if (← instantiateMVars (← g.getType)).isAppOf ``Config.Avoids then
-        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
-          let c := (← instantiateMVars (← g.getType)).getArg! 1
-          let d ← g.withContext do
-            match ← inspectConcreteConfig c with
-            | .instr n => pure s!"instr {n}" | .term n => pure s!"term {n}" | .halted => pure "halted"
-            | .ub => pure "ub" | .unknown => pure "unknown"
-          dbgLog m!"DTSTUCK avoids-stuck {d}"
-        return false
-    -- the leaves: the source's value (bit vectors in the choice variables) is not the target's
-    evalTactic (← `(tactic| all_goals (try llvm_simp)))
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-simp {← getGoals}"
-    -- each closer within the default budget (a false leaf, a target value the source can
-    -- produce, must fail fast)
-    let mut left : List MVarId := []
-    for g in ← getGoals do
-      setGoals [g]
-      let s ← saveState
-      let closed ← withCurrHeartbeats <| withTheReader Core.Context
-          (fun ctx => { ctx with maxHeartbeats := 200000 * 1000 }) <|
-        tryCatchRuntimeEx (do evalTactic (← `(tactic| first | decide | bv_omega | grind)); pure (← getGoals).isEmpty)
-          (fun _ => pure false)
-      if closed then continue
-      restoreState s
-      left := left ++ [g]
-    setGoals left
-    if (← getGoals).isEmpty then return true
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
-      dbgLog m!"DTSTEP avoids-left {(← getGoals).length}"
-      for g in ← getGoals do
-        dbgLog m!"DTLEAF {← g.withContext do ppExpr (← instantiateMVars (← g.getType))}"
-    if !leave then return false
-    -- with `leaveGoals` (where `bv_decide` is accepted), decide the leaves here: a false leaf
-    -- means this target run is one the source has, and the next candidate is tried
-    for g in left do
-      setGoals [g]
-      let ok ← tryCatchRuntimeEx (do evalTactic (← `(tactic| bv_decide)); pure (← getGoals).isEmpty)
-        (fun _ => pure false)
-      if !ok then
-        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-leaf-refuted"
-        return false
-    setGoals []
-    return true
-  let attempt (oracle? : Option (OracleState × Expr)) : TacticM Bool :=
-    withCurrHeartbeats <| withTheReader Core.Context
-      (fun ctx => { ctx with maxHeartbeats := ctx.maxHeartbeats * 50 }) <| tryCatchRuntimeEx (do
-    match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr oracle? with
-    | .replaced => pure ()
-    | .evented hT _ _ vYE mYE tr => do
-      -- a target that terminates after events: the source avoids that termination, its events
-      -- (as literals: the source's event steps meet them one by one) and its value
-      let some trE := quoteTrace? tr | return false
-      let vY ← unsafe evalExpr RegisterValue (mkConst ``RegisterValue) vYE
-      unless vY matches .bv .. | .float .. do return false
-      let g ← getMainGoal
-      let goalTy ← instantiateMVars (← g.getType)
-      let inner := goalTy.appArg!
-      let ids := inner.getArg! 0
-      let cX := inner.getArg! 1
-      let hTE ← instantiateMVars hT
-      let hTTy ← inferType hTE
-      -- `Terminates cY tr v m` with the literals (definitionally the run's)
-      let hTTy' := mkAppN (mkConst ``Semantics.Terminates)
-        #[hTTy.getArg! 0, trE, quoteRegisterValue vY, mYE]
-      let hT' ← mkExpectedTypeHint hTE hTTy'
-      let b := mkApp3 (mkConst ``TargetBehaviour.terminates) trE (quoteRegisterValue vY) mYE
-      let av ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Config.Avoids) ids cX b)
-      g.assign (mkAppN (mkConst ``Config.IsRefinedBy.not_of_avoids)
-        #[ids, cX, hTTy.getArg! 0, trE, quoteRegisterValue vY, mYE, hT', av])
-      let (_, g') ← av.mvarId!.generalize #[{ expr := mYE, xName? := some `memY }]
-      replaceMainGoal [g']
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-evented-start"
-      unfoldInitConfigs
-      return ← avoidsRest
-    | _ => return false
-    let some (cX, cY) ← getNotRefinedConfigs | return false
-    let cY ← whnfR cY
-    -- the target's value as a literal (the replacement leaves the run's result unevaluated); the
-    -- kernel checks the definitional equality with the whole proof
-    if cY.isAppOf ``Semantics.Config.halted then
-      let v ← unsafe evalExpr RegisterValue (mkConst ``RegisterValue) (cY.getArg! 0)
-      match v with
-      | .bv .. | .float .. =>
-        let goalTy ← instantiateMVars (← getMainTarget)
-        let ids := goalTy.appArg!.getArg! 0
-        let cY' := mkApp2 (mkConst ``Semantics.Config.halted) (quoteRegisterValue v) (cY.getArg! 1)
-        let g' ← (← getMainGoal).replaceTargetDefEq
-          (mkNot (mkApp3 (mkConst ``Config.IsRefinedBy) ids cX cY'))
-        replaceMainGoal [g']
-      | _ => return false
-    if cY.isAppOf ``Semantics.Config.ub then
-      evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids_abort (AbortsAfter.ub _) ?_))
-    else if cY.isAppOf ``Semantics.Config.halted then
-      evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids (Terminates.halted_self _ _) ?_))
-      -- the target's final memory (an unevaluated run) plays no part in a value mismatch
-      let g ← getMainGoal
-      let ty ← instantiateMVars (← g.getType)
-      let b := ty.getArg! 2
-      if b.isAppOfArity ``TargetBehaviour.terminates 3 then
-        let (_, g') ← g.generalize #[{ expr := b.getArg! 2, xName? := some `memY }]
-        replaceMainGoal [g']
-    else return false
-    if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-start"
-    unfoldInitConfigs
-    avoidsRest)
-    (fun e => do
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK avoids-error {e.toMessageData}"
-      pure false)
   -- the candidate target runs: the one that tells the sides apart under the source's default
   -- run, then one per other outcome of the candidate oracles (`targetOracleSources`)
   let tgtD ← evalDefn tgtExpr
@@ -1661,7 +1667,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   let mut ok4 := false
   for cand in cands do
     restoreState s0
-    if ← attempt cand then
+    if ← attemptAvoids env w srcExpr tgtExpr argsExpr leave cand then
       ok4 := true
       break
   if ok4 then return

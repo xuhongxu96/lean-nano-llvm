@@ -165,7 +165,11 @@ def build_record(item: dict[str, Any], tests_dir: Path) -> dict[str, Any]:
     links = extract_alive2_links(body)
     inline_ir = extract_inline_ir(body)
     has_proof_marker = bool(ALIVE2_PROOF_MARKER_RE.search(body))
-    already_proved = (tests_dir / f"{file_stem}.lean").exists()
+    thm_pat = re.compile(rf"\btheorem\s+{kind}_{number}\b")
+    already_proved = (tests_dir / f"{file_stem}.lean").exists() or (
+        tests_dir.is_dir()
+        and any(thm_pat.search(p.read_text(errors="ignore")) for p in tests_dir.glob("*.lean"))
+    )
 
     return {
         "kind": kind,

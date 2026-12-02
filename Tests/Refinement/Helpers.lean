@@ -1,6 +1,5 @@
 import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
-import LeanNanoLlvm.AST.Unexpander
 
 /-! Shared helper lemmas (`initCallConfig_*`, entry accessors) for the refinement tests. -/
 

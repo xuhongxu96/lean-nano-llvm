@@ -9,6 +9,8 @@ For each sampled case (both existing test files and inline cases exercising
   2. Substitute the emitted `Try this:` script in place of `llvm_refine??` and
      verify that the replayed proof checks cleanly with exit code 0.
 """
+import concurrent.futures
+import os
 import re
 import subprocess
 import sys
@@ -17,14 +19,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-SAMPLE_FILES = [
-    "Tests/Rewrites/add_zero.lean",
-    "Tests/Rewrites/condBr_phi_to_select.lean",
-    "Tests/Rewrites/switch_i1_to_select.lean",
-    "Tests/Rewrites/select_and_cond_to_nested.lean",
-    "Tests/Rewrites/icmp_sgt_add_nsw_pos.lean",
-    "Tests/Rewrites/freeze_select_same_arms.lean",
-    "Tests/Alive2/pr-238951.lean",
+SAMPLE_THEOREMS: list[tuple[str, str]] = [
+    ("Tests/Rewrites/AddSub.lean", "add_zero"),
+    ("Tests/Rewrites/ControlFlow.lean", "condBr_phi_to_select"),
+    ("Tests/Rewrites/ControlFlow.lean", "switch_i1_to_select"),
+    ("Tests/Rewrites/Select.lean", "select_and_cond_to_nested"),
+    ("Tests/Rewrites/IcmpOrd.lean", "icmp_sgt_add_nsw_pos"),
+    ("Tests/Rewrites/FreezeFloat.lean", "freeze_select_same_arms"),
+    ("Tests/Alive2/PrTransforms.lean", "pr_238951"),
 ]
 
 INLINE_CASES: list[tuple[str, str]] = [
@@ -201,22 +203,48 @@ def check_case(name: str, src: str, replay: bool = True) -> bool:
     return True
 
 
+def extract_theorem(path: Path, thm_name: str) -> str:
+    """Extract module header + a single theorem (with any preceding set_option) from a module."""
+    text = path.read_text()
+    lines = text.splitlines()
+    header = []
+    for line in lines:
+        s = line.strip()
+        if s.startswith(("import ", "namespace ", "open ")):
+            header.append(line)
+        elif s.startswith(("theorem ", "def ", "private ", "/-", "set_option ")):
+            break
+    # Locate the target theorem block up to the next top-level declaration or `end `
+    pat = re.compile(rf"^(?:set_option[^\n]*\n)*theorem\s+{re.escape(thm_name)}\b", re.MULTILINE)
+    m = pat.search(text)
+    if not m:
+        raise ValueError(f"Could not find theorem {thm_name} in {path}")
+    rest = text[m.start():]
+    end_m = re.search(
+        r"\n(?=(?:/--|\n*set_option |theorem |def |private |end ))",
+        rest[len(m.group(0)):],
+    )
+    body = rest[: len(m.group(0)) + end_m.start()] if end_m else rest
+    ns_end = next((l for l in reversed(lines) if l.strip().startswith("end ")), "")
+    return "\n".join(header) + "\n\n" + body.rstrip() + "\n\n" + ns_end + "\n"
+
+
 def main() -> int:
+    cases: list[tuple[str, str]] = []
+    for rel, thm in SAMPLE_THEOREMS:
+        cases.append((f"{rel}::{thm}", extract_theorem(ROOT / rel, thm)))
+    cases.extend(INLINE_CASES)
+
+    jobs = max(1, os.cpu_count() or 2)
     passed = 0
     failed = 0
-
-    for rel in SAMPLE_FILES:
-        src = (ROOT / rel).read_text()
-        if check_case(rel, src, replay=True):
-            passed += 1
-        else:
-            failed += 1
-
-    for name, src in INLINE_CASES:
-        if check_case(name, src, replay=True):
-            passed += 1
-        else:
-            failed += 1
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        futs = [ex.submit(check_case, name, src, True) for name, src in cases]
+        for fut in futs:
+            if fut.result():
+                passed += 1
+            else:
+                failed += 1
 
     print(f"\nllvm_refine?? regression suite: {passed} passed, {failed} failed.")
     return 0 if failed == 0 else 1

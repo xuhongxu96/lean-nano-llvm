@@ -204,7 +204,7 @@ def main() -> None:
         env["LEAN_PATH"] = f"{overlay}:{base_lp}"
 
         t_compile = time.monotonic()
-        for rel in tactic_files:
+        def compile_one(rel: str) -> None:
             olean = overlay / Path(rel).with_suffix(".olean")
             if olean.exists() or olean.is_symlink():
                 olean.unlink()
@@ -215,6 +215,21 @@ def main() -> None:
                 [lean_bin, "-R", str(overlay), str(overlay / rel), "-o", str(olean)],
                 env=env,
             )
+
+        if not args.include_disprove_internals:
+            waves = [
+                ["LeanNanoLlvm/Tactic/Simp.lean"],
+                ["LeanNanoLlvm/Tactic/Symexec.lean"],
+                ["LeanNanoLlvm/Tactic/PoisonElim.lean", "LeanNanoLlvm/Tactic/Disprove.lean"],
+                ["LeanNanoLlvm/Tactic/Refine.lean"],
+            ]
+            for wave in waves:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.jobs, len(wave))) as ex:
+                    for fut in [ex.submit(compile_one, rel) for rel in wave]:
+                        fut.result()
+        else:
+            for rel in tactic_files:
+                compile_one(rel)
         print(f"Compiled {len(tactic_files)} instrumented tactic module(s) in {time.monotonic() - t_compile:.1f}s.")
 
         # 3. Run test suite in parallel against overlay (+ 1 debug-env verification pass).
