@@ -128,81 +128,39 @@ instance : BEq LlvmType := ⟨LlvmType.beq⟩
 instance : BEq LlvmRetType := ⟨LlvmRetType.beq⟩
 
 mutual
-def LlvmRetType.decEq : (a b : LlvmRetType) → Decidable (a = b)
-  | .void, .void => isTrue rfl
-  | .ret t1, .ret t2 =>
-    match LlvmType.decEq t1 t2 with
-    | isTrue h => isTrue (by rw [h])
-    | isFalse h => isFalse (by intro heq; cases heq; exact h rfl)
-  | .void, .ret _ => isFalse (by intro h; cases h)
-  | .ret _, .void => isFalse (by intro h; cases h)
+theorem LlvmRetType.beq_iff_eq : ∀ (a b : LlvmRetType), LlvmRetType.beq a b = true ↔ a = b
+  | .void, .void => by simp [LlvmRetType.beq]
+  | .ret t1, .ret t2 => by simp [LlvmRetType.beq, LlvmType.beq_iff_eq]
+  | .void, .ret _ | .ret _, .void => by simp [LlvmRetType.beq]
 
-def LlvmType.decEq : (a b : LlvmType) → Decidable (a = b)
-  | .int w1, .int w2 =>
-    if h : w1 = w2 then isTrue (by rw [h]) else isFalse (by intro heq; cases heq; exact h rfl)
-  | .byte w1, .byte w2 =>
-    if h : w1 = w2 then isTrue (by rw [h]) else isFalse (by intro heq; cases heq; exact h rfl)
-  | .float f1, .float f2 =>
-    if h : f1 = f2 then isTrue (by rw [h]) else isFalse (by intro heq; cases heq; exact h rfl)
-  | .ptr a1, .ptr a2 =>
-    if h : a1 = a2 then isTrue (by rw [h]) else isFalse (by intro heq; cases heq; exact h rfl)
-  | .vector n1 e1, .vector n2 e2 =>
-    if hn : n1 = n2 then
-      match LlvmType.decEq e1 e2 with
-      | isTrue he => isTrue (by rw [hn, he])
-      | isFalse he => isFalse (by intro heq; cases heq; exact he rfl)
-    else isFalse (by intro heq; cases heq; exact hn rfl)
-  | .array n1 e1, .array n2 e2 =>
-    if hn : n1 = n2 then
-      match LlvmType.decEq e1 e2 with
-      | isTrue he => isTrue (by rw [hn, he])
-      | isFalse he => isFalse (by intro heq; cases heq; exact he rfl)
-    else isFalse (by intro heq; cases heq; exact hn rfl)
-  | .struct p1 fs1, .struct p2 fs2 =>
-    if hp : p1 = p2 then
-      match LlvmType.decEqList fs1 fs2 with
-      | isTrue hf => isTrue (by rw [hp, hf])
-      | isFalse hf => isFalse (by intro heq; cases heq; exact hf rfl)
-    else isFalse (by intro heq; cases heq; exact hp rfl)
-  | .named n1, .named n2 =>
-    if h : n1 = n2 then isTrue (by rw [h]) else isFalse (by intro heq; cases heq; exact h rfl)
-  | .function r1 a1 v1, .function r2 a2 v2 =>
-    if hv : v1 = v2 then
-      match LlvmRetType.decEq r1 r2, LlvmType.decEqList a1 a2 with
-      | isTrue hr, isTrue ha => isTrue (by rw [hr, ha, hv])
-      | isFalse hr, _ => isFalse (by intro heq; cases heq; exact hr rfl)
-      | _, isFalse ha => isFalse (by intro heq; cases heq; exact ha rfl)
-    else isFalse (by intro heq; cases heq; exact hv rfl)
-  | .scalableVector n1 e1, .scalableVector n2 e2 =>
-    if hn : n1 = n2 then
-      match LlvmType.decEq e1 e2 with
-      | isTrue he => isTrue (by rw [hn, he])
-      | isFalse he => isFalse (by intro heq; cases heq; exact he rfl)
-    else isFalse (by intro heq; cases heq; exact hn rfl)
-  | .int _, .byte _ | .int _, .float _ | .int _, .ptr _ | .int _, .vector _ _ | .int _, .array _ _ | .int _, .struct _ _ | .int _, .named _ | .int _, .function _ _ _ | .int _, .scalableVector _ _
-  | .byte _, .int _ | .byte _, .float _ | .byte _, .ptr _ | .byte _, .vector _ _ | .byte _, .array _ _ | .byte _, .struct _ _ | .byte _, .named _ | .byte _, .function _ _ _ | .byte _, .scalableVector _ _
-  | .float _, .int _ | .float _, .byte _ | .float _, .ptr _ | .float _, .vector _ _ | .float _, .array _ _ | .float _, .struct _ _ | .float _, .named _ | .float _, .function _ _ _ | .float _, .scalableVector _ _
-  | .ptr _, .int _ | .ptr _, .byte _ | .ptr _, .float _ | .ptr _, .vector _ _ | .ptr _, .array _ _ | .ptr _, .struct _ _ | .ptr _, .named _ | .ptr _, .function _ _ _ | .ptr _, .scalableVector _ _
-  | .vector _ _, .int _ | .vector _ _, .byte _ | .vector _ _, .float _ | .vector _ _, .ptr _ | .vector _ _, .array _ _ | .vector _ _, .struct _ _ | .vector _ _, .named _ | .vector _ _, .function _ _ _ | .vector _ _, .scalableVector _ _
-  | .array _ _, .int _ | .array _ _, .byte _ | .array _ _, .float _ | .array _ _, .ptr _ | .array _ _, .vector _ _ | .array _ _, .struct _ _ | .array _ _, .named _ | .array _ _, .function _ _ _ | .array _ _, .scalableVector _ _
-  | .struct _ _, .int _ | .struct _ _, .byte _ | .struct _ _, .float _ | .struct _ _, .ptr _ | .struct _ _, .vector _ _ | .struct _ _, .array _ _ | .struct _ _, .named _ | .struct _ _, .function _ _ _ | .struct _ _, .scalableVector _ _
-  | .named _, .int _ | .named _, .byte _ | .named _, .float _ | .named _, .ptr _ | .named _, .vector _ _ | .named _, .array _ _ | .named _, .struct _ _ | .named _, .function _ _ _ | .named _, .scalableVector _ _
-  | .function _ _ _, .int _ | .function _ _ _, .byte _ | .function _ _ _, .float _ | .function _ _ _, .ptr _ | .function _ _ _, .vector _ _ | .function _ _ _, .array _ _ | .function _ _ _, .struct _ _ | .function _ _ _, .named _ | .function _ _ _, .scalableVector _ _
-  | .scalableVector _ _, .int _ | .scalableVector _ _, .byte _ | .scalableVector _ _, .float _ | .scalableVector _ _, .ptr _ | .scalableVector _ _, .vector _ _ | .scalableVector _ _, .array _ _ | .scalableVector _ _, .struct _ _ | .scalableVector _ _, .named _ | .scalableVector _ _, .function _ _ _ =>
-    isFalse (by intro h; cases h)
+theorem LlvmType.beq_iff_eq (a b : LlvmType) : LlvmType.beq a b = true ↔ a = b := by
+  cases a <;> cases b <;>
+    simp [LlvmType.beq, LlvmType.beq_iff_eq, LlvmRetType.beq_iff_eq, LlvmType.beqList_iff_eq,
+      and_assoc, and_left_comm, and_comm]
 
-def LlvmType.decEqList : (a b : List LlvmType) → Decidable (a = b)
-  | [], [] => isTrue rfl
-  | x :: xs, y :: ys =>
-    match LlvmType.decEq x y, LlvmType.decEqList xs ys with
-    | isTrue hx, isTrue hxs => isTrue (by rw [hx, hxs])
-    | isFalse hx, _ => isFalse (by intro h; cases h; exact hx rfl)
-    | _, isFalse hxs => isFalse (by intro h; cases h; exact hxs rfl)
-  | [], _ :: _ | _ :: _, [] => isFalse (by intro h; cases h)
+theorem LlvmType.beqList_iff_eq : ∀ (a b : List LlvmType), LlvmType.beqList a b = true ↔ a = b
+  | [], [] => by simp [LlvmType.beqList]
+  | x :: xs, y :: ys => by simp [LlvmType.beqList, LlvmType.beq_iff_eq, LlvmType.beqList_iff_eq]
+  | [], _ :: _ | _ :: _, [] => by simp [LlvmType.beqList]
 end
+
+def LlvmRetType.decEq (a b : LlvmRetType) : Decidable (a = b) :=
+  decidable_of_iff (LlvmRetType.beq a b = true) (LlvmRetType.beq_iff_eq a b)
+
+def LlvmType.decEq (a b : LlvmType) : Decidable (a = b) :=
+  decidable_of_iff (LlvmType.beq a b = true) (LlvmType.beq_iff_eq a b)
+
+def LlvmType.decEqList (a b : List LlvmType) : Decidable (a = b) :=
+  decidable_of_iff (LlvmType.beqList a b = true) (LlvmType.beqList_iff_eq a b)
 
 instance : DecidableEq LlvmType := LlvmType.decEq
 instance : DecidableEq LlvmRetType := LlvmRetType.decEq
+instance : LawfulBEq LlvmType where
+  eq_of_beq h := (LlvmType.beq_iff_eq _ _).mp h
+  rfl := (LlvmType.beq_iff_eq _ _).mpr rfl
+instance : LawfulBEq LlvmRetType where
+  eq_of_beq h := (LlvmRetType.beq_iff_eq _ _).mp h
+  rfl := (LlvmRetType.beq_iff_eq _ _).mpr rfl
 instance : Inhabited LlvmType := ⟨.int 32⟩
 instance : Inhabited LlvmRetType := ⟨.void⟩
 

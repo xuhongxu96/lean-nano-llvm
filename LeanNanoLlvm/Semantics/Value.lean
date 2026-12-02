@@ -96,55 +96,66 @@ end
 instance : BEq RegisterValue := ⟨beq⟩
 
 mutual
-def decEq : (a b : RegisterValue) → Decidable (a = b)
-  | .bv w1 v1, .bv w2 v2 =>
-    if hw : w1 = w2 then by
-      subst hw
-      exact if hv : v1 = v2 then isTrue (by rw [hv]) else isFalse (by intro h; cases h; exact hv rfl)
-    else isFalse (by intro h; cases h; exact hw rfl)
-  | .byte w1 b1, .byte w2 b2 =>
-    if hw : w1 = w2 then
-      if hb : b1 = b2 then isTrue (by rw [hw, hb]) else isFalse (by intro h; cases h; exact hb rfl)
-    else isFalse (by intro h; cases h; exact hw rfl)
-  | .float ft1 v1, .float ft2 v2 =>
-    if hft : ft1 = ft2 then by
-      subst hft
-      exact if hv : v1 = v2 then isTrue (by rw [hv]) else isFalse (by intro h; cases h; exact hv rfl)
-    else isFalse (by intro h; cases h; exact hft rfl)
-  | .ptr as1 v1, .ptr as2 v2 =>
-    if has : as1 = as2 then
-      if hv : v1 = v2 then isTrue (by rw [has, hv]) else isFalse (by intro h; cases h; exact hv rfl)
-    else isFalse (by intro h; cases h; exact has rfl)
-  | .vector t1 es1, .vector t2 es2 =>
-    if ht : t1 = t2 then
-      match decEqList es1 es2 with
-      | isTrue hes => isTrue (by rw [ht, hes])
-      | isFalse hes => isFalse (by intro h; cases h; exact hes rfl)
-    else isFalse (by intro h; cases h; exact ht rfl)
-  | .array t1 es1, .array t2 es2 =>
-    if ht : t1 = t2 then
-      match decEqList es1 es2 with
-      | isTrue hes => isTrue (by rw [ht, hes])
-      | isFalse hes => isFalse (by intro h; cases h; exact hes rfl)
-    else isFalse (by intro h; cases h; exact ht rfl)
-  | .struct p1 ts1 fs1, .struct p2 ts2 fs2 =>
-    if hp : p1 = p2 then
-      if hts : ts1 = ts2 then
-        match decEqList fs1 fs2 with
-        | isTrue hfs => isTrue (by rw [hp, hts, hfs])
-        | isFalse hfs => isFalse (by intro h; cases h; exact hfs rfl)
-      else isFalse (by intro h; cases h; exact hts rfl)
-    else isFalse (by intro h; cases h; exact hp rfl)
-  | .void, .void => isTrue rfl
-  | .bv _ _, .byte _ _ | .bv _ _, .float _ _ | .bv _ _, .ptr _ _ | .bv _ _, .vector _ _ | .bv _ _, .array _ _ | .bv _ _, .struct _ _ _ | .bv _ _, .void
-  | .byte _ _, .bv _ _ | .byte _ _, .float _ _ | .byte _ _, .ptr _ _ | .byte _ _, .vector _ _ | .byte _ _, .array _ _ | .byte _ _, .struct _ _ _ | .byte _ _, .void
-  | .float _ _, .bv _ _ | .float _ _, .byte _ _ | .float _ _, .ptr _ _ | .float _ _, .vector _ _ | .float _ _, .array _ _ | .float _ _, .struct _ _ _ | .float _ _, .void
-  | .ptr _ _, .bv _ _ | .ptr _ _, .byte _ _ | .ptr _ _, .float _ _ | .ptr _ _, .vector _ _ | .ptr _ _, .array _ _ | .ptr _ _, .struct _ _ _ | .ptr _ _, .void
-  | .vector _ _, .bv _ _ | .vector _ _, .byte _ _ | .vector _ _, .float _ _ | .vector _ _, .ptr _ _ | .vector _ _, .array _ _ | .vector _ _, .struct _ _ _ | .vector _ _, .void
-  | .array _ _, .bv _ _ | .array _ _, .byte _ _ | .array _ _, .float _ _ | .array _ _, .ptr _ _ | .array _ _, .vector _ _ | .array _ _, .struct _ _ _ | .array _ _, .void
-  | .struct _ _ _, .bv _ _ | .struct _ _ _, .byte _ _ | .struct _ _ _, .float _ _ | .struct _ _ _, .ptr _ _ | .struct _ _ _, .vector _ _ | .struct _ _ _, .array _ _ | .struct _ _ _, .void
-  | .void, .bv _ _ | .void, .byte _ _ | .void, .float _ _ | .void, .ptr _ _ | .void, .vector _ _ | .void, .array _ _ | .void, .struct _ _ _ =>
-    isFalse (by intro h; cases h)
+def decEq (a b : RegisterValue) : Decidable (a = b) :=
+  if h : a.ctorIdx = b.ctorIdx then by
+    cases a with
+    | bv w1 v1 => cases b with
+      | bv w2 v2 =>
+        exact if hw : w1 = w2 then by
+          subst hw
+          exact if hv : v1 = v2 then isTrue (by rw [hv]) else isFalse (by intro h; cases h; exact hv rfl)
+        else isFalse (by intro h; cases h; exact hw rfl)
+      | _ => cases h
+    | byte w1 b1 => cases b with
+      | byte w2 b2 =>
+        exact if hw : w1 = w2 then
+          if hb : b1 = b2 then isTrue (by rw [hw, hb]) else isFalse (by intro h; cases h; exact hb rfl)
+        else isFalse (by intro h; cases h; exact hw rfl)
+      | _ => cases h
+    | float ft1 v1 => cases b with
+      | float ft2 v2 =>
+        exact if hft : ft1 = ft2 then by
+          subst hft
+          exact if hv : v1 = v2 then isTrue (by rw [hv]) else isFalse (by intro h; cases h; exact hv rfl)
+        else isFalse (by intro h; cases h; exact hft rfl)
+      | _ => cases h
+    | ptr as1 v1 => cases b with
+      | ptr as2 v2 =>
+        exact if has : as1 = as2 then
+          if hv : v1 = v2 then isTrue (by rw [has, hv]) else isFalse (by intro h; cases h; exact hv rfl)
+        else isFalse (by intro h; cases h; exact has rfl)
+      | _ => cases h
+    | vector t1 es1 => cases b with
+      | vector t2 es2 =>
+        exact if ht : t1 = t2 then
+          match decEqList es1 es2 with
+          | isTrue hes => isTrue (by rw [ht, hes])
+          | isFalse hes => isFalse (by intro h; cases h; exact hes rfl)
+        else isFalse (by intro h; cases h; exact ht rfl)
+      | _ => cases h
+    | array t1 es1 => cases b with
+      | array t2 es2 =>
+        exact if ht : t1 = t2 then
+          match decEqList es1 es2 with
+          | isTrue hes => isTrue (by rw [ht, hes])
+          | isFalse hes => isFalse (by intro h; cases h; exact hes rfl)
+        else isFalse (by intro h; cases h; exact ht rfl)
+      | _ => cases h
+    | struct p1 ts1 fs1 => cases b with
+      | struct p2 ts2 fs2 =>
+        exact if hp : p1 = p2 then
+          if hts : ts1 = ts2 then
+            match decEqList fs1 fs2 with
+            | isTrue hfs => isTrue (by rw [hp, hts, hfs])
+            | isFalse hfs => isFalse (by intro h; cases h; exact hfs rfl)
+          else isFalse (by intro h; cases h; exact hts rfl)
+        else isFalse (by intro h; cases h; exact hp rfl)
+      | _ => cases h
+    | void => cases b with
+      | void => exact isTrue rfl
+      | _ => cases h
+  else
+    isFalse (fun heq => h (congrArg RegisterValue.ctorIdx heq))
 
 def decEqList : (a b : List RegisterValue) → Decidable (a = b)
   | [], [] => isTrue rfl
