@@ -24,6 +24,19 @@ jobs:
         run: bash scripts/check_no_partial.sh
       - name: Verify llvm_refine?? script recording and replay
         run: python3 scripts/test_refine_script.py
+      - name: Measure tactic branch coverage
+        run: |
+          python3 scripts/tactic_coverage.py \
+            --suite tactic \
+            --lcov tactic-coverage.lcov \
+            --markdown tactic-coverage.md \
+            --min-coverage 70
+          cat tactic-coverage.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload tactic coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: tactic-coverage-lcov
+          path: tactic-coverage.lcov
       - name: Install lit and FileCheck
         run: |
           pip install lit
