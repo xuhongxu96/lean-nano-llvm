@@ -930,6 +930,7 @@ private def trySplitOneBoolBv : TacticM Bool := do
     i.e. when the branch cannot be decided. -/
 private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Option Expr) := do
   let det := mkIdent side.detStep
+  let g0 ← getMainGoal
   let s ← saveState
   let r ← try
       if source then
@@ -944,8 +945,9 @@ private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Op
       let rhs := (← instantiateMVars hcondTy).appArg!
       let some b := (rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!)
         | pure none
-      if ← isDefEq (← inferType b) (mkApp (mkConst ``BitVec) (mkNatLit 1)) then pure (some b)
-      else pure none
+      g0.withContext do
+        if ← isDefEq (← inferType b) (mkApp (mkConst ``BitVec) (mkNatLit 1)) then pure (some b)
+        else pure none
     catch _ => pure none
   restoreState s
   match r with
@@ -960,8 +962,10 @@ private def splitOnBit1 (e : Expr) : TacticM Bool := do
     let g0 ← getMainGoal
     let nm := (← g0.getDecl).lctx.getUnusedName `h_br
     let hId := mkIdent nm
-    let g ← g0.assert nm (← inferType (mkApp (mkConst ``bitvec1_eq_zero_or_one) e))
-      (mkApp (mkConst ``bitvec1_eq_zero_or_one) e)
+    let (hTy, hVal) ← g0.withContext do
+      let val := mkApp (mkConst ``bitvec1_eq_zero_or_one) e
+      pure (← inferType val, val)
+    let g ← g0.assert nm hTy hVal
     let (_, g) ← g.intro1P
     recordStep g0 [g] s!"have {nm} := bitvec1_eq_zero_or_one ({← g0.withContext (ppExpr e)})"
     setGoals [g]
@@ -976,6 +980,15 @@ private def splitOnBit1 (e : Expr) : TacticM Bool := do
           beq_eq_false_iff_ne, beq_iff_eq, Bool.and_eq_true, Bool.or_eq_true, Bool.and_eq_false_iff,
           Bool.or_eq_false_iff, Bool.not_eq_true', Bool.not_eq_false', decide_eq_true_eq,
           decide_eq_false_iff_not] at $hId:ident)) catch _ => pure ()
+      -- Prune immediately if the new branch condition contradicts an earlier one.
+      let sContra ← saveState
+      let closedByContra ← try
+          evalStep (← `(tactic| contradiction))
+          pure (← getGoals).isEmpty
+        catch _ =>
+          restoreState sContra
+          pure false
+      if closedByContra then continue
       -- Drop the new hypothesis if an earlier one already states the same fact.
       try
         let g ← getMainGoal
@@ -1396,9 +1409,14 @@ private def stepByExec (which : String) : TacticM Bool := do
         let he := gs[5]!
         setGoals [he]
         evalStep (← `(tactic| intro _ _))
-        evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
-          RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy, PoisonOr.IsRefinedBy, MachineState.extSeen,
-          RegisterValue.ptrIdsList, RegisterValue.ptrIds]))
+        let sEv ← saveState
+        try
+          evalStep (← `(tactic| exact TraceEvent.IsRefinedBy.refl _))
+        catch _ =>
+          restoreState sEv
+          evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
+            RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy, PoisonOr.IsRefinedBy, MachineState.extSeen,
+            RegisterValue.ptrIdsList, RegisterValue.ptrIds]))
         unless (← getGoals).isEmpty do
           throwError "stepByExec: the events are not refined: {← (← getGoals).mapM fun g => g.withContext do pure ((← ppExpr (← instantiateMVars (← g.getType))).pretty.take 1500)}"
         pure [gs[1]!, gs[2]!, gs[3]!, gs[4]!, gs[6]!]
@@ -1797,15 +1815,23 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
     else return true
     if ← trySplitExtResult then return true
   if ← trySubstClosedEqs then return true
+  -- When both sides are calls, try event matching before silent-step fallbacks so external calls
+  -- don't waste two failing kernel checks (`left` and `right`) on every call.
+  let bothCalls := match actX, actY with
+    | .instr nX, .instr nY => nX == ``AST.Instruction.call && nY == ``AST.Instruction.call
+    | _, _ => false
+  if bothCalls then
+    if ← stepByExec "event" then return true
+    if ← stepByExec "event-refined" then return true
   if isStep actX && (← stepByExec "left") then return true
   if isStep actY then
     if ← stepByExec "right" then
       if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
         IO.eprintln s!"lastResort: right ok, goals {← (← getGoals).mapM (·.getTag)}"
       return true
-  -- both sides emit an event (an external call): stepped together, the same event or refined ones
-  if isStep actX && isStep actY && (← stepByExec "event") then return true
-  if isStep actX && isStep actY && (← stepByExec "event-refined") then return true
+  -- both sides emit an event (e.g. volatile load/store, or a call not handled above)
+  if !bothCalls && isStep actX && isStep actY && (← stepByExec "event") then return true
+  if !bothCalls && isStep actX && isStep actY && (← stepByExec "event-refined") then return true
   if isStep actX || isStep actY then
     if ← trySplitOnePoisonOr then return true
     if ← trySplitStoredBit1 then return true
