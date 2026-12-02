@@ -2093,6 +2093,98 @@ theorem RelocStep.load_of_check {k0 : AllocId} {c : Config} (h : loadCheck k0 c 
     · cases h
   · cases h
 
+private theorem bindWildcard_concrete (m : MemoryState) (id aid : AllocId) :
+    m.bindWildcard (.concrete id) aid = m := by
+  cases m; rfl
+
+private theorem relocPtr_congr_baseAddr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat}
+    (hag : ∀ i, (objs1.get? i).map (·.baseAddr) = (objs2.get? i).map (·.baseAddr))
+    (p : Pointer) : relocPtr objs1 k0 β p = relocPtr objs2 k0 β p := by
+  unfold relocPtr
+  cases p.prov with
+  | concrete id =>
+    dsimp only
+    split
+    · have h := hag id
+      cases h1 : objs1.get? id <;> cases h2 : objs2.get? id <;> simp_all
+    · rfl
+  | _ => rfl
+
+mutual
+private theorem relocV_congr_baseAddr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat}
+    (hag : ∀ i, (objs1.get? i).map (·.baseAddr) = (objs2.get? i).map (·.baseAddr)) :
+    ∀ v, relocV objs1 k0 β v = relocV objs2 k0 β v
+  | .ptr as (.value p) => by simp only [relocV, relocPtr_congr_baseAddr hag]
+  | .ptr _ .poison => rfl
+  | .bv _ _ => rfl
+  | .byte _ _ => rfl
+  | .float _ _ => rfl
+  | .void => rfl
+  | .vector t es => by simp only [relocV, relocVs_congr_baseAddr hag]
+  | .array t es => by simp only [relocV, relocVs_congr_baseAddr hag]
+  | .struct pk ts es => by simp only [relocV, relocVs_congr_baseAddr hag]
+private theorem relocVs_congr_baseAddr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat}
+    (hag : ∀ i, (objs1.get? i).map (·.baseAddr) = (objs2.get? i).map (·.baseAddr)) :
+    ∀ vs, relocVs objs1 k0 β vs = relocVs objs2 k0 β vs
+  | [] => rfl
+  | v :: vs => by simp only [relocVs, relocV_congr_baseAddr hag, relocVs_congr_baseAddr hag]
+end
+
+private theorem relocFrame_congr_baseAddr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat}
+    (hag : ∀ i, (objs1.get? i).map (·.baseAddr) = (objs2.get? i).map (·.baseAddr)) (f : CallFrame) :
+    relocFrame objs1 k0 β f = relocFrame objs2 k0 β f := by
+  simp only [relocFrame]
+  rw [AssocMap.mapVals_congr _ (fun _ v => relocV objs1 k0 β v) (fun _ v => relocV objs2 k0 β v)
+    (fun e _ => relocV_congr_baseAddr hag e.2)]
+
+private theorem relocHist_congr_baseAddr {objs1 objs2 : AssocMap AllocId MemoryObject} {k0 : AllocId}
+    {β : AllocId → Nat}
+    (hag : ∀ i, (objs1.get? i).map (·.baseAddr) = (objs2.get? i).map (·.baseAddr)) (h : List ExtCall) :
+    relocHist objs1 k0 β h = relocHist objs2 k0 β h := by
+  rw [relocHist_eq_map, relocHist_eq_map]
+  exact List.map_congr_left fun c _ => by rw [relocVs_congr_baseAddr hag c.2.1]
+
+private theorem writeObjectBytes_get?_baseAddr (m : MemoryState) (id off : Nat) (bs : Array MemByte)
+    (i : AllocId) :
+    ((m.writeObjectBytes id off bs).objects.get? i).map (·.baseAddr) =
+      (m.objects.get? i).map (·.baseAddr) := by
+  cases m with
+  | mk nextAllocId nextAddr usedMem objects exposedGeneration exposedProvenances globalAddrs funcAddrs addrToFunc wildcardResolved inaccessible =>
+    simp only [MemoryState.writeObjectBytes]
+    cases hget : objects.get? id with
+    | none => rfl
+    | some mo =>
+      dsimp only
+      rw [AssocMap.get?_insert]
+      by_cases hi : id = i
+      · subst hi; simp only [beq_self_eq_true, ↓reduceIte, hget]; cases mo; rfl
+      · simp only [beq_eq_false_iff_ne.mpr hi, Bool.false_eq_true, ↓reduceIte]
+
+private theorem relocMem_writeObjectBytes (k0 : AllocId) (β : AllocId → Nat) (n : Nat)
+    (m : MemoryState) (id off : Nat) (bs : Array MemByte) :
+    relocMem k0 β n (m.writeObjectBytes id off bs) =
+      (relocMem k0 β n m).writeObjectBytes id off bs := by
+  cases m with
+  | mk nextAllocId nextAddr usedMem objects exposedGeneration exposedProvenances globalAddrs funcAddrs addrToFunc wildcardResolved inaccessible =>
+    simp only [relocMem, MemoryState.writeObjectBytes]
+    cases hget : objects.get? id with
+    | none =>
+      dsimp only [relocObjs]
+      rw [AssocMap.get?_mapVals, hget]
+      rfl
+    | some mo =>
+      dsimp only [relocObjs]
+      rw [AssocMap.get?_mapVals, hget]
+      dsimp only [Option.map]
+      congr 1
+      rw [AssocMap.insert_mapVals]
+      congr 1
+      split <;> cases mo <;> rfl
+
 /-- The `store` step through a local pointer into a moved object. The stored value must be the
 same on every relocation (`hval`, kernel-checked), so no moved pointer is written to memory. -/
 def storeCheck (k0 : AllocId) (c : Config) : Bool :=
@@ -2101,7 +2193,7 @@ def storeCheck (k0 : AllocId) (c : Config) : Bool :=
     match st.frames with
     | frame :: _ =>
       match frame.remainingCode with
-      | (_, .store valTy valExp _ (.identifier (.local_id x)) align? _) :: _ =>
+      | (_, .store valTy valExp _ (.identifier (.local_id x)) align? isVol) :: _ =>
         match frame.registers.get? (.local_id x) with
         | some (.ptr _ (.value p)) =>
           match p.prov with
@@ -2112,6 +2204,7 @@ def storeCheck (k0 : AllocId) (c : Config) : Bool :=
               match execExp st.dataLayout st.config frame.registers st.memory valTy valExp default with
               | .ok _ =>
                 let A := align?.getD (st.dataLayout.typeABIAlign valTy)
+                !isVol &&
                 decide (k0 ≤ id) && decide (p.addrWidth = 64) &&
                 decide (max 1 mo.align % max 1 A = 0) && decide (mo.baseAddr % max 1 A = 0) &&
                 decide (2 ^ 64 % max 1 A = 0) &&
@@ -2123,6 +2216,26 @@ def storeCheck (k0 : AllocId) (c : Config) : Bool :=
       | _ => false
     | [] => false
   | _ => false
+
+/-- The memory returned by evaluating the stored value expression (for `store_of_check`). -/
+def storeValMem (c : Config) : Option MemoryState :=
+  match c with
+  | .running st =>
+    match st.frames with
+    | frame :: _ =>
+      match frame.remainingCode with
+      | (_, .store valTy valExp _ _ _ _) :: _ =>
+        match execExp st.dataLayout st.config frame.registers st.memory valTy valExp default with
+        | .ok (_, m1, _) => some m1
+        | .error _ => none
+      | _ => none
+    | [] => none
+  | _ => none
+
+/-- The memory of a running configuration (for `store_of_check`). -/
+def cfgMem? : Config → Option MemoryState
+  | .running st => some st.memory
+  | _ => none
 
 /-- The relocated evaluation of the stored value. -/
 def storeValR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c : Config) :
@@ -2186,9 +2299,8 @@ def storeKR (k0 : AllocId) (β : AllocId → Nat) (n : Nat) (o : OracleState) (c
   | _ => (none, .staticError "", o)
 
 theorem RelocStep.store_of_check {k0 : AllocId} {c : Config} (h : storeCheck k0 c = true)
+    (hm1 : storeValMem c = cfgMem? c)
     (hval : ∀ o β n, storeValR k0 β n o c = storeValE k0 β n o c)
-    (hK : ∀ o β n, (storeKR k0 β n o c).1 = none ∧
-      (storeKR k0 β n o c).2.1.erase = (relocCfg k0 β n (succCfg c)).erase)
     (hcf : ∀ β n, (relocCfg k0 β n c).nextChoiceFree = true)
     (hgeo : geometryKept c (succCfg c) = true) :
     RelocStep k0 c (succCfg c) := by
@@ -2208,10 +2320,62 @@ theorem RelocStep.store_of_check {k0 : AllocId} {c : Config} (h : storeCheck k0 
               split at h
               · rename_i r hv
                 obtain ⟨val, m1v, o1v⟩ := r
-                simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-                obtain ⟨⟨⟨⟨⟨hk, hw⟩, hdiv⟩, hba⟩, hA⟩, hbits⟩ := h
-                simp only [storeKR, hfr, hcode, hreg, hprov, hok, hv] at hK
+                simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+                obtain ⟨⟨⟨⟨⟨⟨hvol, hk⟩, hw⟩, hdiv⟩, hba⟩, hA⟩, hbits⟩ := h
+                simp only [storeValMem, cfgMem?, hfr, hcode, hv, Option.some.injEq] at hm1
+                subst hm1
                 simp only [storeValR, storeValE, hfr, hcode, hv] at hval
+                have hK : ∀ o β n,
+                    (storeK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                      (callers.map (relocFrame st.memory.objects k0 β)) rest valTy val
+                      (relocPtr st.memory.objects k0 β p) isVol (relocMem k0 β n st.memory) o
+                      (.ok ({ mo with baseAddr := β id }, off))).1 = none ∧
+                    (storeK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
+                      (callers.map (relocFrame st.memory.objects k0 β)) rest valTy val
+                      (relocPtr st.memory.objects k0 β p) isVol (relocMem k0 β n st.memory) o
+                      (.ok ({ mo with baseAddr := β id }, off))).2.1.erase =
+                      (relocCfg k0 β n (succCfg (.running st))).erase := by
+                  intro o β n
+                  have hsucc : succCfg (.running st) =
+                      finishVoidInstr st frame callers rest
+                        (st.memory.writeObjectBytes mo.allocId off
+                          (valueToBytes st.dataLayout st.config val valTy)) := by
+                    have hes := execStep_store_eq (o := default) hfr hcode hv
+                      (by simp only [execExp, hreg]; rfl : execExp st.dataLayout st.config
+                        frame.registers st.memory ptrTy (.identifier (.local_id x)) o1v =
+                        .ok (.ptr as (.value p), st.memory, o1v))
+                    simp only [succCfg, hes, hok, storeK, hprov, bindWildcard_concrete]
+                  have hpprov : (relocPtr st.memory.objects k0 β p).prov = .concrete id := by
+                    rw [relocPtr_prov, hprov]
+                  simp only [storeK, hvol, Bool.false_eq_true, ↓reduceIte, hpprov,
+                    bindWildcard_concrete, true_and]
+                  rw [hsucc]
+                  have hmem := relocMem_writeObjectBytes k0 β n st.memory mo.allocId off
+                    (valueToBytes st.dataLayout st.config val valTy)
+                  have hba' := writeObjectBytes_get?_baseAddr st.memory mo.allocId off
+                    (valueToBytes st.dataLayout st.config val valTy)
+                  have hfr' : relocFrame
+                      (st.memory.writeObjectBytes mo.allocId off
+                        (valueToBytes st.dataLayout st.config val valTy)).objects k0 β
+                      (frame.advance rest frame.registers frame.frameAllocas) =
+                      (relocFrame st.memory.objects k0 β frame).advance rest
+                        (relocFrame st.memory.objects k0 β frame).registers
+                        (relocFrame st.memory.objects k0 β frame).frameAllocas := by
+                    rw [relocFrame_congr_baseAddr hba']
+                    cases frame; rfl
+                  have hcs' : callers.map (relocFrame
+                      (st.memory.writeObjectBytes mo.allocId off
+                        (valueToBytes st.dataLayout st.config val valTy)).objects k0 β) =
+                      callers.map (relocFrame st.memory.objects k0 β) :=
+                    List.map_congr_left fun f _ => relocFrame_congr_baseAddr hba' f
+                  have hhi' : relocHist
+                      (st.memory.writeObjectBytes mo.allocId off
+                        (valueToBytes st.dataLayout st.config val valTy)).objects k0 β st.extHistory =
+                      relocHist st.memory.objects k0 β st.extHistory :=
+                    relocHist_congr_baseAddr hba' st.extHistory
+                  simp only [finishVoidInstr, MachineState.withFramesAndMemory, relocCfg, relocSt,
+                    List.map_cons]
+                  rw [hmem, hfr', hcs', hhi']
                 refine RelocStep.of_access
                   (fun β n o r => storeK (relocSt k0 β n st) (relocFrame st.memory.objects k0 β frame)
                     (callers.map (relocFrame st.memory.objects k0 β)) rest valTy val

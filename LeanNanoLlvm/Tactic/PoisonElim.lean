@@ -142,7 +142,8 @@ private def findPoisonOrLocal : TacticM (Option Name) := withMainContext do
   return none
 
 /-- Case-split every `PoisonOr` local into `.poison` / `.value`, keeping the local's name for
-    the value. -/
+    the value. Immediately prunes `.poison` branches that already close by poison propagation
+    (`simp only [simp_llvm]`), avoiding exponential `2^n` blowup on multi-argument functions. -/
 private def splitPoisonLocals : Nat → TacticM Unit
   | 0 => return
   | fuel + 1 => do
@@ -150,11 +151,19 @@ private def splitPoisonLocals : Nat → TacticM Unit
   let id := mkIdent nm
   evalStep (← `(tactic| cases $id:ident using PoisonOr.casesOn'))
   let mut gs ← getGoals
-  -- `casesOn'` yields `[poison, value]`; give the value the argument's name.
+  -- `casesOn'` yields `[poison, value]`; give the value the argument's name and prune
+  -- the `.poison` branch immediately if it already closes by poison propagation.
   if let [gp, gv] := gs then
     setGoals [gv]
     discard <| tryRt (evalStep (← `(tactic| rename_i $id:ident)))
-    gs := gp :: (← getGoals)
+    let gv' ← getGoals
+    setGoals [gp]
+    if ← closesWith `(tactic| simp only [simp_llvm, PoisonOr.poison_bind, PoisonOr.bind_poison,
+        PoisonOr.map_poison, PoisonOr.bind_2_poison_left, PoisonOr.bind_2_poison_right,
+        PoisonOr.IsRefinedBy, ↓reduceIte, ↓reduceDIte]) then
+      gs := gv'
+    else
+      gs := gp :: gv'
   let mut out := #[]
   for g in gs do
     setGoals [g]
@@ -263,7 +272,7 @@ private def reduceValueGoal : TacticM (List MVarId) := do
   if ← closesWith `(tactic|
       first
       | exact RegisterValue.IsRefinedBy.refl _
-      | (llvm_simp; exact RegisterValue.IsRefinedBy.refl _)) then
+      | (simp only [simp_llvm]; exact RegisterValue.IsRefinedBy.refl _)) then
     return []
   discard <| tryRt (evalStep (← `(tactic|
     first

@@ -750,7 +750,8 @@ private def runSourceDet (c0 : Semantics.Config) (fuel : Nat) : Except String (N
     match c with
     | .running _ =>
       if !c.nextChoiceFree then return .error s!"step {n} takes a choice"
-      let (ev, c1, _) := execStep default c
+      let (ev, c1, o1) := execStep default c
+      if o1.index != 0 then return .error s!"step {n} draws from the oracle"
       if ev.isSome then return .error s!"step {n} emits an event"
       c := c1; n := n + 1
     | _ => break
@@ -907,7 +908,7 @@ private def relocRules : List RelocRule := [
   { name := "load", applies := loadCheck, lemma := ``RelocStep.load_of_check,
     premises := [.evalTrue, .step ``loadKR, .choiceFree, .evalTrue] },
   { name := "store", applies := storeCheck, lemma := ``RelocStep.store_of_check,
-    premises := [.evalTrue, .eqRel ``storeValE, .step ``storeKR, .choiceFree, .evalTrue] },
+    premises := [.evalTrue, .eqFn ``cfgMem?, .eqRel ``storeValE, .choiceFree, .evalTrue] },
   -- address arithmetic on a moved pointer (`evalGEPValuesPure_reloc`)
   { name := "getelementptr", applies := gepCheck, lemma := ``RelocStep.gep_of_check,
     premises := [.evalTrue, .eqRel ``gepIdxE, .step ``gepKR, .choiceFree, .evalTrue] },
@@ -961,7 +962,9 @@ private def classifyRelocRun (k0 : AllocId) (c0 : Semantics.Config) (fuel : Nat)
   for _ in [:fuel] do
     match c with
     | .running _ =>
-      let (ev, c1, _) := execStep default c
+      let (ev, c1, o1) := execStep default c
+      if o1.index != 0 then
+        return .error s!"step {kinds.size} draws from the oracle: {nextInstrDesc c}"
       match ev with
       | some e =>
         if !c.nextChoiceFree then
