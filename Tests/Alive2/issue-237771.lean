@@ -42,7 +42,7 @@ theorem issue_237771 :
         ret i32 %t6
       }
     ] := by
-  llvm_refine
+  llvm_bv
   -- Every leaf is about the 8-bit argument alone; the `nsw` guards are not needed. Check all 256 values.
   · revert arg0; decide
   · clear h_1; revert arg0; decide

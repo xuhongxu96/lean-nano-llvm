@@ -1815,6 +1815,13 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
     else return true
     if ← trySplitExtResult then return true
   if ← trySubstClosedEqs then return true
+  let isAlloca : NextAction → Bool
+    | .instr nm => nm == ``AST.Instruction.alloca
+    | _ => false
+  let canEmitEvent : NextAction → Bool
+    | .instr nm => nm == ``AST.Instruction.call || nm == ``AST.Instruction.load ||
+        nm == ``AST.Instruction.store
+    | _ => false
   -- When both sides are calls, try event matching before silent-step fallbacks so external calls
   -- don't waste two failing kernel checks (`left` and `right`) on every call.
   let bothCalls := match actX, actY with
@@ -1823,15 +1830,15 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
   if bothCalls then
     if ← stepByExec "event" then return true
     if ← stepByExec "event-refined" then return true
-  if isStep actX && (← stepByExec "left") then return true
-  if isStep actY then
+  if isStep actX && !isAlloca actX && (← stepByExec "left") then return true
+  if isStep actY && !isAlloca actY then
     if ← stepByExec "right" then
       if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
         IO.eprintln s!"lastResort: right ok, goals {← (← getGoals).mapM (·.getTag)}"
       return true
   -- both sides emit an event (e.g. volatile load/store, or a call not handled above)
-  if !bothCalls && isStep actX && isStep actY && (← stepByExec "event") then return true
-  if !bothCalls && isStep actX && isStep actY && (← stepByExec "event-refined") then return true
+  if !bothCalls && canEmitEvent actX && canEmitEvent actY && (← stepByExec "event") then return true
+  if !bothCalls && canEmitEvent actX && canEmitEvent actY && (← stepByExec "event-refined") then return true
   if isStep actX || isStep actY then
     if ← trySplitOnePoisonOr then return true
     if ← trySplitStoredBit1 then return true

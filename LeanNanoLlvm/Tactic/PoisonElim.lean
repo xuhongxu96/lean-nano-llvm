@@ -173,8 +173,7 @@ private def splitPoisonLocals : Nat → TacticM Unit
 
 /-- `llvm_poison_simp` is one `simp` pass with `simp_llvm` and the poison-elimination rules. -/
 macro "llvm_poison_simp" : tactic => `(tactic|
-    simp (config := { contextual := true })
-      [simp_llvm, PoisonOr.isRefinedBy_ite_left, PoisonOr.isRefinedBy_ite_left_intW,
+    simp [simp_llvm, PoisonOr.isRefinedBy_ite_left, PoisonOr.isRefinedBy_ite_left_intW,
        PoisonOr.isRefinedBy_ite_right_intW, PoisonOr.isRefinedBy_value_poison, handleFMF])
 
 /-- One `simp` pass with `simp_llvm` and the poison-elimination rules. -/
@@ -269,10 +268,24 @@ private def reduceGoal : Nat → TacticM (List MVarId)
 /-- Reduce one value-refinement goal to pure leaves. -/
 private def reduceValueGoal : TacticM (List MVarId) := do
   -- Fast path: source and target already agree (also covers `ptr`, `void` and vector values).
-  if ← closesWith `(tactic|
-      first
-      | with_reducible exact RegisterValue.IsRefinedBy.refl _
-      | (simp only [simp_llvm]; with_reducible exact RegisterValue.IsRefinedBy.refl _)) then
+  -- Use `with_reducible` on `bv`/`float` so non-reflexive BitVec arithmetic is not unfolded,
+  -- while still allowing default-transparency `refl` on `ptr`/`void`/aggregate values.
+  if ← closesWith `(tactic| with_reducible exact RegisterValue.IsRefinedBy.refl _) then
+    return []
+  let isScalarBvOrFloat ← withMainContext do
+    let tgt ← instantiateMVars (← getMainTarget)
+    let args := tgt.getAppArgs
+    if args.size ≥ 3 then
+      let lhs := args[args.size - 2]!
+      pure (lhs.isAppOf ``RegisterValue.bv || lhs.isAppOf ``RegisterValue.float)
+    else pure false
+  if !isScalarBvOrFloat then
+    if ← closesWith `(tactic|
+        first
+        | exact RegisterValue.IsRefinedBy.refl _
+        | (simp only [simp_llvm]; exact RegisterValue.IsRefinedBy.refl _)) then
+      return []
+  else if ← closesWith `(tactic| (simp only [simp_llvm]; with_reducible exact RegisterValue.IsRefinedBy.refl _)) then
     return []
   discard <| tryRt (evalStep (← `(tactic|
     first

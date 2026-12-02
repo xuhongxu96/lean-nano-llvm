@@ -38,20 +38,24 @@ entry:
 declare ptr @f(ptr)
 declare void @g(ptr)
 " := by
-  llvm_refine
-  all_goals
+  llvm_intro
+  dsimp only [RefinementEnv.ofTopLevel, RefinementEnv.dl, RefinementEnv.cfg,
+    SemanticsConfig.alive2, SemanticsConfig.modern] at *
+  cases arg1 using PoisonOr.casesOn' with
+  | poison =>
     apply Config.IsRefinedBy.of_alloca_left hwfMem rfl rfl
     intro obj mem' hspec
     simp only [finishRegInstr, CallFrame.advance, MachineState.withFramesAndMemory]
-  all_goals first
-    | exact Config.IsRefinedBy.of_load_poison_left rfl rfl rfl
-    | skip
-  all_goals
+    exact Config.IsRefinedBy.of_load_poison_left rfl rfl rfl
+  | value arg1 =>
+    apply Config.IsRefinedBy.of_alloca_left hwfMem rfl rfl
+    intro obj mem' hspec
+    simp only [finishRegInstr, CallFrame.advance, MachineState.withFramesAndMemory]
     simp only [Bool.and_eq_true] at hids
     obtain ⟨hidsM, hidsA⟩ := hids
     have hp : ∀ a ∈ arg1.prov.ids, a ≠ obj.allocId := by
       have h1 : arg1.prov.idsBelowB initMem.nextAllocId = true := by
-        simp_all [RegisterValue.idsBelowB]
+        simpa [RegisterValue.idsBelowB] using hidsA.2
       intro a ha
       rw [hspec.id_eq]
       exact Nat.ne_of_lt (Provenance.idsBelowB_ids h1 a ha)

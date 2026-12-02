@@ -35,7 +35,14 @@ theorem pr_240721 :
   have hc := arg1.le_toInt; have hc2 := arg1.toInt_lt
   apply BitVec.eq_of_toInt_eq
   simp [BitVec.saddOverflow] at h
-  simp [BitVec.toInt_sub, BitVec.toInt_signExtend, BitVec.toInt_add, BitVec.toInt_neg, Int.bmod_def]
+  simp only [BitVec.toInt_sub, BitVec.toInt_signExtend, BitVec.toInt_add, BitVec.toInt_neg,
+    show min 64 32 = 32 from rfl]
+  have hb0 : arg0.toInt.bmod (2 ^ 32) = arg0.toInt := Int.bmod_eq_of_le (by omega) (by omega)
+  have hb1 : arg1.toInt.bmod (2 ^ 32) = arg1.toInt := Int.bmod_eq_of_le (by omega) (by omega)
+  have hb2 : (arg0.toInt + arg1.toInt).bmod (2 ^ 32) = arg0.toInt + arg1.toInt :=
+    Int.bmod_eq_of_le (by omega) (by omega)
+  rw [hb0, hb1, hb2, hb2]
+  congr 1
   omega
 
 end LeanNanoLlvm.Tests.Alive2

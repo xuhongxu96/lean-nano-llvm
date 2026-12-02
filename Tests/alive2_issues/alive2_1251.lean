@@ -29,7 +29,7 @@ define i1 @tgt(ptr %p, i32 %offset) {
   ret i1 true
 }
 " := by
-  llvm_refine
+  llvm_bv
   -- what remains: `p2`'s low 32 bits are `p`'s plus the offset, without unsigned overflow
   have hw : arg0.addrWidth = 64 := by
     simpa [RegisterValue.ptrWidthsOkListB, RegisterValue.ptrWidthsOkB] using hptrw

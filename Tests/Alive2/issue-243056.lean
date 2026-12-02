@@ -42,12 +42,25 @@ theorem issue_243056 :
       }
     ] := by
   llvm_refine
-  -- `h_2`, `h_3`, `h_4` say the `or disjoint` operands are disjoint, so each `or` is an `add`.
-  rw [bv_or_eq_add_sub_and, h_2, BitVec.sub_zero, bv_or_eq_add_sub_and, h_3, BitVec.sub_zero,
-    bv_or_eq_add_sub_and, h_4, BitVec.sub_zero]
+  -- `h_2`, `h_4`, `h_6` say the `or disjoint` operands are disjoint, so each `or` is an `add`.
+  rw [bv_or_eq_add_sub_and, h_2, BitVec.sub_zero, bv_or_eq_add_sub_and, h_4, BitVec.sub_zero,
+    bv_or_eq_add_sub_and, h_6, BitVec.sub_zero]
   rw [Bool.eq_iff_iff]
+  have h0 := arg0.isLt; have h1 := arg1.isLt; have h2 := arg2.isLt; have h3 := arg3.isLt
   simp [BitVec.slt, BitVec.lt_def, BitVec.toInt_eq_toNat_cond, BitVec.toNat_add,
     BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, Nat.shiftLeft_eq]
-  by_cases hcmp : arg0.toNat < arg2.toNat <;> simp [hcmp] <;> bv_omega
+  by_cases hcmp : arg0.toNat < arg2.toNat <;>
+    simp [hcmp,
+      Nat.mod_eq_of_lt (by omega : arg1.toNat * 256 < 65536),
+      Nat.mod_eq_of_lt (by omega : arg3.toNat * 256 < 65536),
+      Nat.mod_eq_of_lt (by omega : arg1.toNat * 256 + arg0.toNat < 65536),
+      Nat.mod_eq_of_lt (by omega : arg3.toNat * 256 + arg2.toNat < 65536),
+      Nat.mod_eq_of_lt (by omega : arg3.toNat * 256 + 1 < 65536),
+      Int.emod_eq_of_lt (by omega : (0 : Int) ≤ arg1.toNat * 256) (by omega : (arg1.toNat : Int) * 256 < 65536),
+      Int.emod_eq_of_lt (by omega : (0 : Int) ≤ arg3.toNat * 256) (by omega : (arg3.toNat : Int) * 256 < 65536),
+      Int.emod_eq_of_lt (by omega : (0 : Int) ≤ arg1.toNat * 256 + arg0.toNat) (by omega : (arg1.toNat : Int) * 256 + arg0.toNat < 65536),
+      Int.emod_eq_of_lt (by omega : (0 : Int) ≤ arg3.toNat * 256 + arg2.toNat) (by omega : (arg3.toNat : Int) * 256 + arg2.toNat < 65536),
+      Int.emod_eq_of_lt (by omega : (0 : Int) ≤ arg3.toNat * 256 + 1) (by omega : (arg3.toNat : Int) * 256 + 1 < 65536)] <;>
+    omega
 
 end LeanNanoLlvm.Tests.Alive2

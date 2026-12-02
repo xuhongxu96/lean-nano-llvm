@@ -99,6 +99,18 @@ private def boolCaseClosers : Array String := #[
   "set_option linter.unusedSimpArgs false in (simp_all [BitVec.slt, BitVec.sle, BitVec.lt_def, \
     BitVec.le_def, BitVec.toInt_eq_toNat_cond] <;> bv_omega; done)"]
 
+/-- Does the goal or any Prop hypothesis mention a signed/unsigned order comparison? -/
+private def goalHasOrderAtoms (g : MVarId) : MetaM Bool := g.withContext do
+  let check (e : Expr) : Bool :=
+    (e.find? fun t =>
+      t.isConstOf ``BitVec.slt || t.isConstOf ``BitVec.sle ||
+      t.isConstOf ``LT.lt || t.isConstOf ``LE.le).isSome
+  if check (← instantiateMVars (← g.getType)) then return true
+  for d in ← getLCtx do
+    if !d.isImplementationDetail && (← isProp d.type) && check (← instantiateMVars d.type) then
+      return true
+  return false
+
 /-- `llvm_bool_cases` case-splits the main goal on up to three Bool atoms (see `isBoolAtom`),
     with the case as a hypothesis `hb : atom = true/false`, and tries to close every case with
     `simp_all`, `grind`, `bv_omega`, or `toInt` arithmetic. It fails unless all cases close. -/
@@ -116,11 +128,17 @@ elab "llvm_bool_cases" : tactic => do
     setGoals next.toList
   for g in ← getGoals do
     setGoals [g]
+    let hasOrd ← goalHasOrderAtoms g
     let mut closed := false
-    for src in boolCaseClosers do
+    for (src, idx) in boolCaseClosers.zipIdx do
+      if idx == 3 && !hasOrd then continue
       let c ← parseTactic src
       try
-        evalStep (← `(tactic| llvm_guard $c:tactic)) (display? := some src)
+        withCurrHeartbeats <|
+          withTheReader Core.Context (fun ctx =>
+            let cap := 25000000
+            { ctx with maxHeartbeats := if ctx.maxHeartbeats == 0 then cap else min ctx.maxHeartbeats cap }) do
+          evalStep (← `(tactic| llvm_guard $c:tactic)) (display? := some src)
         closed := true
         break
       catch _ => pure ()
@@ -157,11 +175,41 @@ private def closers : Array String := #[
     BitVec.le_def, BitVec.toInt_eq_toNat_cond] at *; bv_omega)",
   "llvm_bool_cases"]
 
+/-- Does the goal target contain an `if`/`dite` or matcher that `split` can actually split? -/
+private def goalHasSplitTarget (g : MVarId) : MetaM Bool := g.withContext do
+  let env ← getEnv
+  let tgt ← instantiateMVars (← g.getType)
+  return (tgt.find? fun t =>
+    t.isAppOf ``ite || t.isAppOf ``dite ||
+    (t.getAppFn.constName?.any (Lean.Meta.isMatcherCore env))).isSome
+
 /-- Try the closers on the main goal. Return the first one that proves it, or `none` (with the
     goal left unchanged) if none does. -/
 private def tryClosers : TacticM (Option String) := do
   let g ← getMainGoal
-  for src in closers do
+  let tgt ← instantiateMVars (← g.getType)
+  -- Pure BitVec closers cannot prove a satisfiable `Config.IsRefinedBy` goal,
+  -- but a cheap contradiction check closes impossible branches (e.g. `¬ x = 0` and `(x == 0) = true`).
+  if tgt.isAppOf ``Config.IsRefinedBy then
+    let src := "(simp_all [beq_iff_eq]; done)"
+    let s ← saveState
+    try
+      let g2 ← g.withContext (mkFreshExprSyntheticOpaqueMVar (← g.getType))
+      setGoals [g2.mvarId!]
+      evalTactic (← `(tactic| llvm_guard (first | contradiction | (simp_all [beq_iff_eq]; done))))
+      recordStep g2.mvarId! [] src
+      recordStep g [g2.mvarId!] ""
+      closeViaAuxLemma g g2
+      setGoals []
+      return some src
+    catch _ =>
+      restoreState s
+      return none
+  let hasOrd ← goalHasOrderAtoms g
+  let hasSplit ← goalHasSplitTarget g
+  for (src, idx) in closers.zipIdx do
+    if idx == 3 && !hasSplit then continue
+    if idx == 4 && !hasOrd then continue
     let c ← parseTactic src
     let s ← saveState
     let nMsgs := (← errorCount)
