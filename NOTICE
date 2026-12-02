@@ -3,11 +3,26 @@ lean-nano-llvm
 This project is licensed under the Apache License, Version 2.0.
 
 Portions of this project were copied from, adapted from, or inspired by
-Lean-MLIR:
+Lean-MLIR (Apache License 2.0):
 https://github.com/opencompl/lean-mlir
 
 In particular, some utility and semantics-related code in this repository was
 initially derived from Lean-MLIR and then modified for lean-nano-llvm.
+
+This project uses the LLVM Project, in particular `llubi` (Apache License 2.0
+with LLVM Exception), as a semantic reference:
+https://github.com/llvm/llvm-project/tree/main/llvm/tools/llubi
+
+In particular, `LeanNanoLlvm/Llubi/IntrinsicAttrs.lean` contains intrinsic
+attribute tables generated from LLVM's `Intrinsic::getFnAttributes`, and
+`Tests/llubi/` and `Tests/ll/llubi_*.ll` test compatibility with `llubi`.
+
+This project also uses Alive2 (MIT License) as a reference for translation
+validation and differential testing:
+https://github.com/AliveToolkit/alive2
+
+Test cases adapted from Alive2 issues and pull requests appear in
+`Tests/Alive2/` and `Tests/alive2_issues/`.
 
 This project was also informed by prior LLVM formalization efforts such as
 Vellvm:
