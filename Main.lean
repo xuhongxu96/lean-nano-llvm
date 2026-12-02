@@ -1,4 +1,5 @@
-import LeanNanoLlvm
+import LeanNanoLlvm.Run
+import LeanNanoLlvm.Llubi
 
 /-!
 # `lean-nano-llvm`

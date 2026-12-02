@@ -11,7 +11,10 @@ import Tests.Refinement.CallerMemory
 import Tests.Refinement.Transitivity
 import Tests.Refinement.Simulation
 import Tests.Refinement.ModuleEnv
-import Tests.Refinement.Difftest
+import Tests.Refinement.DisproveCore
+import Tests.Refinement.DisproveAlloca
+import Tests.Refinement.DisproveChoices
+import Tests.Refinement.DisproveExtCalls
 
 /-!
 # Refinement Tests

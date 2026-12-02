@@ -283,6 +283,15 @@ private def inspectConfig (c : Expr) : MetaM NextAction := do
     else
       return .unknown
 
+/-- Close `fn.findBlock? lbl = some ?blk` by `rfl` (which reduces `findBlock?` to `some blk`
+without invoking the full `simp` set), falling back to `simp [AST.Definition.findBlock?]; rfl`. -/
+private def solveFindBlock : TacticM Unit := do
+  let s ← saveState
+  try evalStep (← `(tactic| rfl))
+  catch _ =>
+    restoreState s
+    evalStep (← `(tactic| (simp only [AST.Definition.findBlock?, List.find?, ↓reduceIte]; rfl)))
+
 /-- Close a goal of the form `∀ res, EvalPhis ... phis res ↔ res = .ok (?ups, mem)`. -/
 private def solveEvalPhis (fuel : Nat) : TacticM Unit := do
   match fuel with
@@ -294,35 +303,93 @@ private def solveEvalPhis (fuel : Nat) : TacticM Unit := do
     catch _ =>
       restoreState s
       evalStep (← `(tactic| intro res_phi; apply EvalPhis.cons_leaf_iff))
-      evalStep (← `(tactic| (simp [List.find?, -Prod.mk.injEq, -Option.some.injEq]; rfl)))
+      let sFind ← saveState
+      try evalStep (← `(tactic| rfl))
+      catch _ =>
+        restoreState sFind
+        evalStep (← `(tactic| (simp [List.find?, -Prod.mk.injEq, -Option.some.injEq]; rfl)))
       evalStep (← `(tactic| ((try llvm_step); rfl)))
       solveEvalPhis fuel
 
+private structure AfterStepSimpData where
+  preThms : SimpTheorems
+  mainThms : SimpTheorems
+  simprocs : Simp.Simprocs
+
+initialize afterStepSimpCache : IO.Ref (Option AfterStepSimpData) ← IO.mkRef none
+
+private def getAfterStepSimpData : MetaM AfterStepSimpData := do
+  if let some d ← afterStepSimpCache.get then
+    return d
+  let addEntry (thms : SimpTheorems) (n : Name) : MetaM SimpTheorems := do
+    let info ← getConstInfo n
+    if (← isProp info.type) then
+      thms.addConst n
+    else if let some eqns ← getEqnsFor? n then
+      let mut t := thms
+      for eq in eqns do
+        t ← t.addConst eq
+      return t.addDeclToUnfoldCore n
+    else
+      thms.addDeclToUnfold n
+  let mut preThms : SimpTheorems := {}
+  for n in #[``eq_self, ``iff_self, ``liftBinaryPure_bv, ``evalIntBinaryScalarPure,
+      ``evalDivRemUB_ite_poison] do
+    preThms ← addEntry preThms n
+  let mut mainThms : SimpTheorems := {}
+  for n in #[
+    ``eq_self, ``iff_self,
+    ``finishRegInstr, ``finishVoidInstr, ``CallFrame.advance, ``CallFrame.jumpTo,
+    ``MachineState.withFrames, ``MachineState.withFramesAndMemory,
+    ``commitPhiUpdates, ``freeAllocaList,
+    ``applyRetFMFAndAttrsPure, ``applyValueAttrsPure, ``applyValueAttrsSeq, ``reduceOrderValueAttrs,
+    ``withSiteAttrs, ``List.nil_append, ``List.cons_append,
+    ``deadOnReturnWrites, ``List.zipIdx_cons, ``List.zipIdx_nil, ``List.filterMap_cons,
+    ``List.filterMap_nil, ``List.contains_nil, ``List.foldl_nil, ``MemoryState.hide,
+    ``canonicalizeGEPIndex, ``computePtrAddStep, ``AST.DataLayout.getPointerLayout, ``List.find?_nil,
+    ``reduceTypeAllocSize, ``reduceTypeStoreSize, ``reduceTypeSizeInBits, ``reduceTypeABIAlign,
+    ``reduceTypePrefAlign, ``reduceGetPointerSizeInBits, ``reduceGetIndexSizeInBits,
+    ``reduceGetAddressSizeInBits,
+    ``liftBinaryPure_bv, ``evalIntBinaryScalarPure, ``evalICmpScalarPure_bv,
+    ``evalSelectPure_bv, ``evalSelectPure_float, ``evalSelectPure_ptr,
+    ``evalConversionExec_trunc, ``evalConversionExec_zext, ``evalConversionExec_sext,
+    ``evalFloatUnaryExec_fneg_no_nsz, ``evalDivRemUB_ite_poison, ``evalDivRemUB, ``ite_except_ok,
+    ``RegisterValue.poisonOf,
+    ``bitvec_ofInt_ofNat, ``bitvec_ofInt_neg, ``bitvec_ofInt_negSucc,
+    ``BitVec.ofNat_eq_ofNat,
+    ``AST.LlvmType.scalarType, ``AST.FastMathFlags.any,
+    ``Bool.or_self, ``Bool.false_eq_true,
+    ``beq_self_eq_true, ``Config.ofError
+  ] do
+    mainThms ← addEntry mainThms n
+  let mut simprocs : Simp.Simprocs := {}
+  simprocs ← simprocs.add ``reduceIte false
+  simprocs ← simprocs.add ``reduceDIte false
+  let d : AfterStepSimpData := { preThms, mainThms, simprocs }
+  afterStepSimpCache.set (some d)
+  return d
+
 /-- `llvm_simp_after_step` simplifies a `Config.IsRefinedBy` goal right after a symbolic step:
     it commits the step's frame and register updates and evaluates pure operations. -/
-macro "llvm_simp_after_step" : tactic => `(tactic| (
-      (try simp only [liftBinaryPure_bv, evalIntBinaryScalarPure, evalDivRemUB_ite_poison]);
-      simp only [finishRegInstr, finishVoidInstr, CallFrame.advance, CallFrame.jumpTo,
-        MachineState.withFrames, MachineState.withFramesAndMemory,
-        commitPhiUpdates, freeAllocaList,
-        applyRetFMFAndAttrsPure, applyValueAttrsPure, applyValueAttrsSeq, reduceOrderValueAttrs,
-        withSiteAttrs, List.nil_append, List.cons_append,
-        deadOnReturnWrites, List.zipIdx_cons, List.zipIdx_nil, List.filterMap_cons,
-        List.filterMap_nil, List.contains_nil, List.foldl_nil, MemoryState.hide,
-        canonicalizeGEPIndex, computePtrAddStep, AST.DataLayout.getPointerLayout, List.find?_nil,
-        ↓reduceDIte,
-        reduceTypeAllocSize, reduceTypeStoreSize, reduceTypeSizeInBits, reduceTypeABIAlign,
-        reduceTypePrefAlign, reduceGetPointerSizeInBits, reduceGetIndexSizeInBits,
-        reduceGetAddressSizeInBits,
-        liftBinaryPure_bv, evalIntBinaryScalarPure, evalICmpScalarPure_bv,
-        evalSelectPure_bv, evalSelectPure_float, evalSelectPure_ptr,
-        evalConversionExec_trunc, evalConversionExec_zext, evalConversionExec_sext,
-        evalFloatUnaryExec_fneg_no_nsz, evalDivRemUB_ite_poison, evalDivRemUB, ite_except_ok, RegisterValue.poisonOf,
-        bitvec_ofInt_ofNat, bitvec_ofInt_neg, bitvec_ofInt_negSucc,
-        BitVec.ofNat_eq_ofNat,
-        AST.LlvmType.scalarType, AST.FastMathFlags.any,
-        Bool.or_self, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte,
-        beq_self_eq_true, Config.ofError]))
+elab "llvm_simp_after_step" : tactic => do
+  let g ← getMainGoal
+  let d ← g.withContext getAfterStepSimpData
+  let congr ← getSimpCongrTheorems
+  let mut g := g
+  let ty ← g.withContext do instantiateMVars (← g.getType)
+  if (ty.find? fun e =>
+      e.isConstOf ``liftBinaryPure || e.isConstOf ``evalIntBinaryScalarPure ||
+      e.isConstOf ``evalDivRemUB).isSome then
+    let preCtx ← g.withContext <| Simp.mkContext (config := {}) (simpTheorems := #[d.preThms])
+      (congrTheorems := congr)
+    match (← g.withContext <| Lean.Meta.simpTarget g preCtx).1 with
+    | none => replaceMainGoal []; return
+    | some g' => g := g'
+  let mainCtx ← g.withContext <| Simp.mkContext (config := {}) (simpTheorems := #[d.mainThms])
+    (congrTheorems := congr)
+  match (← g.withContext <| Lean.Meta.simpTarget g mainCtx (simprocs := #[d.simprocs])).1 with
+  | none => replaceMainGoal []
+  | some g' => replaceMainGoal [g']
 
 /-- Definitional normalization of the goal: projections of structure literals
 (`{ frames := ..., dataLayout := dl }.dataLayout` ↦ `dl`) and `match`es on constructors, also
@@ -514,7 +581,7 @@ private def stepSourceAction (act : NextAction) : TacticM Bool := do
       try
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.br_det rfl rfl rfl))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
+        solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ => restoreState s; return false
@@ -536,7 +603,7 @@ private def stepSourceAction (act : NextAction) : TacticM Bool := do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.condBr_val_det rfl rfl rfl))
         evalStep (← `(tactic| (llvm_step; rfl)))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
+        solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ =>
@@ -666,7 +733,7 @@ private def stepTargetAction (act : NextAction) (side : ForallSide := {}) : Tact
       try
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.br_det_iff rfl rfl rfl))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
+        solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ => restoreState s; return false
@@ -676,7 +743,7 @@ private def stepTargetAction (act : NextAction) (side : ForallSide := {}) : Tact
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.condBr_val_det_iff rfl rfl rfl))
         evalStep (← `(tactic| ((try llvm_step); rfl)))
-        evalStep (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
+        solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
         solveEvalPhis 16; simpAfterStep; return true
       catch _ => restoreState s; return false

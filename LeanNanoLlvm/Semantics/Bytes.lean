@@ -216,10 +216,8 @@ private def sliceBytes (bytes : Array MemByte) (start len : Nat) : Array MemByte
 private def blitBytes (dst : Array MemByte) (offset : Nat) (src : Array MemByte) : Array MemByte :=
   let rec go (i : Nat) : Nat → Array MemByte → Array MemByte
     | 0, out => out
-    | rem + 1, out =>
-      let idx := offset + i
-      let out' := if h : idx < out.size then out.set idx (src.getD i MemByte.poison) h else out
-      go (i + 1) rem out'
+    | rem + 1, ⟨data⟩ =>
+      go (i + 1) rem ⟨data.set (offset + i) (src.getD i MemByte.poison)⟩
   go 0 src.size dst
 
 /- Serialize a `RegisterValue` of type `ty` into `dl.typeStoreSize ty` `MemByte`s. -/

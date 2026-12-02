@@ -325,7 +325,7 @@ theorem writeObjectBytes.go_size (off : Nat) (bs : Array MemByte) :
   | i, rem + 1, arr => by
     simp only [MemoryState.writeObjectBytes.go]
     rw [writeObjectBytes.go_size off bs (i + 1) rem]
-    split <;> simp
+    simp
 
 theorem writeObjectBytes.go_refined {inj : MemoryInjection} (off : Nat) {bX bY : Array MemByte}
     (hb : ByteArrayIsRefinedBy inj bX bY) :
@@ -337,26 +337,22 @@ theorem writeObjectBytes.go_refined {inj : MemoryInjection} (off : Nat) {bX bY :
     simp only [MemoryState.writeObjectBytes.go]
     apply writeObjectBytes.go_refined off hb (i + 1) rem
     have hsz := h.1
-    by_cases hi : off + i < aX.size
-    · have hi' : off + i < aY.size := hsz ▸ hi
-      rw [dif_pos hi, dif_pos hi']
-      refine ⟨by simp [hsz], fun j hj => ?_⟩
-      simp only [Array.size_set] at hj
-      by_cases hji : j = off + i
-      · subst hji
-        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set_self, Option.getD_some]
-        by_cases hib : i < bX.size
-        · simpa only [Array.getD_eq_getD_getElem?] using hb.2 i hib
-        · have hib' : ¬ i < bY.size := hb.1 ▸ hib
-          simp only [Array.getElem?_eq_none (Nat.le_of_not_lt hib),
-            Array.getElem?_eq_none (Nat.le_of_not_lt hib'), Option.getD_none]
-          exact MemByte.isRefinedBy_poison_poison inj
-      · have hne : off + i ≠ j := fun e => hji e.symm
-        simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set, hne, if_false]
-        simpa only [Array.getD_eq_getD_getElem?] using h.2 j hj
-    · have hi' : ¬ off + i < aY.size := hsz ▸ hi
-      rw [dif_neg hi, dif_neg hi']
-      exact h
+    refine ⟨by simp [hsz], fun j hj => ?_⟩
+    have hj' : j < aX.size := by simpa using hj
+    have hjY : j < aY.size := hsz ▸ hj'
+    by_cases hji : j = off + i
+    · subst hji
+      simp only [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList, List.getElem?_set_self hj',
+        List.getElem?_set_self hjY, Option.getD_some]
+      by_cases hib : i < bX.size
+      · simpa only [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList] using hb.2 i hib
+      · have hib' : ¬ i < bY.size := hb.1 ▸ hib
+        simp only [List.getElem?_eq_none (Nat.le_of_not_lt hib),
+          List.getElem?_eq_none (Nat.le_of_not_lt hib'), Option.getD_none]
+        exact MemByte.isRefinedBy_poison_poison inj
+    · have hne : off + i ≠ j := fun e => hji e.symm
+      simp only [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList, List.getElem?_set_ne hne]
+      simpa only [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList] using h.2 j hj'
 
 /-- Two memories related object by object: the same objects with the same size, state and byte
 array length, the bytes refined (`inj`). What refined writes (`ExtWritesIsRefinedBy .id`) into one

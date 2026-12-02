@@ -2688,6 +2688,51 @@ def startCheck (k0 : AllocId) : Config → Bool
       framesPtrIdsBelow k0 st.frames && histPtrIdsBelow k0 st.extHistory
   | _ => false
 
+/-- Replace only the bump pointer `nextAddr` of a running configuration (leaving objects, frames,
+and history untouched). -/
+def _root_.LeanNanoLlvm.Semantics.Config.withNextAddr (n : Nat) : Config → Config
+  | .running st => .running { st with memory := { st.memory with nextAddr := n } }
+  | c => c
+
+theorem relocCfg_withNextAddr {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {st : MachineState}
+    (hobj : (st.memory.objects.entries.all fun e => decide (e.1 < k0)) = true)
+    (hptr : framesPtrIdsBelow k0 st.frames = true)
+    (hhist : histPtrIdsBelow k0 st.extHistory = true) :
+    relocCfg k0 β n (.running st) = (Config.running st).withNextAddr n := by
+  simp only [relocCfg, Config.withNextAddr, Config.running.injEq]
+  have ho : relocObjs k0 β st.memory.objects = st.memory.objects := by
+    unfold relocObjs
+    rw [AssocMap.mapVals_congr _ _ (fun _ v => v) (fun e he => by
+      have := List.all_eq_true.mp hobj e he
+      simp only [decide_eq_true_eq] at this
+      simp only [if_neg (Nat.not_le.mpr this)])]
+    exact mapVals_id _
+  have hf : st.frames.map (relocFrame st.memory.objects k0 β) = st.frames := by
+    conv => rhs; rw [← List.map_id st.frames]
+    apply List.map_congr_left
+    intro f hf
+    have hregs := List.all_eq_true.mp hptr f hf
+    simp only [relocFrame, id]
+    rw [AssocMap.mapVals_congr f.registers (fun _ v => relocV st.memory.objects k0 β v) (fun _ v => v)
+      (fun e he => relocV_id e.2 (List.all_eq_true.mp hregs e he)), mapVals_id]
+  have hh : relocHist st.memory.objects k0 β st.extHistory = st.extHistory := by
+    conv => rhs; rw [← List.map_id st.extHistory]
+    rw [relocHist_eq_map]
+    apply List.map_congr_left
+    intro c hc
+    rw [relocVs_id c.2.1 (List.all_eq_true.mp hhist c hc)]
+    rfl
+  rw [hf, hh]
+  simp only [relocMem, ho]
+
+theorem relocCfg_withNextAddr_of_check {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {c : Config}
+    (h : startCheck k0 c = true) : relocCfg k0 β n c = c.withNextAddr n := by
+  cases c with
+  | running st =>
+    simp only [startCheck, Bool.and_eq_true] at h
+    exact relocCfg_withNextAddr h.1.1 h.1.2 h.2
+  | _ => simp [startCheck] at h
+
 theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config}
     (h : startCheck k0 c = true) : relocCfg k0 β c.nextAddr! c = c := by
   cases c with
@@ -2695,6 +2740,22 @@ theorem relocCfg_self_of_check {k0 : AllocId} {β : AllocId → Nat} {c : Config
     simp only [startCheck, Bool.and_eq_true] at h
     exact relocCfg_self h.1.1 h.1.2 h.2
   | _ => simp [startCheck] at h
+
+/-- Fast path for `RelocStep.of_exec` when neither `c` nor `succCfg c` contains any relocatable
+object (`startCheck k0`): avoids `relocObjs` / `relocFrames` in kernel `isDefEq` so `objects`
+stays pointer-identical across both sides of the equation. -/
+theorem RelocStep.of_exec_unmoved {k0 : AllocId} {c : Config}
+    (hc : startCheck k0 c = true)
+    (hs : startCheck k0 (succCfg c) = true)
+    (hcf : ∀ n, (c.withNextAddr n).nextChoiceFree = true)
+    (hex : ∀ o n, (execStep o (c.withNextAddr n)).1 = none ∧
+      (execStep o (c.withNextAddr n)).2.1.erase = ((succCfg c).withNextAddr n).erase)
+    (hgeo : geometryKept c (succCfg c) = true) : RelocStep k0 c (succCfg c) := by
+  have hrun : c.isRunningB = true := by
+    cases c <;> simp [startCheck, Config.isRunningB] at hc ⊢
+  refine RelocStep.of_exec hrun (fun β n => ?_) (fun o β n => ?_) hgeo
+  · rw [relocCfg_withNextAddr_of_check hc]; exact hcf n
+  · rw [relocCfg_withNextAddr_of_check hc, relocCfg_withNextAddr_of_check hs]; exact hex o n
 
 /-! ## Section 7: Runs That Emit Events
 
@@ -2879,19 +2940,56 @@ theorem not_bitIsRefinedBy_of_bitNotRefinesB {bX bY : MemBit} (h : bitNotRefines
     | _ => simp [MemBit.IsRefinedBy]
   | _ => simp [bitNotRefinesB] at h
 
+/-- `true` only if no injection relates the two bytes (direct bit checks, no `List.range`). -/
+def byteNotRefinesB (x y : MemByte) : Bool :=
+  bitNotRefinesB x.b0 y.b0 || bitNotRefinesB x.b1 y.b1 ||
+  bitNotRefinesB x.b2 y.b2 || bitNotRefinesB x.b3 y.b3 ||
+  bitNotRefinesB x.b4 y.b4 || bitNotRefinesB x.b5 y.b5 ||
+  bitNotRefinesB x.b6 y.b6 || bitNotRefinesB x.b7 y.b7
+
+theorem not_byteIsRefinedBy_of_byteNotRefinesB {x y : MemByte} (h : byteNotRefinesB x y = true)
+    (inj : MemoryInjection) : ¬ MemByte.IsRefinedBy inj x y := by
+  intro hb
+  simp only [byteNotRefinesB, Bool.or_eq_true] at h
+  rcases h with ((((((h | h) | h) | h) | h) | h) | h) | h
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 0 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 1 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 2 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 3 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 4 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 5 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 6 (by omega))
+  · exact not_bitIsRefinedBy_of_bitNotRefinesB h inj (hb 7 (by omega))
+
+/-- Lockstep O(N) check on byte lists (avoids O(N²) `Array.getD` in kernel reduction). -/
+def byteListNotRefinesB : List MemByte → List MemByte → Bool
+  | [], [] => false
+  | x :: xs, y :: ys => byteNotRefinesB x y || byteListNotRefinesB xs ys
+  | _, _ => true
+
+theorem not_byteListRefined_of_byteListNotRefinesB :
+    ∀ {xs ys : List MemByte}, byteListNotRefinesB xs ys = true → ∀ inj,
+      ¬ (xs.length = ys.length ∧
+        ∀ i < xs.length, MemByte.IsRefinedBy inj (xs.getD i MemByte.poison) (ys.getD i MemByte.poison))
+  | [], [], h, _, _ => by simp [byteListNotRefinesB] at h
+  | [], _ :: _, _, _, ⟨hs, _⟩ => by simp at hs
+  | _ :: _, [], _, _, ⟨hs, _⟩ => by simp at hs
+  | x :: xs, y :: ys, h, inj, ⟨hs, hb⟩ => by
+    simp only [byteListNotRefinesB, Bool.or_eq_true] at h
+    rcases h with h | h
+    · exact not_byteIsRefinedBy_of_byteNotRefinesB h inj (hb 0 (Nat.zero_lt_succ _))
+    · refine not_byteListRefined_of_byteListNotRefinesB h inj ⟨Nat.succ.inj hs, fun i hi => ?_⟩
+      exact hb (i + 1) (Nat.succ_lt_succ hi)
+
 /-- `true` only if no injection relates the byte arrays: different sizes, or a differing bit. -/
 def bytesNotRefinesB (bX bY : Array MemByte) : Bool :=
-  bX.size != bY.size || (List.range bX.size).any fun i => (List.range 8).any fun j =>
-    bitNotRefinesB ((bX.getD i MemByte.poison).getBit j) ((bY.getD i MemByte.poison).getBit j)
+  byteListNotRefinesB bX.toList bY.toList
 
 theorem not_byteArrayIsRefinedBy_of_bytesNotRefinesB {bX bY : Array MemByte}
     (h : bytesNotRefinesB bX bY = true) (inj : MemoryInjection) : ¬ ByteArrayIsRefinedBy inj bX bY := by
   intro ⟨hs, hb⟩
-  simp only [bytesNotRefinesB, Bool.or_eq_true, bne_iff_ne, ne_eq, List.any_eq_true,
-    List.mem_range] at h
-  rcases h with h | ⟨i, hi, j, hj, hbit⟩
-  · exact h hs
-  · exact not_bitIsRefinedBy_of_bitNotRefinesB hbit inj (hb i hi j hj)
+  refine not_byteListRefined_of_byteListNotRefinesB h inj ⟨hs, fun i hi => ?_⟩
+  simpa only [Array.getD_eq_getD_getElem?, List.getD_eq_getElem?_getD, ← Array.getElem?_toList] using hb i hi
 
 /-- `true` only if no injection relates the objects two external calls observe. -/
 def seenObjsNotRefinesB : List (AllocId × Array MemByte) → List (AllocId × Array MemByte) → Bool

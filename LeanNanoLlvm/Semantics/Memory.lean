@@ -947,10 +947,8 @@ def writeObjectBytes : MemoryState → AllocId → Nat → Array MemByte → Mem
     | some mo =>
       let rec go (i : Nat) : Nat → Array MemByte → Array MemByte
         | 0, arr => arr
-        | rem + 1, arr =>
-          let idx := offset + i
-          let arr' := if h : idx < arr.size then arr.set idx (newBytes.getD i MemByte.poison) h else arr
-          go (i + 1) rem arr'
+        | rem + 1, ⟨data⟩ =>
+          go (i + 1) rem ⟨data.set (offset + i) (newBytes.getD i MemByte.poison)⟩
       let updated := go 0 newBytes.size mo.bytes
       ⟨nextAllocId, nextAddr, usedMem, objects.insert allocId (moWithBytes mo updated),
        exposedGeneration, exposedProvenances, globalAddrs, funcAddrs, addrToFunc, wildcardResolved, inaccessible⟩
@@ -1485,9 +1483,7 @@ theorem writeObjectBytes_overwrite_singleton (mem : MemoryState) (aid offset : N
       cases mo with
       | mk mId mBase mSz mAl mAs mNm mSt mAk mC mBs =>
         dsimp only
-        by_cases hlt : offset < mBs.size
-        · simp only [Nat.add_zero, hlt, ↓reduceDIte, Array.size_set, Array.set_set]
-        · simp only [Nat.add_zero, hlt, ↓reduceDIte]
+        simp [Nat.add_zero, List.set_set]
 
 /-- **An access right after an allocation, through the new pointer**: it resolves to the new
 object at offset 0, provided the access fits in it, its alignment divides the allocation's, and

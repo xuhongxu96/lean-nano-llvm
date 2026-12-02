@@ -880,6 +880,10 @@ private inductive RelocPremise
   | step (k? : Option Name)
   /-- `∀ β n, (relocCfg k0 β n c).nextChoiceFree = true`. -/
   | choiceFree
+  /-- `∀ n, (c.withNextAddr n).nextChoiceFree = true`. -/
+  | choiceFreeUnmoved
+  /-- `∀ o n, (execStep o (c.withNextAddr n)).1 = none ∧ (execStep o (c.withNextAddr n)).2.1.erase = ((succCfg c).withNextAddr n).erase`. -/
+  | stepUnmoved
 
 private structure RelocRule where
   name : String
@@ -910,6 +914,11 @@ private def relocRules : List RelocRule := [
   -- pointer comparisons no placement changes (`icmpSafe`, `icmpCross`, `icmpFar`)
   { name := "icmp", applies := icmpCheck, lemma := ``RelocStep.icmp_of_check,
     premises := [.evalTrue, .eqRel ``icmpOpsE, .step ``icmpKR, .choiceFree, .evalTrue] },
+  -- choice-free step with no relocatable objects in either state (`RelocStep.of_exec_unmoved`)
+  { name := "unmoved",
+    applies := fun k0 c => c.nextChoiceFree && startCheck k0 c && startCheck k0 (succCfg c),
+    lemma := ``RelocStep.of_exec_unmoved,
+    premises := [.evalTrue, .evalTrue, .choiceFreeUnmoved, .stepUnmoved, .evalTrue] },
   -- any other choice-free step: the kernel evaluates it with the placement free (`RelocStep.of_exec`)
   { name := "plain", applies := fun _ c => c.nextChoiceFree, lemma := ``RelocStep.of_exec,
     premises := [.evalTrue, .choiceFree, .step none, .evalTrue] }
@@ -1050,6 +1059,23 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
       | .step none => stepEqOf ck fun o β n =>
           mkApp2 (mkConst ``execStep) o (mkApp4 (mkConst ``relocCfg) k0E β n ck)
       | .choiceFree => hcfOf ck
+      | .choiceFreeUnmoved =>
+        withLocalDeclD `n natTy fun n => mkLambdaFVars #[n] reflTrue
+      | .stepUnmoved =>
+        withLocalDeclD `o oracleTy fun o => withLocalDeclD `n natTy fun n => do
+          let r := mkApp2 (mkConst ``execStep) o
+            (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n ck)
+          let lhs1 := mkApp3 (mkConst ``Prod.fst [0, 0]) evTy
+            (← mkAppM ``Prod #[cfgTy, oracleTy]) r
+          let lhs2 := mkApp (mkConst ``Semantics.Config.erase)
+            (mkApp3 (mkConst ``Prod.fst [0, 0]) cfgTy oracleTy
+              (mkApp3 (mkConst ``Prod.snd [0, 0]) evTy (← mkAppM ``Prod #[cfgTy, oracleTy]) r))
+          let rhs2 := mkApp (mkConst ``Semantics.Config.erase)
+            (mkApp2 (mkConst ``Semantics.Config.withNextAddr) n (mkApp (mkConst ``succCfg) ck))
+          let a := mkApp3 (mkConst ``Eq [1]) evTy lhs1 noneEv
+          let b := mkApp3 (mkConst ``Eq [1]) cfgTy lhs2 rhs2
+          mkLambdaFVars #[o, n] (mkApp4 (mkConst ``And.intro) a b reflNone
+            (mkApp2 (mkConst ``Eq.refl [1]) cfgTy rhs2))
     let mut proof := mkConst ``True.intro
     let mut steps : Array (Nat × Expr) := #[]
     for k' in [:m] do

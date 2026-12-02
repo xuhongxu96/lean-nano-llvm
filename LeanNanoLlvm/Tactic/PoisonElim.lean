@@ -125,10 +125,17 @@ private def isDefinitionRefinement (tgt : Expr) : Bool :=
   tgt.isAppOf ``HRefinement.IsRefinedBy || tgt.isAppOf ``Definition.IsRefinedBy ||
     tgt.isAppOf ``Definition.IsRefinedByWith || tgt.isAppOf ``Definition.IsRefinedByIn
 
-/-- Name of the first local whose type is `PoisonOr _`, `IntW _`, or `FloatW _`. -/
+/-- Name of the first local whose type is `PoisonOr _`, `IntW _`, or `FloatW _` and that actually
+    occurs in the goal's target (or a Prop hypothesis). Avoids exponential splitting of unused
+    arguments after a branch or `select` has already eliminated them. -/
 private def findPoisonOrLocal : TacticM (Option Name) := withMainContext do
+  let tgt ← instantiateMVars (← getMainTarget)
+  let mut st := collectFVars {} tgt
   for decl in ← getLCtx do
-    if !decl.isImplementationDetail then
+    if !decl.isImplementationDetail && (← isProp decl.type) then
+      st := collectFVars st (← instantiateMVars decl.type)
+  for decl in ← getLCtx do
+    if !decl.isImplementationDetail && st.fvarSet.contains decl.fvarId then
       let ty ← instantiateMVars decl.type
       if ty.isAppOf ``PoisonOr || ty.isAppOf ``IntW || ty.isAppOf ``FloatW then
         return some decl.userName

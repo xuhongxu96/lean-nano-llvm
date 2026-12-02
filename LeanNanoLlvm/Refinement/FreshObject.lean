@@ -963,14 +963,13 @@ theorem writeObjectBytes.go_mem (off : Nat) (bs : Array MemByte) :
   | i, rem + 1, arr, x, h => by
     simp only [MemoryState.writeObjectBytes.go] at h
     rcases writeObjectBytes.go_mem off bs (i + 1) rem _ x h with h | h | h
-    · split at h
-      · rcases Array.mem_or_eq_of_mem_set h with h | rfl
-        · exact .inl h
-        · simp only [Array.getD_eq_getD_getElem?]
-          cases hx : bs[i]? with
-          | none => exact .inr (.inr rfl)
-          | some y => exact .inr (.inl (Array.mem_of_getElem? hx))
+    · simp only [Array.mem_def] at h ⊢
+      rcases List.mem_or_eq_of_mem_set h with h | rfl
       · exact .inl h
+      · simp only [Array.getD_eq_getD_getElem?]
+        cases hx : bs[i]? with
+        | none => exact .inr (.inr rfl)
+        | some y => exact .inr (.inl (Array.mem_def.mp (Array.mem_of_getElem? hx)))
     · exact .inr (.inl h)
     · exact .inr (.inr h)
 
@@ -1217,23 +1216,18 @@ theorem writeObjectBytes.go_getD (off : Nat) (bs : Array MemByte) :
     rw [if_neg (by omega)]
   | rem + 1, i, arr, k, hk => by
     simp only [MemoryState.writeObjectBytes.go]
-    have hsz : (if h : off + i < arr.size then arr.set (off + i) (bs.getD i MemByte.poison) h else arr).size =
-        arr.size := by split <;> simp
+    have hsz : ({ toList := arr.toList.set (off + i) (bs.getD i MemByte.poison) } : Array MemByte).size =
+        arr.size := by simp
     rw [writeObjectBytes.go_getD off bs rem (i + 1) _ k (by rw [hsz]; exact hk)]
     by_cases hki : k = off + i
     · subst hki
       rw [if_neg (by omega), if_pos (by omega)]
-      rw [dif_pos hk]
-      simp [Array.getD_eq_getD_getElem?]
+      simp [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList, List.getElem?_set_self hk]
     · by_cases hin : off + (i + 1) ≤ k ∧ k < off + (i + 1) + rem
       · rw [if_pos hin, if_pos (by omega)]
       · rw [if_neg hin, if_neg (by omega)]
-        split
-        · simp only [Array.getD_eq_getD_getElem?]
-          have hne : off + i ≠ k := fun h => hki h.symm
-          rw [Array.getElem?_set_ne _ hne]
-          rw [Array.getElem?_eq_getElem hk]; rfl
-        · rfl
+        have hne : off + i ≠ k := fun h => hki h.symm
+        simp only [Array.getD_eq_getD_getElem?, ← Array.getElem?_toList, List.getElem?_set_ne hne]
 
 theorem findExposed_get {mem : MemoryState} (gen : Nat) (known? : Option AllocId) (addr : Nat) :
     ∀ (l : List (AllocId × Nat)) (mo : MemoryObject),

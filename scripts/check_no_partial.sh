@@ -12,7 +12,12 @@ cd "$(dirname "$0")/.."
 mods='(@\[[^]]*\]|private|protected|noncomputable|scoped|local|unsafe|nonrec)'
 pattern="^[[:space:]]*(${mods}[[:space:]]+)*partial[[:space:]]+(def|instance|abbrev|theorem|opaque|example)\\b"
 
-if git ls-files -z -- '*.lean' | xargs -0 grep -nE "$pattern"; then
+files=()
+while IFS= read -r -d '' f; do
+  [[ -f "$f" ]] && files+=("$f")
+done < <(git ls-files -z -c -o --exclude-standard -- '*.lean')
+
+if (( ${#files[@]} > 0 )) && grep -nE "$pattern" "${files[@]}"; then
   echo "Error: 'partial' definitions are not allowed anywhere in the repository." >&2
   exit 1
 fi
