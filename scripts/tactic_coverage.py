@@ -121,9 +121,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Measure Lean 4 tactic branch coverage.")
     ap.add_argument(
         "--suite",
-        choices=["tactic", "all"],
+        choices=["tactic", "refinement", "all"],
         default="tactic",
-        help="Test suite to execute: 'tactic' (Tests/Tactic/*.lean) or 'all' (Tests/**/*.lean).",
+        help="Test suite: 'tactic' (Tests/Tactic/*.lean), 'refinement' (+ Tests/Refinement/*.lean), or 'all'.",
     )
     ap.add_argument(
         "--include-disprove-internals",
@@ -163,6 +163,10 @@ def main() -> None:
 
     if args.suite == "tactic":
         test_files = sorted(ROOT.glob("Tests/Tactic/*.lean"))
+    elif args.suite == "refinement":
+        test_files = sorted(
+            list(ROOT.glob("Tests/Tactic/*.lean")) + list(ROOT.glob("Tests/Refinement/*.lean"))
+        )
     else:
         test_files = sorted(
             p for p in ROOT.glob("Tests/**/*.lean") if p.name != "Tactic.lean"
@@ -213,12 +217,25 @@ def main() -> None:
             )
         print(f"Compiled {len(tactic_files)} instrumented tactic module(s) in {time.monotonic() - t_compile:.1f}s.")
 
-        # 3. Run test suite in parallel against overlay.
+        # 3. Run test suite in parallel against overlay (+ 1 debug-env verification pass).
         t_run = time.monotonic()
         hits: set[int] = set()
         failures: list[tuple[Path, str]] = []
+        debug_env = env.copy()
+        debug_env["LNL_SYMEXEC_DEBUG"] = "1"
+        debug_env["LNL_SYMEXEC_LOG"] = str(overlay / "symexec.log")
+        debug_env["LNL_SYMEXEC_STUCK"] = "1"
+        debug_env["LNL_SYMEXEC_LOST"] = "1"
+        no_fb_env = env.copy()
+        no_fb_env["LNL_SYMEXEC_NO_EXEC"] = "1"
+        no_fb_env["LNL_SYMEXEC_NO_REVEAL"] = "1"
+        no_fb_env["LNL_SYMEXEC_NO_BIT1"] = "1"
+        debug_test = ROOT / "Tests" / "Tactic" / "Symexec.lean"
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             futs = [ex.submit(run_test_file, lean_bin, env, tf) for tf in test_files]
+            if debug_test.exists():
+                futs.append(ex.submit(run_test_file, lean_bin, debug_env, debug_test))
+                futs.append(ex.submit(run_test_file, lean_bin, no_fb_env, debug_test))
             for fut in concurrent.futures.as_completed(futs):
                 tf, file_hits, rc, err_out = fut.result()
                 hits |= file_hits

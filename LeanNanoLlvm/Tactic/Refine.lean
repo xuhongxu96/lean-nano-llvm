@@ -65,7 +65,6 @@ open Lean Meta Elab Tactic
     `==` / `!=` on bit vectors and Bool variables are atoms. -/
 private def isBoolAtom (t : Expr) : MetaM Bool := do
   if !t.hasFVar || t.hasLooseBVars || t.hasMVar then return false
-  if t.isConstOf ``true || t.isConstOf ``false then return false
   if t.isAppOf ``and || t.isAppOf ``or || t.isAppOf ``not || t.isAppOf ``Bool.xor then
     return false
   try return (← whnfR (← inferType t)).isConstOf ``Bool catch _ => return false

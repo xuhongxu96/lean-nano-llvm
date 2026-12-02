@@ -30,7 +30,7 @@ jobs:
             --suite tactic \
             --lcov tactic-coverage.lcov \
             --markdown tactic-coverage.md \
-            --min-coverage 70
+            --min-coverage 75
           cat tactic-coverage.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload tactic coverage report
         uses: actions/upload-artifact@v4

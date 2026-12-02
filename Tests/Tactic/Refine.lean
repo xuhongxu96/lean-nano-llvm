@@ -266,4 +266,10 @@ set_option maxHeartbeats 0 in
 example (x : BitVec 8) : (!(x == 0#8)) = (x != 0#8) := by
   llvm_bool_cases
 
+-- `llvm_refine??` on a multi-atom Bool equality.
+#guard_msgs (drop info) in
+example (x y : BitVec 8) :
+    ((x == 0#8) && (y == 0#8)) = !((x != 0#8) || (y != 0#8)) := by
+  llvm_refine??
+
 end LeanNanoLlvm.Tests.Tactic.Refine

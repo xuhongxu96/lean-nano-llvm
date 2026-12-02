@@ -117,27 +117,6 @@ private def getRefinementDefConsts : TacticM (List Name) := do
           names := nm :: names
   return names
 
-/-- Fuel-bounded destructuring of `hargs` after rewriting with `wellFormedForList_*_iff`. -/
-private def destructArgHyps (fuel idx : Nat) (hargsId : Ident) : TacticM Unit := do
-  match fuel with
-  | 0 => return ()
-  | fuel + 1 =>
-    let argId := mkIdent (Name.mkSimple s!"arg{idx}")
-    let progressed ←
-      try
-        evalStep (← `(tactic|
-          rcases $hargsId:ident with ⟨_, _, h_eq_args, ⟨$argId:ident, h_eq_val⟩, $hargsId:ident⟩;
-          subst h_eq_val; subst h_eq_args))
-        pure true
-      catch _ =>
-        try
-          evalStep (← `(tactic| subst $hargsId:ident))
-          pure false
-        catch _ =>
-          pure false
-    if progressed then
-      destructArgHyps fuel (idx + 1) hargsId
-
 /-- Unpack the argument hypothesis after the `wellFormedFor*_iff` rewrites: `∃` become variables
 (the values of scalars and vector lanes, in order, are named `arg0`, `arg1`, ...), `∧` are split,
 and equations of a variable are substituted. `fuel` bounds the nesting depth of the hypothesis
@@ -1352,6 +1331,7 @@ private def stepByExec (which : String) : TacticM Bool := do
       let g ← getMainGoal
       let gs ← g.withContext do
         let ty ← instantiateMVars (← g.getType)
+        unless ty.getAppNumArgs > 1 do throwError "stepByExec: expected Config.IsRefinedBy"
         let cX := ty.getArg! 1
         let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
         let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]
@@ -1381,6 +1361,7 @@ private def stepByExec (which : String) : TacticM Bool := do
       let g ← getMainGoal
       let gs ← g.withContext do
         let ty ← instantiateMVars (← g.getType)
+        unless ty.getAppNumArgs > 2 do throwError "stepByExec: expected Config.IsRefinedBy"
         let cX := ty.getArg! 1
         let cY := ty.getArg! 2
         let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
@@ -1426,6 +1407,7 @@ private def stepByExec (which : String) : TacticM Bool := do
       let g ← getMainGoal
       let gs ← g.withContext do
         let ty ← instantiateMVars (← g.getType)
+        unless ty.getAppNumArgs > 1 do throwError "stepByExec: expected Config.Avoids"
         let cX := ty.getArg! 1
         let dflt ← mkAppOptM ``Inhabited.default #[some (mkConst ``LeanNanoLlvm.OracleState), none]
         let ex ← mkAppM `LeanNanoLlvm.Semantics.execStep #[dflt, cX]

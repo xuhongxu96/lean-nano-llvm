@@ -225,10 +225,22 @@ example (p : PoisonOr Pointer) :
       (.ptr 0 p) := by
   llvm_bv
 
-example (x : PoisonOr (BitVec 8)) :
+example (x y : PoisonOr (BitVec 8)) :
     RegisterValue.IsRefinedBy .id
-      (.bv 8 (if true then x else .poison))
-      (.bv 8 x) := by
+      (.bv 8 (Semantics.and x y))
+      (.bv 8 (do let a ← x; let b ← y; pure (a &&& b))) := by
   llvm_bv
+
+/-- `reduceGoal`: `byCases` where one branch closes immediately in `simp only [h, ↓reduceIte]`
+(L248) and another closes immediately in `poisonSimp` (L250). -/
+example (c : Bool) (f : BitVec 8 → PoisonOr (BitVec 8)) :
+    if c then True else PoisonOr.IsRefinedBy (f 1#8) (f 1#8) := by
+  llvm_bv
+  cases f 1#8 using PoisonOr.casesOn' <;> llvm_simp
+
+example (c : Bool) (f : BitVec 8 → PoisonOr (BitVec 8)) :
+    if c then PoisonOr.IsRefinedBy .poison (f 1#8) else PoisonOr.IsRefinedBy (f 2#8) (f 2#8) := by
+  llvm_bv
+  cases f 2#8 using PoisonOr.casesOn' <;> llvm_simp
 
 end LeanNanoLlvm.Tests.Tactic.PoisonElim

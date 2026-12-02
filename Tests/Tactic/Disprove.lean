@@ -344,4 +344,40 @@ example : ¬ ([llvm-definition|
     ]) := by
   llvm_disprove []
 
+/-- Nondeterministic `freeze` + `condBr` on source exercises `stepAvoids` `trySplitBranchValue`. -/
+example : ¬ ([llvm-definition|
+      define i8 @f() {
+      entry:
+        %c = freeze i1 poison
+        br i1 %c, label %a, label %b
+      a:
+        ret i8 1
+      b:
+        ret i8 2
+      }
+    ] ⊒ [llvm-definition|
+      define i8 @f() {
+      entry:
+        ret i8 0
+      }
+    ]) := by
+  llvm_disprove []
+
+/-- Nondeterministic `freeze` + `ptrtoint` on source exercises `stepAvoids` `stepByExec "avoid"`. -/
+example : ¬ ([llvm-definition|
+      define i8 @f(ptr %p) {
+      entry:
+        %x = freeze i8 poison
+        %q = ptrtoint ptr %p to i64
+        %r = or i8 %x, 1
+        ret i8 %r
+      }
+    ] ⊒ [llvm-definition|
+      define i8 @f(ptr %p) {
+      entry:
+        ret i8 0
+      }
+    ]) := by
+  llvm_disprove [.ptr 0 (.value (Pointer.null AST.DataLayout.default64LE 0))]
+
 end LeanNanoLlvm.Tests.Tactic.Disprove
