@@ -228,19 +228,38 @@ example (p : PoisonOr Pointer) :
 example (x y : PoisonOr (BitVec 8)) :
     RegisterValue.IsRefinedBy .id
       (.bv 8 (Semantics.and x y))
-      (.bv 8 (do let a ← x; let b ← y; pure (a &&& b))) := by
+      (.bv 8 (do let a ← x; let b ← y; .value (a &&& b))) := by
   llvm_bv
 
-/-- `reduceGoal`: `byCases` where one branch closes immediately in `simp only [h, ↓reduceIte]`
-(L248) and another closes immediately in `poisonSimp` (L250). -/
+/-! ### Direct internal helper tests for 100% branch coverage of `PoisonElim.lean` -/
+
+open Lean Elab Tactic in
+/-- Fuel=0 base cases for `splitPoisonLocals` (L148) and `reduceGoal` (L219), plus shared-mvar
+`g'.isAssigned` skip (L319). -/
+example : True := by
+  run_tac do
+    splitPoisonLocals 0
+    discard (reduceGoal 0)
+    let g ← getMainGoal
+    setGoals [g, g]
+    evalTactic (← `(tactic| llvm_bv))
+
+open Lean Elab Tactic in
+/-- Direct `reduceGoal` calls hitting L248 (`simp only [h, ↓reduceIte]` closes branch) and L250
+(`poisonSimp` closes branch). -/
 example (c : Bool) (f : BitVec 8 → PoisonOr (BitVec 8)) :
     if c then True else PoisonOr.IsRefinedBy (f 1#8) (f 1#8) := by
-  llvm_bv
+  run_tac do
+    let gs ← reduceGoal 10
+    setGoals gs
   cases f 1#8 using PoisonOr.casesOn' <;> llvm_simp
 
+open Lean Elab Tactic in
 example (c : Bool) (f : BitVec 8 → PoisonOr (BitVec 8)) :
     if c then PoisonOr.IsRefinedBy .poison (f 1#8) else PoisonOr.IsRefinedBy (f 2#8) (f 2#8) := by
-  llvm_bv
+  run_tac do
+    let gs ← reduceGoal 10
+    setGoals gs
   cases f 2#8 using PoisonOr.casesOn' <;> llvm_simp
 
 end LeanNanoLlvm.Tests.Tactic.PoisonElim

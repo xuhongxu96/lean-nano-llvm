@@ -231,11 +231,18 @@ def main() -> None:
         no_fb_env["LNL_SYMEXEC_NO_REVEAL"] = "1"
         no_fb_env["LNL_SYMEXEC_NO_BIT1"] = "1"
         debug_test = ROOT / "Tests" / "Tactic" / "Symexec.lean"
+        internals_tests = [
+            ROOT / "Tests" / "Tactic" / "SymexecInternals.lean",
+            ROOT / "Tests" / "Tactic" / "SymexecDispatch.lean",
+        ]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             futs = [ex.submit(run_test_file, lean_bin, env, tf) for tf in test_files]
             if debug_test.exists():
                 futs.append(ex.submit(run_test_file, lean_bin, debug_env, debug_test))
                 futs.append(ex.submit(run_test_file, lean_bin, no_fb_env, debug_test))
+            for itf in internals_tests:
+                if itf.exists():
+                    futs.append(ex.submit(run_test_file, lean_bin, debug_env, itf))
             for fut in concurrent.futures.as_completed(futs):
                 tf, file_hits, rc, err_out = fut.result()
                 hits |= file_hits

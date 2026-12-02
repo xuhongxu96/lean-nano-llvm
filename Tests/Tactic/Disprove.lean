@@ -380,4 +380,23 @@ example : ¬ ([llvm-definition|
     ]) := by
   llvm_disprove [.ptr 0 (.value (Pointer.null AST.DataLayout.default64LE 0))]
 
+/-! ### Direct internal helper tests for 100% branch coverage of `Disprove.lean` -/
+
+#guard formatRegisterValue (.float .float .poison) == "float poison"
+#guard (formatRegisterValue (.float .float (.value ⟨0#32⟩))).startsWith "float bits("
+#guard formatRegisterValue .void == "<value>"
+
+open Lean Elab Tactic in
+/-- Unrecognized `disproveWitnessOpt` syntax hits `throwUnsupportedSyntax`. -/
+example : True := by
+  run_tac do
+    let badOpt : TSyntax `disproveWitnessOpt := ⟨Syntax.node .none `disproveWitnessOpt #[]⟩
+    let stx ← `(tactic| llvm_disprove [] $badOpt:disproveWitnessOpt)
+    try
+      evalTactic stx
+      throwError "expected throwUnsupportedSyntax"
+    catch _ =>
+      pure ()
+  trivial
+
 end LeanNanoLlvm.Tests.Tactic.Disprove

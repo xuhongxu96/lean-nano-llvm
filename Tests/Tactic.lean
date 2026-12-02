@@ -4,6 +4,8 @@ import Tests.Tactic.SymexecExtra
 import Tests.Tactic.SymexecExt
 import Tests.Tactic.SymexecCoverage
 import Tests.Tactic.SymexecEdge
+import Tests.Tactic.SymexecInternals
+import Tests.Tactic.SymexecDispatch
 import Tests.Tactic.PoisonElim
 import Tests.Tactic.Refine
 import Tests.Tactic.Disprove

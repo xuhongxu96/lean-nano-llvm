@@ -272,4 +272,76 @@ example (x y : BitVec 8) :
     ((x == 0#8) && (y == 0#8)) = !((x != 0#8) || (y != 0#8)) := by
   llvm_refine??
 
+/-! ### Direct internal helper tests for 100% branch coverage of `Refine.lean` -/
+
+#guard ((renderGoal {} {} 0 `g 0 "").run #[]).1 == #["sorry"]
+
+#guard
+  let m : Std.HashMap Lean.Name (Array StepRecord) :=
+    ({} : Std.HashMap Lean.Name (Array StepRecord))
+      |>.insert `root #[{ goal := `root, outs := [`a, `b], text := "split" }]
+      |>.insert `a #[{ goal := `a, outs := [], text := "" }]
+      |>.insert `b #[{ goal := `b, outs := [], text := "rfl" }]
+  ((renderGoal m {} 10 `root 0 "").run #[]).1 == #["split", "· skip", "· rfl"]
+
+open Lean Elab Tactic Meta in
+/-- Direct unit tests for `isBoolAtom` catch (L70), `closeViaAuxLemma` mvar & kernel-rejection
+guards (L158, L163), `runRefine` shared-mvar skip (L243), and `takeStepRecords` malformed entry
+(L293). -/
+example : True := by
+  run_tac do
+    -- `isBoolAtom` catch branch on unknown fvar
+    let ok ← isBoolAtom (.fvar ⟨`nonexistent_fvar⟩)
+    unless !ok do throwError "expected false"
+    -- `closeViaAuxLemma` unassigned mvar guard
+    let g ← getMainGoal
+    let m ← mkFreshExprMVar none
+    try
+      closeViaAuxLemma g m
+      throwError "expected mvar error"
+    catch _ => pure ()
+    -- `checkNoNewErrors` throws when a new error was logged (restore message log to stay quiet)
+    let logBefore ← Core.getMessageLog
+    let n0 := logBefore.toList.filter (·.severity == .error) |>.length
+    logError "synthetic kernel error"
+    try
+      checkNoNewErrors n0 "synthetic check"
+      Core.setMessageLog logBefore
+      throwError "expected checkNoNewErrors to throw"
+    catch _ =>
+      Core.setMessageLog logBefore
+    -- `closeViaAuxLemma` rejects a mistyped proof
+    try
+      closeViaAuxLemma g (mkConst ``Nat.zero)
+      throwError "expected kernel rejection"
+    catch _ =>
+      Core.setMessageLog logBefore
+    -- `takeStepRecords` ignores malformed `scriptTag` messages
+    logInfo (MessageData.tagged scriptTag "malformed_no_sep")
+    let recs ← takeStepRecords
+    unless recs.isEmpty do throwError "expected empty recs"
+    -- `runRefine` skips an already-assigned shared mvar
+    let a ← mkFreshExprMVar (mkApp (mkConst ``BitVec) (mkNatLit 8))
+    let _ := a
+    withLocalDeclD `a (mkApp (mkConst ``BitVec) (mkNatLit 8)) fun fa =>
+    withLocalDeclD `b (mkApp (mkConst ``BitVec) (mkNatLit 8)) fun fb => do
+      let eqTy ← mkEq (← mkAppM ``HAdd.hAdd #[fa, fb]) (← mkAppM ``HAdd.hAdd #[fb, fa])
+      let g1 ← mkFreshExprMVar eqTy
+      setGoals [g1.mvarId!, g1.mvarId!]
+      evalTactic (← `(tactic| llvm_refine))
+    setGoals [g]
+  trivial
+
+-- `llvm_refine??` with an unreachable pre-recorded step (L357) and error catch (L340).
+#guard_msgs (drop info) in
+example : True := by
+  run_tac do
+    Lean.logInfo (Lean.MessageData.tagged scriptTag "orphan\x1f\x1fskip")
+  llvm_refine??
+
+example : True := by
+  fail_if_success
+    have : ∀ x y : AST.Definition, x ⊒ y := by intro x y; llvm_refine??
+  trivial
+
 end LeanNanoLlvm.Tests.Tactic.Refine

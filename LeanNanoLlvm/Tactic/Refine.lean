@@ -63,7 +63,7 @@ open Lean Meta Elab Tactic
 /-- Is `t` a Bool atom: a non-literal `Bool` term over free variables that is not itself built
     from the Bool connectives (`&&`, `||`, `!`, `xor`)? Comparisons, `decide p`, overflow flags,
     `==` / `!=` on bit vectors and Bool variables are atoms. -/
-private def isBoolAtom (t : Expr) : MetaM Bool := do
+def isBoolAtom (t : Expr) : MetaM Bool := do
   if !t.hasFVar || t.hasLooseBVars || t.hasMVar then return false
   if t.isAppOf ``and || t.isAppOf ``or || t.isAppOf ``not || t.isAppOf ``Bool.xor then
     return false
@@ -148,19 +148,23 @@ elab "llvm_bool_cases" : tactic => do
 private def errorCount : CoreM Nat :=
   return (← Core.getMessageLog).toList.filter (·.severity == .error) |>.length
 
+/-- Throw `msg` if any new error was logged since `nMsgs`. -/
+def checkNoNewErrors (nMsgs : Nat) (msg : String) : CoreM Unit := do
+  if (← errorCount) != nMsgs then
+    throwError "{msg}"
+
 /-- Close `g` with the proof `pf` through an auxiliary lemma that the kernel checks right away.
     Closers such as `bv_omega` can build terms that elaborate but that the kernel then rejects
     (e.g. `deep recursion` on large literals). Checking each leaf here turns that into an
     ordinary, catchable failure instead of an error once the whole theorem is checked. -/
-private def closeViaAuxLemma (g : MVarId) (pf : Expr) : TacticM Unit := g.withContext do
+def closeViaAuxLemma (g : MVarId) (pf : Expr) : TacticM Unit := g.withContext do
   let pf ← instantiateMVars pf
   let ty ← instantiateMVars (← g.getType)
   if pf.hasMVar || ty.hasMVar then throwError "closeViaAuxLemma: unassigned metavariables"
   let nMsgs := (← errorCount)
   let e ← withOptions (fun o => o.setBool `Elab.async false) (mkAuxTheorem ty pf (zetaDelta := true))
   -- A synchronous kernel failure is logged (and the lemma added as an axiom), not thrown.
-  if (← errorCount) != nMsgs then
-    throwError "closeViaAuxLemma: the kernel rejected the proof"
+  checkNoNewErrors nMsgs "closeViaAuxLemma: the kernel rejected the proof"
   g.assign e
 
 /-- The closers `llvm_refine` tries on each leaf, in order (see the module documentation). They
@@ -219,8 +223,7 @@ private def tryClosers : TacticM (Option String) := do
       -- (e.g. `deep recursion` in an `omega` auxiliary lemma) is reported here, not later.
       withOptions (fun o => o.setBool `Elab.async false) <|
         evalTactic (← `(tactic| llvm_guard ($c:tactic; done)))
-      if (← errorCount) != nMsgs then
-        throwError "tryClosers: a closer logged an error (e.g. from the kernel)"
+      checkNoNewErrors nMsgs "tryClosers: a closer logged an error (e.g. from the kernel)"
       -- For `llvm_refine??`: `llvm_bool_cases` records its own steps on `g2`; record any other
       -- closer as one step. `g` itself is replaced by `g2` without a visible step.
       if src != "llvm_bool_cases" then recordStep g2.mvarId! [] src
@@ -274,13 +277,13 @@ elab tk:"llvm_refine?" : tactic => do
     (origSpan? := some (← getRef)) (header := header)
 
 /-- One recorded step (see `recordStep`): `text` turned goal `goal` into the goals `outs`. -/
-private structure StepRecord where
+structure StepRecord where
   goal : Name
   outs : List Name
   text : String
 
 /-- Remove the step records from the message log and return them, in order. -/
-private def takeStepRecords : CoreM (Array StepRecord) := do
+def takeStepRecords : CoreM (Array StepRecord) := do
   let log ← Core.getMessageLog
   let isRec (m : Message) := m.data.hasTag (· == scriptTag)
   let mut recs := #[]
@@ -302,7 +305,7 @@ private def indentText (text ind : String) : String :=
 /-- Render the script for goal `g`, starting at its `i`-th record, at indentation `ind`.
     A goal with no further records is a leaf left open, rendered as `sorry`. `seen` collects the
     goals rendered, so that unreachable records can be reported. -/
-private def renderGoal (m : Std.HashMap Name (Array StepRecord)) (skip : NameSet) :
+def renderGoal (m : Std.HashMap Name (Array StepRecord)) (skip : NameSet) :
     Nat → Name → Nat → String → StateM (Array Name) (Array String)
   | 0, _, _, ind => return #[ind ++ "sorry"]
   | fuel + 1, g, i, ind => do

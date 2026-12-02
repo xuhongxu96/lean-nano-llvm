@@ -251,4 +251,10 @@ example : emptyEnv.cfg.extCalls = true := by
   llvm_norm_env
   rfl
 
+example : True := by
+  run_tac do
+    discard <| LeanNanoLlvm.Refinement.revealConfigArg 1
+    discard <| LeanNanoLlvm.Refinement.stepByExec "left"
+  trivial
+
 end LeanNanoLlvm.Tests.Tactic.Symexec

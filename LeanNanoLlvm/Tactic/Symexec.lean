@@ -92,9 +92,46 @@ def evalStep (stx : Syntax) (display? : Option String := none) : TacticM Unit :=
     let outs := (← getGoals).filter (!rest.contains ·)
     recordStep g outs (← match display? with | some d => pure d | none => showTactic stx)
 
+/-- Run `act`, restoring tactic state and returning `false` if it throws. -/
+def tryStep (act : TacticM Unit) : TacticM Bool := do
+  let s ← saveState
+  try act; return true
+  catch _ => restoreState s; return false
+
+/-- Append a timestamped diagnostic line to `$LNL_SYMEXEC_LOG` when that env var is set. -/
+def symexecLog (mkMsg : Unit → TacticM String) : TacticM Unit := do
+  if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
+    let h ← IO.FS.Handle.mk f .append
+    h.putStrLn s!"{← IO.monoMsNow} {← mkMsg ()}"
+    h.flush
+
+/-- Print a diagnostic line to stderr when `$LNL_SYMEXEC_DEBUG` is set. -/
+def symexecDebug (mkMsg : Unit → TacticM String) : TacticM Unit := do
+  if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
+    IO.eprintln (← mkMsg ())
+
+/-- Require at least `n` open goals, throwing `msg` otherwise. -/
+def expectGoalsAtLeast (n : Nat) (msg : String) : TacticM (List MVarId) := do
+  let gs ← getGoals
+  if gs.length < n then throwError "{msg}"
+  return gs
+
+/-- Run `tac` on the main goal, returning `true` if it closed or changed the target, and restoring
+    tactic state on error. -/
+def trySimpProgress (tac : TacticM Unit) : TacticM Bool := do
+  let s ← saveState
+  let before ← instantiateMVars (← getMainTarget)
+  try
+    tac
+    if (← getGoals).isEmpty then return true
+    return (← instantiateMVars (← getMainTarget)) != before
+  catch _ =>
+    restoreState s
+    return false
+
 /-- Extract head definition names of `x` and `y` in `Definition.IsRefinedBy*` (when they are
     user-defined constants rather than raw `AST.Definition.mk` constructors). -/
-private def getRefinementDefConsts : TacticM (List Name) := do
+def getRefinementDefConsts : TacticM (List Name) := do
   let goal ← instantiateMVars (← getMainTarget)
   let fn := goal.getAppFn
   let args := goal.getAppArgs
@@ -121,18 +158,14 @@ private def getRefinementDefConsts : TacticM (List Name) := do
 (the values of scalars and vector lanes, in order, are named `arg0`, `arg1`, ...), `∧` are split,
 and equations of a variable are substituted. `fuel` bounds the nesting depth of the hypothesis
 (about three levels per scalar or lane: `∃`, `∧`, `=`). -/
-private def destructArgs : Nat → FVarId → IO.Ref Nat → TacticM Unit
+def destructArgs : Nat → FVarId → IO.Ref Nat → TacticM Unit
   | 0, _, _ => throwError "llvm_intro: argument hypothesis nested deeper than the bound"
   | fuel + 1, h, idx => do
     let g ← getMainGoal
     let ty ← g.withContext do whnfR (← instantiateMVars (← h.getType))
     if ty.isAppOfArity ``Exists 2 then
-      let body := ty.appArg!
-      let isVal ← g.withContext do
-        let bty ← whnfR (← inferType body)
-        match bty with
-        | .forallE _ d _ _ => pure (d.isAppOf ``PoisonOr || d.isAppOf ``FloatW || d.isAppOf ``IntW)
-        | _ => pure false
+      let d := ty.appFn!.appArg!
+      let isVal := d.isAppOf ``PoisonOr || d.isAppOf ``FloatW || d.isAppOf ``IntW
       let nm ← if isVal then do
           let k ← idx.get; idx.set (k + 1); pure (Name.mkSimple s!"arg{k}")
         else pure (← g.withContext (return (← getLCtx).getUnusedName `v_arg))
@@ -158,10 +191,10 @@ private def destructArgs : Nat → FVarId → IO.Ref Nat → TacticM Unit
         if let some f := f then destructArgs fuel f idx
     else if ty.isAppOfArity ``Eq 3 then
       let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-      try evalStep (← `(tactic| subst $hOld:ident)) catch _ => pure ()
+      discard <| tryStep (evalStep (← `(tactic| subst $hOld:ident)))
     else if ty.isConstOf ``True then
       let hOld := mkIdent (← g.withContext (return (← h.getDecl).userName))
-      try evalStep (← `(tactic| clear $hOld:ident)) catch _ => pure ()
+      discard <| tryStep (evalStep (← `(tactic| clear $hOld:ident)))
 
 /-- `llvm_intro` unpacks `Definition.IsRefinedBy*`, discharges `SignatureCompatible` via `rfl`,
     introduces `initMem`, `args`, `ext` and the hypotheses (`hwfMem`, `hargs`, `hmono`: the
@@ -186,7 +219,7 @@ elab "llvm_intro" : tactic => do
       $hptrwId:ident $hidsId:ident))
   for nm in defNames do
     let id := mkIdent nm
-    try evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)) catch _ => pure ()
+    discard <| tryStep (evalStep (← `(tactic| dsimp only [$id:ident] at $hargsId:ident ⊢)))
   evalStep (← `(tactic|
     simp only [Semantics.Definition.ArgValuesWellFormed,
       AST.LlvmType.atVScale, AST.LlvmType.atVScaleList, AST.LlvmRetType.atVScale,
@@ -220,15 +253,23 @@ elab "llvm_intro" : tactic => do
       Bool.not_true, Bool.not_false, beq_self_eq_true]))
 
 /-- Classification of the next action for a `Config` expression (O(1) AST head inspection). -/
-private inductive NextAction
+inductive NextAction
   | ub
   | halted
   | instr (headConst : Name)
   | term (headConst : Name)
   | unknown
 
+/-- Human-readable description of a `NextAction` for diagnostic logs. -/
+def nextActionDesc : NextAction → String
+  | .ub => "ub"
+  | .halted => "halted"
+  | .instr n => s!"instr {n.componentsRev.headD .anonymous}"
+  | .term n => s!"term {n.componentsRev.headD .anonymous}"
+  | .unknown => "unknown"
+
 /-- Inspect a `Config` expression without triggering expensive `simp` calls. -/
-private def inspectConfig (c : Expr) : MetaM NextAction := do
+def inspectConfig (c : Expr) : MetaM NextAction := do
   withTransparency .reducible do
     let c ← whnf c
     if c.isAppOf ``Config.ub then return .ub
@@ -272,7 +313,7 @@ private def solveFindBlock : TacticM Unit := do
     evalStep (← `(tactic| (simp only [AST.Definition.findBlock?, List.find?, ↓reduceIte]; rfl)))
 
 /-- Close a goal of the form `∀ res, EvalPhis ... phis res ↔ res = .ok (?ups, mem)`. -/
-private def solveEvalPhis (fuel : Nat) : TacticM Unit := do
+def solveEvalPhis (fuel : Nat) : TacticM Unit := do
   match fuel with
   | 0 => throwError "solveEvalPhis: fuel exhausted"
   | fuel + 1 =>
@@ -304,13 +345,11 @@ private def getAfterStepSimpData : MetaM AfterStepSimpData := do
     let info ← getConstInfo n
     if (← isProp info.type) then
       thms.addConst n
-    else if let some eqns ← getEqnsFor? n then
+    else
       let mut t := thms
-      for eq in eqns do
+      for eq in (← getEqnsFor? n).getD #[] do
         t ← t.addConst eq
       return t.addDeclToUnfoldCore n
-    else
-      thms.addDeclToUnfold n
   let mut preThms : SimpTheorems := {}
   for n in #[``eq_self, ``iff_self, ``liftBinaryPure_bv, ``evalIntBinaryScalarPure,
       ``evalDivRemUB_ite_poison] do
@@ -373,12 +412,11 @@ elab "llvm_simp_after_step" : tactic => do
 /-- Definitional normalization of the goal: projections of structure literals
 (`{ frames := ..., dataLayout := dl }.dataLayout` ↦ `dl`) and `match`es on constructors, also
 where `simp` cannot rewrite (a dependent position: a `getelementptr` index's width, ...). -/
-private def normalizeProjMatch : TacticM Unit := do
+def normalizeProjMatch : TacticM Unit := do
   let g ← getMainGoal
   g.withContext do
     let ty ← instantiateMVars (← g.getType)
     let ty' ← Lean.Meta.transform ty (post := fun e => do
-      if e.hasLooseBVars then return .continue
       if let some e' ← Lean.Meta.reduceProj? e.getAppFn then
         return .visit (mkAppN e' e.getAppArgs)
       if let some fn := e.getAppFn.constName? then
@@ -391,24 +429,21 @@ private def normalizeProjMatch : TacticM Unit := do
             if let some e' ← withTransparency .default <| unfoldDefinition? e then
               if let some e'' ← Lean.Meta.reduceProj? e'.getAppFn then
                 return .visit (mkAppN e'' e'.getAppArgs)
-        if Lean.Meta.isMatcherCore (← getEnv) fn then
+        if let some info ← getMatcherInfo? fn then
           -- the discriminants evaluated (default transparency: `scalarType ty`, ...) first
-          let e ← match ← getMatcherInfo? fn with
-            | some info =>
-              let args := e.getAppArgs
-              let mut args' := args
-              for i in [info.getFirstDiscrPos : info.getFirstDiscrPos + info.numDiscrs] do
-                if h : i < args'.size then
-                  let d := args'[i]
-                  unless d.hasLooseBVars do
-                    let d' ← withTransparency .default <| whnf d
-                    let env ← getEnv
-                    let isCtor := (d'.getAppFn.constName?.any fun n =>
-                        (env.find? n).any (·.isCtor))
-                    if isCtor then
-                      args' := args'.set i d'
-              pure (mkAppN e.getAppFn args')
-            | none => pure e
+          let args := e.getAppArgs
+          let mut args' := args
+          for i in [info.getFirstDiscrPos : info.getFirstDiscrPos + info.numDiscrs] do
+            if h : i < args'.size then
+              let d := args'[i]
+              unless d.hasLooseBVars do
+                let d' ← withTransparency .default <| whnf d
+                let env ← getEnv
+                let isCtor := (d'.getAppFn.constName?.any fun n =>
+                    (env.find? n).any (·.isCtor))
+                if isCtor then
+                  args' := args'.set i d'
+          let e := mkAppN e.getAppFn args'
           match ← Lean.Meta.reduceMatcher? e with
           | ReduceMatcherResult.reduced e' => return .visit e'
           | _ => pure ()
@@ -460,149 +495,103 @@ private def normNoCaptureGoal : TacticM Unit := do
 elab "llvm_norm_nocapture" : tactic => normNoCaptureGoal
 
 /-- Simplify a `Config.IsRefinedBy` goal immediately after taking a symbolic step. -/
-private def simpAfterStep : TacticM Unit := do
-  try normNoCaptureGoal catch _ => pure ()
+def simpAfterStep : TacticM Unit := do
+  discard <| tryStep normNoCaptureGoal
   try normalizeProjMatch catch e =>
-    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-      let h ← IO.FS.Handle.mk f .append
-      h.putStrLn s!"{← IO.monoMsNow}   normalizeProjMatch failed: {(← e.toMessageData.toString).take 300}"
-      h.flush
+    symexecLog fun _ => do return s!"  normalizeProjMatch failed: {(← e.toMessageData.toString).take 300}"
   -- `match`es on values that became constructors (after a split) and projections of literal
   -- structures (`{ frames := ..., dataLayout := dl }.dataLayout`), definitionally
-  try evalStep (← `(tactic| dsimp only)) catch _ => pure ()
+  discard <| tryStep (evalStep (← `(tactic| dsimp only)))
   try evalStep (← `(tactic| llvm_simp_after_step))
   catch e =>
-    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-      let h ← IO.FS.Handle.mk f .append
-      h.putStrLn s!"{← IO.monoMsNow}   simpAfterStep failed: {(← e.toMessageData.toString).take 300}"
-      h.flush
+    symexecLog fun _ => do return s!"  simpAfterStep failed: {(← e.toMessageData.toString).take 300}"
 
 /-- Step the source (`cX`) side based on its O(1)-inspected `NextAction`. -/
-private def stepSourceAction (act : NextAction) : TacticM Bool := do
+def stepSourceAction (act : NextAction) : TacticM Bool := do
   match act with
   | .ub =>
-    try evalStep (← `(tactic| exact Config.IsRefinedBy.of_ub_left)); return true
-    catch _ => return false
+    tryStep (evalStep (← `(tactic| exact Config.IsRefinedBy.of_ub_left)))
   | .instr nm =>
     if nm == ``AST.Instruction.intBinaryOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.intBinaryOp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.icmp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.icmp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.select then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.select_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) (by llvm_step; rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.conversionOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.conversionOp_leaf_iff rfl rfl (by llvm_step; rfl) (fun _ => rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.floatUnaryOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.floatUnaryOp_leaf_iff rfl rfl (by llvm_step; rfl)
               (fun o => evalFloatUnaryExec_fneg_no_nsz _ rfl _ (by decide) _ o) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.freeze then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.freeze_bv_val rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else return false
   | .term nm =>
     if nm == ``AST.Terminator.unreachable then
-      let s ← saveState
-      try evalStep (← `(tactic| exact Config.IsRefinedBy.of_unreachable_left rfl rfl rfl)); return true
-      catch _ => restoreState s; return false
+      tryStep (evalStep (← `(tactic| exact Config.IsRefinedBy.of_unreachable_left rfl rfl rfl)))
     else if nm == ``AST.Terminator.ret then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.ret_top_leaf_iff rfl rfl rfl rfl (by llvm_step; rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Terminator.retVoid then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine Config.IsRefinedBy.of_step_left
             ((Step.retVoid_top_iff rfl rfl rfl rfl none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Terminator.br then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.br_det rfl rfl rfl))
         solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ => restoreState s; return false
+        solveEvalPhis 16; simpAfterStep
     else if nm == ``AST.Terminator.condBr then
-      let s ← saveState
-      let isPoison ←
-        try
-          evalStep (← `(tactic|
-            apply Config.IsRefinedBy.of_canAbort;
-            apply Step.condBr_poison_canAbort rfl rfl rfl;
-            (try llvm_step); (try rfl); done))
-          pure true
-        catch _ =>
-          restoreState s
-          pure false
-      if isPoison then return true
-      let s2 ← saveState
-      try
+      if ← tryStep (evalStep (← `(tactic|
+          apply Config.IsRefinedBy.of_canAbort;
+          apply Step.condBr_poison_canAbort rfl rfl rfl;
+          (try llvm_step); (try rfl); done))) then
+        return true
+      tryStep do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.condBr_val_det rfl rfl rfl))
         evalStep (← `(tactic| (llvm_step; rfl)))
         solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ =>
-        restoreState s2
-        return false
+        solveEvalPhis 16; simpAfterStep
     else if nm == ``AST.Terminator.switch then
-      let s ← saveState
-      let isPoison ←
-        try
-          evalStep (← `(tactic|
-            apply Config.IsRefinedBy.of_canAbort;
-            apply Step.switch_poison_canAbort rfl rfl rfl;
-            (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done))
-          pure true
-        catch _ =>
-          restoreState s
-          pure false
-      if isPoison then return true
-      let s2 ← saveState
-      try
+      if ← tryStep (evalStep (← `(tactic|
+          apply Config.IsRefinedBy.of_canAbort;
+          apply Step.switch_poison_canAbort rfl rfl rfl;
+          (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done))) then
+        return true
+      tryStep do
         evalStep (← `(tactic| apply Config.IsRefinedBy.of_step_left))
         evalStep (← `(tactic| apply Step.switch_val_det rfl rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
@@ -617,10 +606,7 @@ private def stepSourceAction (act : NextAction) : TacticM Bool := do
         evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat,
           bitvec_ofInt_negSucc, beq_iff_eq, $[$hswT:term],*]; rfl)))
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ =>
-        restoreState s2
-        return false
+        solveEvalPhis 16; simpAfterStep
     else return false
   | _ => return false
 
@@ -636,99 +622,78 @@ structure ForallSide where
 
 /-- Step the target (`cY`) side (or, with `side`, the configuration of an `Avoids` goal) based on
 its O(1)-inspected `NextAction`. -/
-private def stepTargetAction (act : NextAction) (side : ForallSide := {}) : TacticM Bool := do
+def stepTargetAction (act : NextAction) (side : ForallSide := {}) : TacticM Bool := do
   let det := mkIdent side.detStep
   match act with
   | .instr nm =>
     if nm == ``AST.Instruction.intBinaryOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.intBinaryOp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.icmp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.icmp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.select then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.select_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.conversionOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.conversionOp_leaf_iff rfl rfl (by llvm_step; rfl) (fun _ => rfl)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.floatUnaryOp then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.floatUnaryOp_leaf_iff rfl rfl (by llvm_step; rfl)
               (fun o => evalFloatUnaryExec_fneg_no_nsz _ rfl _ (by decide) _ o)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Instruction.freeze then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.freeze_bv_val_iff rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else return false
   | .term nm =>
     if nm == ``AST.Terminator.ret then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.ret_top_leaf_iff rfl rfl rfl rfl (by llvm_step; rfl)) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Terminator.retVoid then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic|
           refine $det:ident
             (Step.retVoid_top_iff rfl rfl rfl rfl) ?_))
-        simpAfterStep; return true
-      catch _ => restoreState s; return false
+        simpAfterStep
     else if nm == ``AST.Terminator.br then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.br_det_iff rfl rfl rfl))
         solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ => restoreState s; return false
+        solveEvalPhis 16; simpAfterStep
     else if nm == ``AST.Terminator.condBr then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.condBr_val_det_iff rfl rfl rfl))
         evalStep (← `(tactic| ((try llvm_step); rfl)))
         solveFindBlock
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ => restoreState s; return false
+        solveEvalPhis 16; simpAfterStep
     else if nm == ``AST.Terminator.switch then
-      let s ← saveState
-      try
+      tryStep do
         evalStep (← `(tactic| apply $det:ident))
         evalStep (← `(tactic| apply Step.switch_val_det_iff rfl rfl rfl))
         focus (evalStep (← `(tactic| (try simp [simp_step, -RegisterValue.bv.injEq]); (try rfl); done)))
@@ -743,13 +708,12 @@ private def stepTargetAction (act : NextAction) (side : ForallSide := {}) : Tact
         evalStep (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat,
           bitvec_ofInt_negSucc, beq_iff_eq, $[$hswT:term],*]; rfl)))
         evalStep (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveEvalPhis 16; simpAfterStep; return true
-      catch _ => restoreState s; return false
+        solveEvalPhis 16; simpAfterStep
     else return false
   | _ => return false
 
 /-- Try to finish a halted-vs-halted goal. -/
-private def tryFinishHalted : TacticM Bool := do
+def tryFinishHalted : TacticM Bool := do
   let s ← saveState
   try
     evalStep (← `(tactic| apply Config.IsRefinedBy.of_halted_same_mem))
@@ -761,8 +725,8 @@ private def tryFinishHalted : TacticM Bool := do
     try
       evalStep (← `(tactic| refine Config.IsRefinedBy.of_halted_same_objects ?_ ?_))
       -- the objects' equation closed outright (no error recovery: a failure must not admit it)
-      let gs ← getGoals
-      let some hobj := gs.head? | throwError "tryFinishHalted: no goal"
+      let gs ← expectGoalsAtLeast 1 "tryFinishHalted: no goal"
+      let hobj := gs.head!
       setGoals [hobj]
       let closed ← withoutRecover <| Term.withoutErrToSorry <| (do
         evalStep (← `(tactic|
@@ -780,8 +744,9 @@ private def tryFinishHalted : TacticM Bool := do
     -- goal left open fails the attempt)
     try
       evalStep (← `(tactic| refine Config.IsRefinedBy.of_halted ?_ ?_))
-      let gs ← getGoals
-      let [hret, hmem] := gs | throwError "tryFinishHalted: unexpected goals"
+      let gs ← expectGoalsAtLeast 2 "tryFinishHalted: unexpected goals"
+      let hret := gs[0]!
+      let hmem := gs[1]!
       let close (g : MVarId) (tac : TacticM Unit) : TacticM Bool := do
         setGoals [g]
         withoutRecover <| Term.withoutErrToSorry <| (do tac; pure (← getGoals).isEmpty) <|> pure false
@@ -791,9 +756,8 @@ private def tryFinishHalted : TacticM Bool := do
         | exact RegisterValue.IsRefinedBy.refl _)))
       unless okV do throwError "tryFinishHalted: values"
       let okM ← close hmem (do
-        try evalStep (← `(tactic| simp (config := { decide := true }) only
-          [deadOnReturnWrites_eq_nil_of_noPtr, deadOnReturnWrites_eq_nil, List.foldl_nil]))
-        catch _ => pure ()
+        discard <| tryStep (evalStep (← `(tactic| simp (config := { decide := true }) only
+          [deadOnReturnWrites_eq_nil_of_noPtr, deadOnReturnWrites_eq_nil, List.foldl_nil])))
         -- the hypothesis `llvm_intro` names `hmono` (unhygienic: spliced, not quoted)
         let hmonoW := mkIdent `hmono.writes
         evalStep (← `(tactic|
@@ -809,33 +773,25 @@ private def tryFinishHalted : TacticM Bool := do
       setGoals []
       return true
     catch e =>
-      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-        let h ← IO.FS.Handle.mk f .append
-        h.putStrLn s!"{← IO.monoMsNow}   halted (refined writes) failed: {(← e.toMessageData.toString).take 400}"
-        h.flush
+      symexecLog fun _ => do return s!"  halted (refined writes) failed: {(← e.toMessageData.toString).take 400}"
       restoreState s2
-    try
-      evalStep (← `(tactic| apply Config.IsRefinedBy.of_halted))
-      return true
-    catch _ =>
-      restoreState s2
-      return false
+    tryStep (evalStep (← `(tactic| apply Config.IsRefinedBy.of_halted)))
 
 /-- Evaluate value attributes (`applySingleAttrPure`) left in the goal once their value is
 concrete enough: after an argument is split into `.poison`/`.value`, or a `range` condition is
 decided. Only runs when the goal mentions `applySingleAttrPure` (the simp is not free on large
 goals). -/
-private def simpValueAttrs : TacticM Unit := do
+def simpValueAttrs : TacticM Unit := do
   let hasAttr ← withMainContext do
     return ((← instantiateMVars (← getMainTarget)).find? (·.isConstOf ``applySingleAttrPure)).isSome
   if hasAttr then
-    try evalStep (← `(tactic| simp only [applySingleAttrPure_noundef_bv_value,
+    discard <| tryStep (evalStep (← `(tactic| simp only [applySingleAttrPure_noundef_bv_value,
       applySingleAttrPure_noundef_bv_poison, applySingleAttrPure_range_bv_value,
-      applySingleAttrPure_range_bv_poison, except_bind_ok, except_bind_error])) catch _ => pure ()
+      applySingleAttrPure_range_bv_poison, except_bind_ok, except_bind_error])))
 
 /-- Try splitting a single `PoisonOr` hypothesis (used when symbolic `condBr`, `freeze`, or
     `evalDivRemUB` needs to inspect whether a symbolic operand is `.poison` or `.value`). -/
-private def trySplitOnePoisonOr : TacticM Bool := do
+def trySplitOnePoisonOr : TacticM Bool := do
   let target? ← withMainContext do
     let lctx ← getLCtx
     for decl in lctx do
@@ -851,16 +807,14 @@ private def trySplitOnePoisonOr : TacticM Bool := do
     -- `casesOn'` yields `[poison, value]`; the value keeps the argument's name.
     if let [gp, gv] := gs then
       setGoals [gv]
-      try
-        evalStep (← `(tactic| rename_i $id:ident))
+      if ← tryStep (evalStep (← `(tactic| rename_i $id:ident))) then
         gs := [gp] ++ (← getGoals)
-      catch _ => pure ()
     let mut out : List MVarId := []
     for g in gs do
       setGoals [g]
       -- parameter attributes become evaluable once the argument is `.poison` or `.value`
       simpValueAttrs
-      try evalStep (← `(tactic| llvm_simp)) catch _ => pure ()
+      discard <| tryStep (evalStep (← `(tactic| llvm_simp)))
       simpAfterStep
       out := out ++ (← getGoals)
     setGoals out
@@ -874,7 +828,7 @@ theorem bitvec1_eq_zero_or_one (b : BitVec 1) : b = 0#1 ∨ b = 1#1 := by
   | 1, _ => exact Or.inr rfl
 
 /-- Try splitting a symbolic `BitVec 1` hypothesis (`0#1` vs `1#1`) for `condBr`. -/
-private def trySplitOneBoolBv : TacticM Bool := do
+def trySplitOneBoolBv : TacticM Bool := do
   let target? ← withMainContext do
     let lctx ← getLCtx
     for decl in lctx do
@@ -886,30 +840,24 @@ private def trySplitOneBoolBv : TacticM Bool := do
     return none
   if let some nm := target? then
     let id := mkIdent nm
-    let s ← saveState
-    try
+    return ← tryStep do
       evalStep (← `(tactic|
         rcases bitvec1_eq_zero_or_one $id:ident with h_bv1_eq | h_bv1_eq <;> subst h_bv1_eq))
       let gs ← getGoals
       let mut out : List MVarId := []
       for g in gs do
         setGoals [g]
-        try evalStep (← `(tactic| llvm_simp)) catch _ => pure ()
+        discard <| tryStep (evalStep (← `(tactic| llvm_simp)))
         simpAfterStep
         out := out ++ (← getGoals)
       setGoals out
-      return true
-    catch _ =>
-      restoreState s
-      return false
   return false
 
 /-- The value a `condBr` on side `source` (or the target) branches on, as computed by the step
     lemma's own operand evaluation. Returns it only when it is symbolic (mentions free variables),
     i.e. when the branch cannot be decided. -/
-private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Option Expr) := do
+def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Option Expr) := do
   let det := mkIdent side.detStep
-  let g0 ← getMainGoal
   let s ← saveState
   let r ← try
       if source then
@@ -922,11 +870,7 @@ private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Op
       evalStep (← `(tactic| ((try llvm_step); rfl)))
       -- `hcond : evalPureLeafExp? ... = some (.ok (.bv 1 (.value b)))`: read `b` from the rhs.
       let rhs := (← instantiateMVars hcondTy).appArg!
-      let some b := (rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!)
-        | pure none
-      g0.withContext do
-        if ← isDefEq (← inferType b) (mkApp (mkConst ``BitVec) (mkNatLit 1)) then pure (some b)
-        else pure none
+      pure ((rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!))
     catch _ => pure none
   restoreState s
   match r with
@@ -935,7 +879,7 @@ private def condBrValue? (source : Bool) (side : ForallSide := {}) : TacticM (Op
 
 /-- Case-split the goal on a symbolic `BitVec 1` value `e` (`e = 0#1 ∨ e = 1#1`), rewriting `e` in
 the goal so the step that depends on it can evaluate, and keeping the case as a named hypothesis. -/
-private def splitOnBit1 (e : Expr) : TacticM Bool := do
+def splitOnBit1 (e : Expr) : TacticM Bool := do
   let s ← saveState
   try
     let g0 ← getMainGoal
@@ -954,31 +898,24 @@ private def splitOnBit1 (e : Expr) : TacticM Bool := do
     for sg in gs do
       setGoals [sg]
       evalStep (← `(tactic| simp only [$hId:ident]))
-      try evalStep (← `(tactic|
+      discard <| tryStep (evalStep (← `(tactic|
         simp only [bitvec_ofBool_eq_zero, bitvec_ofBool_eq_one, bne_eq_false_iff_eq, bne_iff_ne,
           beq_eq_false_iff_ne, beq_iff_eq, Bool.and_eq_true, Bool.or_eq_true, Bool.and_eq_false_iff,
           Bool.or_eq_false_iff, Bool.not_eq_true', Bool.not_eq_false', decide_eq_true_eq,
-          decide_eq_false_iff_not] at $hId:ident)) catch _ => pure ()
+          decide_eq_false_iff_not] at $hId:ident)))
       -- Prune immediately if the new branch condition contradicts an earlier one.
-      let sContra ← saveState
-      let closedByContra ← try
-          evalStep (← `(tactic| contradiction))
-          pure (← getGoals).isEmpty
-        catch _ =>
-          restoreState sContra
-          pure false
-      if closedByContra then continue
+      if ← tryStep (evalStep (← `(tactic| contradiction))) then
+        continue
       -- Drop the new hypothesis if an earlier one already states the same fact.
-      try
+      discard <| tryStep do
         let g ← getMainGoal
-        let dup ← g.withContext do
-          let lctx ← getLCtx
-          let some d := lctx.findFromUserName? nm | return false
-          lctx.anyM fun d' => do
-            if d'.fvarId == d.fvarId || d'.isImplementationDetail then return false
-            withReducible (isDefEq d'.type d.type)
+        let mut dup := false
+        if let some d ← g.withContext (return (← getLCtx).findFromUserName? nm) then
+          dup ← g.withContext do
+            (← getLCtx).anyM fun d' => do
+              if d'.fvarId == d.fvarId || d'.isImplementationDetail then return false
+              withReducible (isDefEq d'.type d.type)
         if dup then evalStep (← `(tactic| clear $hId:ident))
-      catch _ => pure ()
       simpAfterStep
       out := out ++ (← getGoals)
     setGoals out
@@ -1004,7 +941,7 @@ private def trySplitBranchValue (actX actY : NextAction) (side : ForallSide := {
 /-- The scrutinee of a `switch` the source (or target) is about to take, as a symbolic
 `BitVec w` (read off the step lemma's premise, like `condBrValue?`), with the case values (the
 terminator's, a closed list). -/
-private def switchValue? (source : Bool) (side : ForallSide := {}) :
+def switchValue? (source : Bool) (side : ForallSide := {}) :
     TacticM (Option (Expr × Nat × List Int)) := do
   let det := mkIdent side.detStep
   let s ← saveState
@@ -1022,7 +959,7 @@ private def switchValue? (source : Bool) (side : ForallSide := {}) :
         let t ← instantiateMVars (← g.getType)
         if t.isAppOfArity ``Eq 3 && (t.getArg! 1).isAppOf ``evalPureLeafExp? then
           hcond? := some g; break
-      let some hcond := hcond? | throwError "switchValue?: no condition premise"
+      let hcond := hcond?.getD gs.head!
       let hcondTy ← instantiateMVars (← hcond.getType)
       setGoals [hcond]
       evalStep (← `(tactic|
@@ -1030,7 +967,7 @@ private def switchValue? (source : Bool) (side : ForallSide := {}) :
         | rfl
         | ((try llvm_step); exact ⟨rfl, HEq.rfl⟩)))
       let rhs := (← instantiateMVars hcondTy).appArg!
-      let some b := (rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!) | pure none
+      let b := ((rhs.find? (·.isAppOfArity ``PoisonOr.value 2)).map (·.appArg!)).getD rhs
       let w? ← hcond.withContext do
         let bTy ← whnfR (← inferType b)
         let wE ← whnf (bTy.getArg! 0)
@@ -1038,10 +975,7 @@ private def switchValue? (source : Bool) (side : ForallSide := {}) :
       let some w := w? | pure none
       pure (some (b, w))
     catch e =>
-      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-        let h ← IO.FS.Handle.mk f .append
-        h.putStrLn s!"{← IO.monoMsNow}   switchValue? failed: {(← e.toMessageData.toString).take 3000}"
-        h.flush
+      symexecLog fun _ => do return s!"  switchValue? failed: {(← e.toMessageData.toString).take 3000}"
       pure none
   restoreState s
   let some (b, w) := r | return none
@@ -1057,10 +991,7 @@ private def switchValue? (source : Bool) (side : ForallSide := {}) :
         (mkApp (mkConst ``List [0]) (← mkAppM ``Prod #[mkConst ``Int, mkConst ``AST.BlockId])) casesE
       return some (cs.map (·.1))
     catch e =>
-      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-        let h ← IO.FS.Handle.mk f .append
-        h.putStrLn s!"{← IO.monoMsNow}   switch cases failed: {(← e.toMessageData.toString).take 300}"
-        h.flush
+      symexecLog fun _ => do return s!"  switch cases failed: {(← e.toMessageData.toString).take 300}"
       return none
   let some cases := cases? | return none
   return some (b, w, cases)
@@ -1068,7 +999,7 @@ private def switchValue? (source : Bool) (side : ForallSide := {}) :
 /-- Split a goal on the symbolic scrutinee `b : BitVec w` of a `switch` against its case values:
 `b = c₁` (substituted), `b ≠ c₁ ∧ b = c₂`, ..., and the default with every `b ≠ cᵢ` kept as a
 hypothesis (`h_sw*`, which the `switch` step uses to pick the default). -/
-private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
+def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
   let isSwitch : NextAction → Bool
     | .term nm => nm == ``AST.Terminator.switch
     | _ => false
@@ -1082,8 +1013,7 @@ private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
     let lctx ← getLCtx
     return lctx.any fun d => d.userName.toString.startsWith "h_sw" && (d.type.find? (· == b)).isSome
   if already then return false
-  let s ← saveState
-  try
+  tryStep do
     let mut pending : MVarId := ← getMainGoal
     let mut out : List MVarId := []
     for k in cases do
@@ -1105,8 +1035,7 @@ private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
         -- the case value in the form the `switch` step's simp gives it
         setGoals [bn.mvarId]
         let hn := mkIdent nm
-        try evalStep (← `(tactic| simp [bitvec_ofInt_ofNat, bitvec_ofInt_negSucc] at $hn:ident))
-        catch _ => pure ()
+        discard <| tryStep (evalStep (← `(tactic| simp [bitvec_ofInt_ofNat, bitvec_ofInt_negSucc] at $hn:ident)))
         pure (gp, (← getMainGoal))
       setGoals [posG]
       simpAfterStep
@@ -1114,10 +1043,6 @@ private def trySplitSwitch (actX actY : NextAction) : TacticM Bool := do
       pending := negG
     out := out ++ [pending]
     setGoals out
-    return true
-  catch _ =>
-    restoreState s
-    return false
 
 /-- Handle nondeterministic `freeze` on `.poison` (peeling target via `of_freeze_poison_right` first,
     then matching source via `freeze_bv_poison_step`). -/
@@ -1168,7 +1093,7 @@ maps, values, `PoisonOr`, options, pairs). Terms of other types (bit vectors, nu
 program's AST, memory states) are left as they are: their form is the one later steps' lemmas and
 `simp` expect, and normalizing them would only rebuild them. Without this, an interpreter
 successor's fields stay unevaluated and every later step re-evaluates them. -/
-private def deepWhnfSpine (e : Expr) : Nat → MetaM Expr
+def deepWhnfSpine (e : Expr) : Nat → MetaM Expr
   | 0 => return e
   | depth + 1 => do
     let spine : Name → Bool := fun n =>
@@ -1193,7 +1118,7 @@ initialize execFallbackUsed : IO.Ref Bool ← IO.mkRef false
 
 /-- Make a successor computed by the interpreter visible: replace `(execStep default c).2.1` in
 the goal by its weak head normal form (a `Config` constructor; its fields stay as they are). -/
-private def revealExecSuccessor : TacticM Unit := do
+def revealExecSuccessor : TacticM Unit := do
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   -- `(execStep o c).2.1`, with the projections as functions or as primitive projections
@@ -1226,9 +1151,7 @@ private def revealExecSuccessor : TacticM Unit := do
         e'.isAppOf do
       let desc ← g.withContext <| match e' with
         | .proj _ _ x => do
-          let y := match x with
-            | .proj _ _ y => y
-            | y => if y.isAppOfArity ``Prod.snd 3 then y.getArg! 2 else y
+          let y := (snd? x).getD x
           let inner ← whnfD y
           -- the discriminant (the matcher's first argument after the motive) and its arguments
           let d := inner.getAppArgs.getD 1 inner
@@ -1244,7 +1167,7 @@ private def revealExecSuccessor : TacticM Unit := do
 the statement, closed over the local variables it mentions, becomes an auxiliary theorem whose
 proof is `fun xs ys => rfl`. The kernel evaluates the interpreter far faster than the
 elaborator's `whnf`; a failed check throws (so the caller can fall back). -/
-private def closeByKernelRfl (g : MVarId) : MetaM Unit := g.withContext do
+def closeByKernelRfl (g : MVarId) : MetaM Unit := g.withContext do
   let ty ← instantiateMVars (← g.getType)
   let pf ← forallTelescope ty fun ys body => do
     let body ← whnfR body
@@ -1262,7 +1185,7 @@ private def closeByKernelRfl (g : MVarId) : MetaM Unit := g.withContext do
 /-- Close `(execStep o c).1 = none` when evaluating the step is stuck (on symbolic memory, ...):
 the next instruction cannot emit an event (`execStep_event_none`, its premise decided by the
 kernel). `false` if the goal has another shape or the instruction may emit. -/
-private def closeSilentStep (g : MVarId) : MetaM Bool := g.withContext do
+def closeSilentStep (g : MVarId) : MetaM Bool := g.withContext do
   let ty ← instantiateMVars (← g.getType)
   unless ty.isAppOfArity ``Eq 3 && (ty.getArg! 2).isAppOf ``Option.none do return false
   let lhs := ty.getArg! 1
@@ -1288,7 +1211,7 @@ private def closeSilentStep (g : MVarId) : MetaM Bool := g.withContext do
 /-- Close `(execStep o c).1 = some e` when the event `c` emits is `e` only up to arithmetic
 identities: evaluate it (`whnf`, default transparency), then prove the two events equal by
 simplification. -/
-private def closeEventEq (g : MVarId) : TacticM Unit := g.withContext do
+def closeEventEq (g : MVarId) : TacticM Unit := g.withContext do
   let ty ← instantiateMVars (← g.getType)
   unless ty.isAppOfArity ``Eq 3 do throwError "closeEventEq: not an equation"
   let lhs := ty.getArg! 1
@@ -1309,10 +1232,25 @@ private def closeEventEq (g : MVarId) : TacticM Unit := g.withContext do
   setGoals saved
   g.assign (← mkExpectedTypeHint h ty)
 
+/-- Solve an `hwf` subgoal by `assumption` or by the `hwfMem` local hypothesis. -/
+def solveHwfMem (hwf : MVarId) : MetaM Unit := do
+  try hwf.assumption
+  catch _ =>
+    let some d := (← getLCtx).findFromUserName? `hwfMem | throwError "stepByExec: no hwfMem"
+    hwf.assign d.toExpr
+
+/-- Assign the event metavariable on the RHS of an `… = some ?e` subgoal. -/
+def assignEventGoal (hev : MVarId) (ev : Expr) : MetaM Unit := do
+  let hevTy ← instantiateMVars (← hev.getType)
+  let rhs := hevTy.getArg! 2
+  unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
+    throwError "stepByExec: unexpected event goal"
+  rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
+
 /-- The generic step by the interpreter (`LeanNanoLlvm.Refinement.ExecStep`), when the
 instruction-specific lemmas do not apply: the source of a refinement (`left`), its target, or the
 configuration of an `Avoids` goal (`avoid`). -/
-private def stepByExec (which : String) : TacticM Bool := do
+def stepByExec (which : String) : TacticM Bool := do
   if (← IO.getEnv "LNL_SYMEXEC_NO_EXEC").isSome then return false
   let g0 ← getMainGoal
   let s ← saveState
@@ -1342,17 +1280,8 @@ private def stepByExec (which : String) : TacticM Bool := do
           `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_both_escape
         let gs ← g.apply lem
         -- the goals: hwf, hevX (`… = some ?e`), hcf, hdet, hevY, the continuation
-        let hwf := gs.head!
-        try hwf.assumption
-        catch _ =>
-          let some d := (← getLCtx).findFromUserName? `hwfMem | throwError "stepByExec: no hwfMem"
-          hwf.assign d.toExpr
-        let hevX := gs[1]!
-        let hevTy ← instantiateMVars (← hevX.getType)
-        let rhs := hevTy.getArg! 2
-        unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
-          throwError "stepByExec: unexpected event goal"
-        rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
+        solveHwfMem gs.head!
+        assignEventGoal gs[1]! ev
         pure gs.tail
       setGoals gs
     | "event-refined" =>
@@ -1375,26 +1304,14 @@ private def stepByExec (which : String) : TacticM Bool := do
           `LeanNanoLlvm.Refinement.Config.IsRefinedBy.of_exec_event_refined
         let gs ← g.apply lem
         -- the goals: hwf, hevX, hcf, hdet, hevY, he, the continuation
-        let hwf := gs.head!
-        try hwf.assumption
-        catch _ =>
-          let some d := (← getLCtx).findFromUserName? `hwfMem | throwError "stepByExec: no hwfMem"
-          hwf.assign d.toExpr
+        solveHwfMem gs.head!
         for (i, ev) in [(1, evX), (4, evY)] do
-          let hTy ← instantiateMVars (← gs[i]!.getType)
-          let rhs := hTy.getArg! 2
-          unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
-            throwError "stepByExec: unexpected event goal"
-          rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
+          assignEventGoal gs[i]! ev
         -- the events' refinement, by simplification
         let he := gs[5]!
         setGoals [he]
         evalStep (← `(tactic| intro _ _))
-        let sEv ← saveState
-        try
-          evalStep (← `(tactic| exact TraceEvent.IsRefinedBy.refl _))
-        catch _ =>
-          restoreState sEv
+        unless ← tryStep (evalStep (← `(tactic| exact TraceEvent.IsRefinedBy.refl _))) do
           evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
             RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy, PoisonOr.IsRefinedBy, MachineState.extSeen,
             RegisterValue.ptrIdsList, RegisterValue.ptrIds]))
@@ -1416,25 +1333,18 @@ private def stepByExec (which : String) : TacticM Bool := do
         let lem ← mkConstWithFreshMVarLevels `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_event_det
         let gs ← g.apply lem
         -- the goals: hcf, hdet, hev (`… = some ?e`), the continuation
-        let hev := gs[2]!
-        let hevTy ← instantiateMVars (← hev.getType)
-        let rhs := hevTy.getArg! 2
-        unless rhs.isAppOfArity ``Option.some 2 && rhs.appArg!.isMVar do
-          throwError "stepByExec: unexpected event goal"
-        rhs.appArg!.mvarId!.assign (← normEvent ev.appArg!)
+        assignEventGoal gs[2]! ev
         pure gs
       setGoals gs
     | _ =>
       let l := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_exec_det
       evalStep (← `(tactic| refine $l:ident ?_ ?_ ?_ ?_))
     let _ := g0
-    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
-      IO.eprintln s!"stepByExec {which}: goals {← (← getGoals).mapM fun g => g.getTag}"
+    symexecDebug fun _ => do return s!"stepByExec {which}: goals {← (← getGoals).mapM fun g => g.getTag}"
     -- the side conditions come first, in order; the continuation is the last goal
     let n := if which == "left" then 1
       else if which == "event" || which == "event-refined" then 4 else 3
-    let gs ← getGoals
-    if gs.length < n + 1 then throwError "stepByExec: unexpected goals"
+    let gs ← expectGoalsAtLeast (n + 1) "stepByExec: unexpected goals"
     for (g, i) in (gs.take n).zipIdx do
       try closeByKernelRfl g
       catch e =>
@@ -1454,20 +1364,15 @@ private def stepByExec (which : String) : TacticM Bool := do
       let nm := mkIdent ((← getMainDecl).lctx.getUnusedName `h_ev_match)
       evalStep (← `(tactic| intro $nm:ident))
       evalStep (← `(tactic| obtain ⟨_, _, $nm:ident⟩ := $nm:ident))
-      try evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
-        RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy] at $nm:ident))
-      catch _ => pure ()
+      discard <| tryStep (evalStep (← `(tactic| simp [TraceEvent.IsRefinedBy, RegisterValue.IsRefinedByList,
+        RegisterValue.IsRefinedBy, SeenIsRefinedBy, SeenObjsIsRefinedBy, ViewsIsRefinedBy, OptViewIsRefinedBy] at $nm:ident)))
     simpAfterStep
     execFallbackUsed.set true
-    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then IO.eprintln s!"stepByExec {which}: ok"
+    symexecDebug fun _ => return s!"stepByExec {which}: ok"
     return true
   catch e =>
-    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
-      IO.eprintln s!"stepByExec {which}: failed {(← e.toMessageData.toString).take 150}"
-    if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-      let h ← IO.FS.Handle.mk f .append
-      h.putStrLn s!"{← IO.monoMsNow}   stepByExec {which} failed: {(← e.toMessageData.toString).take 1500}"
-      h.flush
+    symexecDebug fun _ => do return s!"stepByExec {which}: failed {(← e.toMessageData.toString).take 150}"
+    symexecLog fun _ => do return s!"  stepByExec {which} failed: {(← e.toMessageData.toString).take 1500}"
     restoreState s
     return false
   if ok then
@@ -1481,8 +1386,7 @@ elab "llvm_exec_step " which:str : tactic => do
     throwError "llvm_exec_step {which.getString}: failed"
 
 /-- Case-split on the condition of an `ite` in the goal (a symbolic choice the step lemmas left). -/
-private def trySplitIte : TacticM Bool := do
-  let sSplit ← saveState
+def trySplitIte : TacticM Bool := do
   -- a condition an earlier split decided: rewrite with that split's hypothesis instead of
   -- splitting again
   let decided ← withMainContext do
@@ -1491,14 +1395,10 @@ private def trySplitIte : TacticM Bool := do
       if !d.isImplementationDetail && (d.userName.toString.startsWith "h_ite_sym") then
         acc.push d.userName else acc
   unless decided.isEmpty do
-    let before ← instantiateMVars (← getMainTarget)
     let ids := decided.map mkIdent
-    try
-      evalStep (← `(tactic| simp only [$[$ids:ident],*, ↓reduceIte, not_false_eq_true]))
-      if (← getGoals).isEmpty then return true
-      if (← instantiateMVars (← getMainTarget)) != before then return true
-    catch _ => restoreState sSplit
-  try
+    if ← trySimpProgress (evalStep (← `(tactic| simp only [$[$ids:ident],*, ↓reduceIte, not_false_eq_true]))) then
+      return true
+  tryStep do
     let cond? ← withMainContext do
       let tgt ← instantiateMVars (← getMainTarget)
       -- a condition not literally decided and not decided by an earlier split's hypothesis
@@ -1513,66 +1413,48 @@ private def trySplitIte : TacticM Bool := do
       match found with
       | some e => return some e.getAppArgs[1]!
       | none => return none
-    if let some condExpr := cond? then
-      -- a condition with a trivial part (`c ∧ False`, the conjunct of an absent flag): simplified
-      if (condExpr.find? fun x => x.isConstOf ``False || x.isConstOf ``True).isSome then
-        let before ← instantiateMVars (← getMainTarget)
-        try
-          evalStep (← `(tactic| simp only [and_false, false_and, and_true, true_and, or_false,
-            false_or, ↓reduceIte]))
-          if (← getGoals).isEmpty then return true
-          if (← instantiateMVars (← getMainTarget)) != before then return true
-        catch _ => restoreState sSplit
-      -- a closed condition (`True ∧ True`, `(255#8 == 0#8) = true`, ...): decided, not split
-      if !condExpr.hasFVar && !condExpr.hasMVar then
-        let before ← instantiateMVars (← getMainTarget)
-        try
-          evalStep (← `(tactic| simp (config := { decide := true }) only [↓reduceIte, and_self,
-            and_true, true_and, Bool.and_self, Bool.and_true, Bool.true_and]))
-          if (← getGoals).isEmpty then return true
-          if (← instantiateMVars (← getMainTarget)) != before then return true
-        catch _ => restoreState sSplit
-      if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-        let h ← IO.FS.Handle.mk f .append
-        h.putStrLn s!"{← IO.monoMsNow}   split ite on {← withMainContext do pure ((← ppExpr condExpr).pretty.take 200)}"
-        h.flush
-      let hNm := (← getMainDecl).lctx.getUnusedName `h_ite_sym
-      let hName := mkIdent hNm
-      -- split on the condition itself (not its pretty-printed syntax, which may not elaborate
-      -- back: structure literals, ...)
-      let g0 ← getMainGoal
-      let (bp, bn) ← g0.byCases condExpr hNm
-      recordStep g0 [bp.mvarId, bn.mvarId] s!"by_cases {hNm} : {← g0.withContext (ppExpr condExpr)}"
-      setGoals [bp.mvarId, bn.mvarId]
-      let gs ← getGoals
-      let mut out : List MVarId := []
-      for sg in gs do
-        setGoals [sg]
-        -- a branch whose condition is contradictory (`c ∧ False`, ...) closes
-        try evalStep (← `(tactic| simp only [and_false, false_and, not_true_eq_false] at $hName:ident))
-        catch _ => pure ()
-        if (← getGoals).isEmpty then continue
-        try evalStep (← `(tactic| simp only [$hName:ident, ↓reduceIte, not_false_eq_true])) catch _ => pure ()
-        simpValueAttrs
-        simpAfterStep
-        out := out ++ (← getGoals)
-      setGoals out
-      return true
-    else
-      return false
-  catch _ =>
-    restoreState sSplit
-    return false
+    let some condExpr := cond? | failure
+    -- a condition with a trivial part (`c ∧ False`, the conjunct of an absent flag): simplified
+    if (condExpr.find? fun x => x.isConstOf ``False || x.isConstOf ``True).isSome then
+      if ← trySimpProgress (evalStep (← `(tactic| simp only [and_false, false_and, and_true, true_and, or_false,
+          false_or, ↓reduceIte]))) then
+        return
+    -- a closed condition (`True ∧ True`, `(255#8 == 0#8) = true`, ...): decided, not split
+    if !condExpr.hasFVar && !condExpr.hasMVar then
+      if ← trySimpProgress (evalStep (← `(tactic| simp (config := { decide := true }) only [↓reduceIte, and_self,
+          and_true, true_and, Bool.and_self, Bool.and_true, Bool.true_and]))) then
+        return
+    symexecLog fun _ => do return s!"  split ite on {← withMainContext do pure ((← ppExpr condExpr).pretty.take 200)}"
+    let hNm := (← getMainDecl).lctx.getUnusedName `h_ite_sym
+    let hName := mkIdent hNm
+    -- split on the condition itself (not its pretty-printed syntax, which may not elaborate
+    -- back: structure literals, ...)
+    let g0 ← getMainGoal
+    let (bp, bn) ← g0.byCases condExpr hNm
+    recordStep g0 [bp.mvarId, bn.mvarId] s!"by_cases {hNm} : {← g0.withContext (ppExpr condExpr)}"
+    setGoals [bp.mvarId, bn.mvarId]
+    let gs ← getGoals
+    let mut out : List MVarId := []
+    for sg in gs do
+      setGoals [sg]
+      -- a branch whose condition is contradictory (`c ∧ False`, ...) closes
+      discard <| tryStep (evalStep (← `(tactic| simp only [and_false, false_and, not_true_eq_false] at $hName:ident)))
+      if (← getGoals).isEmpty then continue
+      discard <| tryStep (evalStep (← `(tactic| simp only [$hName:ident, ↓reduceIte, not_false_eq_true])))
+      simpValueAttrs
+      simpAfterStep
+      out := out ++ (← getGoals)
+    setGoals out
 
 /-- A configuration the O(1) inspection does not recognize (e.g. a `match` on a return attribute's
 check of a concrete value): evaluate it (default transparency, its structure only) and use the
 result if it is a configuration or an `ite` of them. `idx` is its argument position in the goal. -/
-private def revealConfigArg (idx : Nat) : TacticM Bool := do
+def revealConfigArg (idx : Nat) : TacticM Bool := do
   if (← IO.getEnv "LNL_SYMEXEC_NO_REVEAL").isSome then return false
-  let s ← saveState
-  try
+  tryStep do
     let g ← getMainGoal
     let ty ← instantiateMVars (← g.getType)
+    unless ty.getAppNumArgs > idx do throwError "revealConfigArg: arity"
     let c := ty.getArg! idx
     -- a choice between configurations is the `ite` split's
     if c.isAppOf ``ite || c.isAppOf ``dite then throwError "revealConfigArg: an ite"
@@ -1585,10 +1467,6 @@ private def revealConfigArg (idx : Nat) : TacticM Bool := do
     let g' ← g.replaceTargetDefEq (mkAppN ty.getAppFn args)
     recordStep g [g'] s!"llvm_reveal_config {idx}"
     replaceMainGoal [g']
-    return true
-  catch _ =>
-    restoreState s
-    return false
 
 /-- `llvm_reveal_config idx`: evaluate the `idx`-th configuration argument of the goal to a
     constructor (used by `llvm_symexec` and `llvm_refine??` scripts). -/
@@ -1605,29 +1483,25 @@ private def avoidsSide : ForallSide :=
 (its universally quantified choices become variables), split on a symbolic branch or poison, or,
 at a halted `c`, leave the statement that its value does not match (bit vectors in the choice
 variables). -/
-private def stepAvoids (act : NextAction) : TacticM Bool := do
+def stepAvoids (act : NextAction) : TacticM Bool := do
   match act with
   | .halted =>
-    let s ← saveState
-    try
+    tryStep do
       let ofHaltedAborts := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_halted_aborts
       let ofHalted := mkIdent `LeanNanoLlvm.Refinement.Config.Avoids.of_halted
       let nrb := mkIdent `LeanNanoLlvm.Refinement.notRefinesB_bv_value
       let nrbp := mkIdent `LeanNanoLlvm.Refinement.notRefinesB_bv_value_poison
       evalStep (← `(tactic| first | exact $ofHaltedAborts:ident | apply $ofHalted:ident))
-      try evalStep (← `(tactic| simp only [$nrb:ident, $nrbp:ident, Bool.not_eq_true',
-        beq_eq_false_iff_ne, ne_eq])) catch _ => pure ()
-      return true
-    catch _ => restoreState s; return false
+      discard <| tryStep (evalStep (← `(tactic| simp only [$nrb:ident, $nrbp:ident, Bool.not_eq_true',
+        beq_eq_false_iff_ne, ne_eq])))
   | .ub => return false
   | .unknown => revealConfigArg 1
   | _ =>
     if ← stepTargetAction act avoidsSide then return true
     if ← tryStepFreezePoison .halted act avoidsSide then return true
     if ← trySplitBranchValue .halted act avoidsSide then return true
-    if (match act with | .instr _ | .term _ => true | _ => false) then
-      if ← stepByExec "avoid" then return true
-      if ← stepByExec "avoid-event" then return true
+    if ← stepByExec "avoid" then return true
+    if ← stepByExec "avoid-event" then return true
     if ← trySplitOnePoisonOr then return true
     if ← trySplitOneBoolBv then return true
     trySplitIte
@@ -1635,7 +1509,7 @@ private def stepAvoids (act : NextAction) : TacticM Bool := do
 /-- A stuck step that depends on a symbolic `i1` value already computed (e.g. `llvm.assume` of a
 comparison): split on the first such value stored in the goal, `.bv 1 (.value b)` with `b`
 mentioning variables, so the step can evaluate in each case. -/
-private def trySplitStoredBit1 : TacticM Bool := do
+def trySplitStoredBit1 : TacticM Bool := do
   if (← IO.getEnv "LNL_SYMEXEC_NO_BIT1").isSome then return false
   let tgt ← instantiateMVars (← getMainTarget)
   let isBit1Val (x : Expr) : Bool :=
@@ -1647,11 +1521,11 @@ private def trySplitStoredBit1 : TacticM Bool := do
 
 /-- One case of a generalized external result (`trySplitExtResult`): evaluate its type check
 (splitting on its width, substituted when equal), then its attribute checks. -/
-private def splitExtResultCase : TacticM (List MVarId) := do
+def splitExtResultCase : TacticM (List MVarId) := do
   -- its type check: a value of another form is replaced (by zero); one of this form
   -- whose width (or length) is another, too: split on the width and substitute it
-  try evalStep (← `(tactic| simp only [RegisterValue.matchesType, beq_iff_eq, withSiteAttrs,
-    Bool.false_eq_true, ↓reduceIte])) catch _ => pure ()
+  discard <| tryStep (evalStep (← `(tactic| simp only [RegisterValue.matchesType, beq_iff_eq, withSiteAttrs,
+    Bool.false_eq_true, ↓reduceIte])))
   let cond? ← withMainContext do
     let tgt ← instantiateMVars (← getMainTarget)
     let isW (x : Expr) : Bool := x.isAppOfArity ``ite 5 && (x.getArg! 1).isAppOfArity ``Eq 3 &&
@@ -1666,22 +1540,21 @@ private def splitExtResultCase : TacticM (List MVarId) := do
     let gPos ← try pure (← Lean.Meta.subst bcPos.mvarId bcPos.fvarId)
       catch _ => pure bcPos.mvarId
     setGoals [gPos]
-    try evalStep (← `(tactic| simp only [↓reduceIte])) catch _ => pure ()
+    discard <| tryStep (evalStep (← `(tactic| simp only [↓reduceIte])))
     gs' := gs' ++ (← getGoals)
     setGoals [bcNeg.mvarId]
-    try evalStep (← `(tactic| simp only [$hn:ident, ↓reduceIte, not_false_eq_true]))
-    catch _ => pure ()
+    discard <| tryStep (evalStep (← `(tactic| simp only [$hn:ident, ↓reduceIte, not_false_eq_true])))
     gs' := gs' ++ (← getGoals)
     setGoals gs'
   let mut gs'' : List MVarId := []
   for g in ← getGoals do
     setGoals [g]
-    try evalStep (← `(tactic| simp only [RegisterValue.nullOf, List.replicate])) catch _ => pure ()
+    discard <| tryStep (evalStep (← `(tactic| simp only [RegisterValue.nullOf, List.replicate])))
     simpValueAttrs
     -- a `range` check of its bits: the bounds are ground terms
-    try evalStep (← `(tactic| simp only [BitVec.reduceOfInt, BitVec.reduceNeg, BitVec.reduceToNat,
+    discard <| tryStep (evalStep (← `(tactic| simp only [BitVec.reduceOfInt, BitVec.reduceNeg, BitVec.reduceToNat,
       Nat.reduceLeDiff, Nat.reduceLTLE, Nat.not_lt_zero, decide_false, Bool.or_false,
-      Bool.and_false, ↓reduceIte, ge_iff_le])) catch _ => pure ()
+      Bool.and_false, ↓reduceIte, ge_iff_le])))
     simpAfterStep
     gs'' := gs'' ++ (← getGoals)
   return gs''
@@ -1690,15 +1563,14 @@ private def splitExtResultCase : TacticM (List MVarId) := do
 quantifies over the environment), once a check of it (its type, its return attributes) blocks
 both sides: generalize it (every occurrence, so both sides keep the same value) and split it by
 its form, so the checks evaluate (into `if`s on its bits, split next). -/
-private def trySplitExtResult : TacticM Bool := do
+def trySplitExtResult : TacticM Bool := do
   let g0 ← getMainGoal
-  let s ← saveState
-  let ok ← withOptions (fun o => o.setBool `llvm.inStep true) <| try
+  let ok ← withOptions (fun o => o.setBool `llvm.inStep true) <| tryStep do
     let g ← getMainGoal
     let some e ← g.withContext do
         let tgt ← instantiateMVars (← g.getType)
         return tgt.find? fun e => e.isAppOfArity ``Semantics.ExtEnv.result 2 && !e.hasLooseBVars
-      | return false
+      | failure
     -- the other sides' calls with the same history (as a term that may be written differently:
     -- both sides made the same calls, the event step's premise) become this one
     let g ← g.withContext do
@@ -1721,24 +1593,20 @@ private def trySplitExtResult : TacticM Bool := do
       setGoals [sg.mvarId]
       -- its bits: poison or a value (what its attribute checks look at)
       for f in sg.fields do
-        if !f.isFVar then continue
-        let g ← getMainGoal
-        let ty ← g.withContext do instantiateMVars (← inferType f)
-        if ty.isAppOf ``PoisonOr || ty.isAppOf ``IntW || ty.isAppOf ``FloatW then
-          let nmV := (← g.getDecl).lctx.getUnusedName `r_ext_v
-          let g ← g.rename f.fvarId! nmV
-          setGoals [g]
-          let id := mkIdent nmV
-          evalStep (← `(tactic| cases $id:ident using PoisonOr.casesOn'))
-          break
+        if let .fvar fv := f then
+          let g ← getMainGoal
+          let ty ← g.withContext do instantiateMVars (← inferType f)
+          if ty.isAppOf ``PoisonOr || ty.isAppOf ``IntW || ty.isAppOf ``FloatW then
+            let nmV := (← g.getDecl).lctx.getUnusedName `r_ext_v
+            let g ← g.rename fv nmV
+            setGoals [g]
+            let id := mkIdent nmV
+            evalStep (← `(tactic| cases $id:ident using PoisonOr.casesOn'))
+            break
       for gF in ← getGoals do
         setGoals [gF]
         out := out ++ (← splitExtResultCase)
     setGoals out
-    return true
-  catch _ =>
-    restoreState s
-    return false
   if ok then
     recordStep g0 (← getGoals) "llvm_split_ext_result"
   return ok
@@ -1751,7 +1619,7 @@ elab "llvm_split_ext_result" : tactic => do
 
 /-- A hypothesis `x = c` (or `c = x`) with `x` a local variable and `c` closed (what a branch or
 `switch` split learned): substitute it, so the steps that depend on `x` evaluate. -/
-private def trySubstClosedEqs : TacticM Bool := do
+def trySubstClosedEqs : TacticM Bool := do
   let g ← getMainGoal
   let hs ← g.withContext do
     let lctx ← getLCtx
@@ -1766,8 +1634,7 @@ private def trySubstClosedEqs : TacticM Bool := do
           out := out.push d.fvarId
     return out
   if hs.isEmpty then return false
-  let s ← saveState
-  try
+  tryStep do
     let mut g := g
     for h in hs do
       let nm ← g.withContext do return (← h.getDecl).userName
@@ -1776,25 +1643,17 @@ private def trySubstClosedEqs : TacticM Bool := do
       g := gNext
     replaceMainGoal [g]
     simpAfterStep
-    return true
-  catch _ =>
-    restoreState s
-    return false
 
 /-- The last resorts when no step lemma and no split applies: the generic interpreter step on the
 source, then on the target; failing both, split a symbolic value into poison or a value, which may
 let the interpreter step evaluate next time. -/
-private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
+def stepLastResort (actX actY : NextAction) : TacticM Bool := do
   let isStep : NextAction → Bool := fun | .instr _ | .term _ => true | _ => false
   -- a configuration the inspection does not recognize: evaluate the value attributes it applies
   -- (e.g. a return attribute's check of a concrete value)
   let isUnknown : NextAction → Bool := fun | .unknown => true | _ => false
   if isUnknown actX || isUnknown actY then
-    let before ← instantiateMVars (← getMainTarget)
-    simpValueAttrs
-    if !(← getGoals).isEmpty then
-      if (← instantiateMVars (← getMainTarget)) != before then return true
-    else return true
+    if ← trySimpProgress simpValueAttrs then return true
     if ← trySplitExtResult then return true
   if ← trySubstClosedEqs then return true
   let isAlloca : NextAction → Bool
@@ -1804,23 +1663,25 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
     | .instr nm => nm == ``AST.Instruction.call || nm == ``AST.Instruction.load ||
         nm == ``AST.Instruction.store
     | _ => false
+  let tryEvent : TacticM Bool := do
+    if ← stepByExec "event" then return true
+    stepByExec "event-refined"
   -- When both sides are calls, try event matching before silent-step fallbacks so external calls
   -- don't waste two failing kernel checks (`left` and `right`) on every call.
   let bothCalls := match actX, actY with
     | .instr nX, .instr nY => nX == ``AST.Instruction.call && nY == ``AST.Instruction.call
     | _, _ => false
   if bothCalls then
-    if ← stepByExec "event" then return true
-    if ← stepByExec "event-refined" then return true
-  if isStep actX && !isAlloca actX && (← stepByExec "left") then return true
+    if ← tryEvent then return true
+  if isStep actX && !isAlloca actX then
+    if ← stepByExec "left" then return true
   if isStep actY && !isAlloca actY then
     if ← stepByExec "right" then
-      if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
-        IO.eprintln s!"lastResort: right ok, goals {← (← getGoals).mapM (·.getTag)}"
+      symexecDebug fun _ => do return s!"lastResort: right ok, goals {← (← getGoals).mapM (·.getTag)}"
       return true
   -- both sides emit an event (e.g. volatile load/store, or a call not handled above)
-  if !bothCalls && canEmitEvent actX && canEmitEvent actY && (← stepByExec "event") then return true
-  if !bothCalls && canEmitEvent actX && canEmitEvent actY && (← stepByExec "event-refined") then return true
+  if !bothCalls && canEmitEvent actX && canEmitEvent actY then
+    if ← tryEvent then return true
   if isStep actX || isStep actY then
     if ← trySplitOnePoisonOr then return true
     if ← trySplitStoredBit1 then return true
@@ -1831,7 +1692,7 @@ private def stepLastResort (actX actY : NextAction) : TacticM Bool := do
 /-- Evaluate the closed data layout and configuration of a refinement environment
 (`(RefinementEnv.ofTopLevel m cfg).dl`, ...) in a goal to literals once: steps that depend on them
 (a `getelementptr`'s index width, ...) then evaluate by simplification. -/
-private def normalizeEnvFields : TacticM Unit := do
+def normalizeEnvFields : TacticM Unit := do
   let gs ← getGoals
   let mut out : List MVarId := []
   for g in gs do
@@ -1844,7 +1705,6 @@ private def normalizeEnvFields : TacticM Unit := do
       let ty' ← Lean.Meta.transform ty (pre := fun e => do
         if isField e then return .done (← withTransparency .default <| Lean.Meta.reduce e)
         return .continue)
-      if ty' == ty then return g
       let g' ← g.replaceTargetDefEq ty'
       recordStep g [g'] "llvm_norm_env"
       return g'
@@ -1855,15 +1715,42 @@ private def normalizeEnvFields : TacticM Unit := do
     in the goal (used by `llvm_symexec` and `llvm_refine??` scripts). -/
 elab "llvm_norm_env" : tactic => normalizeEnvFields
 
+/-- One symbolic execution step on a `Config.IsRefinedBy` goal given its inspected actions. -/
+def stepRefinementGoal (actX actY : NextAction) : TacticM Bool := do
+  match actX, actY with
+  | .halted, .halted => tryFinishHalted
+  | _, _ =>
+    if ← stepSourceAction actX then return true
+    if ← stepTargetAction actY then return true
+    -- Try nondeterministic `freeze` on `.poison`
+    if ← tryStepFreezePoison actX actY then return true
+    let needsSplit := match actX, actY with
+      | .term ``AST.Terminator.condBr, _ | _, .term ``AST.Terminator.condBr
+      | .term ``AST.Terminator.switch, _ | _, .term ``AST.Terminator.switch
+      | .instr ``AST.Instruction.freeze, _ | _, .instr ``AST.Instruction.freeze
+      | .unknown, _ | _, .unknown => true
+      | _, _ => false
+    let isUnk : NextAction → Bool := fun | .unknown => true | _ => false
+    -- (`trySplitExtResult` runs only for an unknown side: a split here leaves its cases)
+    if isUnk actX || isUnk actY then
+      if ← trySplitExtResult then return true
+    if needsSplit then
+      if ← trySplitBranchValue actX actY then return true
+      if ← trySplitSwitch actX actY then return true
+      if ← trySplitOnePoisonOr then return true
+      if ← trySplitOneBoolBv then return true
+      if ← trySplitIte then return true
+    stepLastResort actX actY
+
 /-- Fuel-bounded symbolic execution loop on all open `Config.IsRefinedBy` goals. -/
-private def symexecLoop (fuel : Nat) : TacticM Unit := do
+def symexecLoop (fuel : Nat) : TacticM Unit := do
   match fuel with
   | 0 => return ()
   | fuel + 1 =>
     let goals ← getGoals
     if goals.isEmpty then return ()
-    if (← IO.getEnv "LNL_SYMEXEC_DEBUG").isSome then
-      IO.eprintln s!"loop goals: {← goals.mapM fun g => do return s!"{← g.getTag}{if ← g.isAssigned then "*" else ""}"}"
+    symexecDebug fun _ => do
+      return s!"loop goals: {← goals.mapM fun g => do return s!"{← g.getTag}{if ← g.isAssigned then "*" else ""}"}"
     let mut anyProgress := false
     let mut remaining : List MVarId := []
     for g in goals do
@@ -1871,105 +1758,41 @@ private def symexecLoop (fuel : Nat) : TacticM Unit := do
       if ← g.isAssigned then continue
       setGoals [g]
       let tgt ← instantiateMVars (← getMainTarget)
-      if tgt.isAppOf ``Config.IsRefinedBy && tgt.getAppArgs.size ≥ 3 then
-        let cX := tgt.getAppArgs[1]!
-        let cY := tgt.getAppArgs[2]!
-        let (actX, actY) ← withMainContext do
-          return (← inspectConfig cX, ← inspectConfig cY)
-        -- a log appended as it happens (`LNL_SYMEXEC_LOG`; messages are only shown when the
-        -- command ends, so they are lost when a run is cut short)
-        if let some f ← IO.getEnv "LNL_SYMEXEC_LOG" then
-          let desc : NextAction → String
-            | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {n.componentsRev.headD .anonymous}"
-            | .term n => s!"term {n.componentsRev.headD .anonymous}" | .unknown => "unknown"
-          let h ← IO.FS.Handle.mk f .append
-          h.putStrLn s!"{← IO.monoMsNow} {← g.getTag}: {desc actX} / {desc actY}"; h.flush
-        match actX, actY with
-        | .halted, .halted =>
-          if ← tryFinishHalted then
-            anyProgress := true
-            remaining := remaining ++ (← getGoals)
-          else
-            remaining := remaining ++ [g]
-        | _, _ =>
-          let p1 ← stepSourceAction actX
-          if p1 then
-            anyProgress := true
-            remaining := remaining ++ (← getGoals)
-          else
-            let p2 ← stepTargetAction actY
-            if p2 then
-              anyProgress := true
-              remaining := remaining ++ (← getGoals)
-            else
-              -- Try nondeterministic `freeze` on `.poison`
-              let p3 ← tryStepFreezePoison actX actY
-              if p3 then
-                anyProgress := true
-                remaining := remaining ++ (← getGoals)
-              else
-                -- Try simplifying / splitting when stuck on symbolic `condBr`, `switch`, `freeze`, or `div`/`rem`
-                -- no step applies: splitting a symbolic value (a branch condition, poison or a
-                -- value) may let a step lemma or the interpreter step evaluate
-                let needsSplit := match actX, actY with
-                  | .term ``AST.Terminator.condBr, _ => true
-                  | _, .term ``AST.Terminator.condBr => true
-                  | .term ``AST.Terminator.switch, _ => true
-                  | _, .term ``AST.Terminator.switch => true
-                  | .instr ``AST.Instruction.freeze, _ => true
-                  | _, .instr ``AST.Instruction.freeze => true
-                  | .unknown, _ => true
-                  | _, .unknown => true
-                  | _, _ => false
-                let isUnk : NextAction → Bool := fun | .unknown => true | _ => false
-                -- (`trySplitExtResult` runs only for an unknown side: a split here leaves its cases)
-                let splitExt ← if isUnk actX || isUnk actY then trySplitExtResult else pure false
-                if splitExt then
-                  anyProgress := true
-                  remaining := remaining ++ (← getGoals)
-                else if needsSplit && (← trySplitBranchValue actX actY) then
-                  anyProgress := true
-                  remaining := remaining ++ (← getGoals)
-                else if needsSplit && (← trySplitSwitch actX actY) then
-                  anyProgress := true
-                  remaining := remaining ++ (← getGoals)
-                else if needsSplit then
-                  let p4 ← trySplitOnePoisonOr
-                  if p4 then
-                    anyProgress := true
-                    remaining := remaining ++ (← getGoals)
-                  else
-                    let p5 ← trySplitOneBoolBv
-                    if p5 then
-                      anyProgress := true
-                      remaining := remaining ++ (← getGoals)
-                    else
-                      let p6 ← trySplitIte
-                      if p6 then
-                        anyProgress := true
-                        remaining := remaining ++ (← getGoals)
-                      else if ← stepLastResort actX actY then
-                        anyProgress := true
-                        remaining := remaining ++ (← getGoals)
-                      else
-                        remaining := remaining ++ [g]
-                else if ← stepLastResort actX actY then
-                  anyProgress := true
-                  remaining := remaining ++ (← getGoals)
-                else
-                  remaining := remaining ++ [g]
-      else if tgt.isAppOf `LeanNanoLlvm.Refinement.Config.Avoids && tgt.getAppArgs.size ≥ 3 then
-        let act ← withMainContext (inspectConfig tgt.getAppArgs[1]!)
-        if ← stepAvoids act then
-          anyProgress := true
-          remaining := remaining ++ (← getGoals)
+      let progressed ←
+        if tgt.isAppOf ``Config.IsRefinedBy && tgt.getAppArgs.size ≥ 3 then
+          let (actX, actY) ← withMainContext do
+            return (← inspectConfig tgt.getAppArgs[1]!, ← inspectConfig tgt.getAppArgs[2]!)
+          -- a log appended as it happens (`LNL_SYMEXEC_LOG`; messages are only shown when the
+          -- command ends, so they are lost when a run is cut short)
+          symexecLog fun _ => do return s!"{← g.getTag}: {nextActionDesc actX} / {nextActionDesc actY}"
+          stepRefinementGoal actX actY
+        else if tgt.isAppOf `LeanNanoLlvm.Refinement.Config.Avoids && tgt.getAppArgs.size ≥ 3 then
+          let act ← withMainContext (inspectConfig tgt.getAppArgs[1]!)
+          stepAvoids act
         else
-          remaining := remaining ++ [g]
+          pure false
+      if progressed then
+        anyProgress := true
+        remaining := remaining ++ (← getGoals)
       else
         remaining := remaining ++ [g]
     setGoals remaining
     if anyProgress then
       symexecLoop fuel
+
+/-- Re-attach any synthetic-opaque `Config.IsRefinedBy` goals created since `before` that were
+    dropped from the goal list. -/
+def recoverLostRefinementGoals (before : PersistentHashMap MVarId MetavarDecl) : TacticM Unit := do
+  let goals ← getGoals
+  let mut lost : List MVarId := []
+  for (m, d) in (← getMCtx).decls do
+    if before.contains m || goals.contains m then continue
+    if !d.kind.isSyntheticOpaque then continue
+    if (← m.isAssigned) || (← m.isDelayedAssigned) then continue
+    if (← instantiateMVars d.type).isAppOf ``Config.IsRefinedBy then
+      if (← IO.getEnv "LNL_SYMEXEC_LOST").isSome then IO.eprintln s!"LOST goal {d.userName}"
+      lost := lost ++ [m]
+  unless lost.isEmpty do setGoals (goals ++ lost)
 
 /-- `llvm_symexec` symbolically executes deterministic silent instructions and terminators on
     source and target using O(1) AST head dispatch, handles symbolic `condBr`/`switch` branching
@@ -1979,33 +1802,21 @@ elab "llvm_symexec" : tactic => do
   let before := (← getMCtx).decls
   let outer ← execFallbackUsed.get
   execFallbackUsed.set false
-  try normalizeEnvFields catch _ => pure ()
+  discard <| tryStep normalizeEnvFields
   symexecLoop 128
   let used ← execFallbackUsed.get
   execFallbackUsed.set (outer || used)
   -- A refinement goal created by the run that is neither solved nor among the goals (dropped by
   -- a step that replaced the goal list) is put back, so it is reported as an unsolved goal.
-  let goals ← getGoals
-  let mut lost : List MVarId := []
   if used then
-    for (m, d) in (← getMCtx).decls do
-      if before.contains m || goals.contains m then continue
-      if !d.kind.isSyntheticOpaque then continue
-      if (← m.isAssigned) || (← m.isDelayedAssigned) then continue
-      if (← instantiateMVars d.type).isAppOf ``Config.IsRefinedBy then
-        if (← IO.getEnv "LNL_SYMEXEC_LOST").isSome then IO.eprintln s!"LOST goal {d.userName}"
-        lost := lost ++ [m]
-  unless lost.isEmpty do setGoals (goals ++ lost)
+    recoverLostRefinementGoals before
   if (← IO.getEnv "LNL_SYMEXEC_STUCK").isSome then
-    let desc : NextAction → String
-      | .ub => "ub" | .halted => "halted" | .instr n => s!"instr {(n.componentsRev.headD .anonymous).toString}"
-      | .term n => s!"term {(n.componentsRev.headD .anonymous).toString}" | .unknown => "unknown"
     for g in ← getGoals do
       let tgt ← instantiateMVars (← g.getType)
       if tgt.isAppOf ``Config.IsRefinedBy && tgt.getAppArgs.size ≥ 3 then
         let (a, b) ← g.withContext do
           return (← inspectConfig tgt.getAppArgs[1]!, ← inspectConfig tgt.getAppArgs[2]!)
-        IO.eprintln s!"SYMEXEC-STUCK src={desc a} tgt={desc b}"
+        IO.eprintln s!"SYMEXEC-STUCK src={nextActionDesc a} tgt={nextActionDesc b}"
 
 end Tactics
 

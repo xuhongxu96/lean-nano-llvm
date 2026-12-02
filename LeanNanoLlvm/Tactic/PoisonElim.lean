@@ -144,7 +144,7 @@ private def findPoisonOrLocal : TacticM (Option Name) := withMainContext do
 /-- Case-split every `PoisonOr` local into `.poison` / `.value`, keeping the local's name for
     the value. Immediately prunes `.poison` branches that already close by poison propagation
     (`simp only [simp_llvm]`), avoiding exponential `2^n` blowup on multi-argument functions. -/
-private def splitPoisonLocals : Nat → TacticM Unit
+def splitPoisonLocals : Nat → TacticM Unit
   | 0 => return
   | fuel + 1 => do
   let some nm ← findPoisonOrLocal | return
@@ -215,7 +215,7 @@ private def decomposeStep : TacticM Bool := withMainContext do
   return false
 
 /-- Decompose, split, and simplify one goal until only pure leaves remain. -/
-private def reduceGoal : Nat → TacticM (List MVarId)
+def reduceGoal : Nat → TacticM (List MVarId)
   | 0 => getGoals
   | fuel + 1 => do
   if ← closeImmediate then return []
@@ -266,7 +266,7 @@ private def reduceGoal : Nat → TacticM (List MVarId)
   return [← getMainGoal]
 
 /-- Reduce one value-refinement goal to pure leaves. -/
-private def reduceValueGoal : TacticM (List MVarId) := do
+def reduceValueGoal : TacticM (List MVarId) := do
   -- Fast path: source and target already agree (also covers `ptr`, `void` and vector values).
   -- Use `with_reducible` on `bv`/`float` so non-reflexive BitVec arithmetic is not unfolded,
   -- while still allowing default-transparency `refl` on `ptr`/`void`/aggregate values.
@@ -309,6 +309,7 @@ private def reduceValueGoal : TacticM (List MVarId) := do
 elab "llvm_bv" : tactic => do
   let mut out := #[]
   for g in ← getGoals do
+    if ← g.isAssigned then continue
     setGoals [g]
     let tgt ← instantiateMVars (← getMainTarget)
     if isDefinitionRefinement tgt.cleanupAnnotations then
@@ -316,7 +317,6 @@ elab "llvm_bv" : tactic => do
     else if tgt.isAppOf ``Config.IsRefinedBy then
       evalTactic (← `(tactic| llvm_symexec))
     for g' in ← getGoals do
-      if ← g'.isAssigned then continue
       setGoals [g']
       if (← instantiateMVars (← getMainTarget)).isAppOf ``Config.IsRefinedBy then
         out := out.push g'

@@ -31,8 +31,8 @@ namespace LeanNanoLlvm.Refinement
 open LeanNanoLlvm AST Semantics
 open Lean Elab Tactic Meta
 
-/-- Format a single `RegisterValue` in human-readable form for `llvm_disprove?`. -/
-private def formatRegisterValue : RegisterValue → String
+/-- Format a single `RegisterValue` in human-readable form for `llvm_disprove?` (internal). -/
+def formatRegisterValue : RegisterValue → String
   | .bv w .poison => s!"i{w} poison"
   | .bv w (.value bv) => s!"{bv.toNat}#{w}"
   | .float fty .poison => s!"{fty.print} poison"
