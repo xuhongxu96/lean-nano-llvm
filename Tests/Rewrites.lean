@@ -1,0 +1,14 @@
+import Tests.Rewrites.AddSub
+import Tests.Rewrites.BitwiseAnd
+import Tests.Rewrites.BitwiseOr
+import Tests.Rewrites.BitwiseXor
+import Tests.Rewrites.Cast
+import Tests.Rewrites.ControlFlow
+import Tests.Rewrites.FreezeFloat
+import Tests.Rewrites.IcmpEq
+import Tests.Rewrites.IcmpOrd
+import Tests.Rewrites.MinMax
+import Tests.Rewrites.MulDivRem
+import Tests.Rewrites.Select
+import Tests.Rewrites.Shift
+import Tests.Rewrites.Disprove

@@ -1,0 +1,3 @@
+# Tests of llvm/test/tools/llubi that are expected to fail, with the reason (one file name per
+# line, `#` starts a comment). lit reports an unexpected pass (XPASS) as a failure, so this list
+# must shrink as the gaps are closed. It is currently empty: every test passes.

@@ -12,3 +12,36 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: leanprover/lean-action@v1
+      - name: Run CLI smoke test
+        run: lake exe lean-nano-llvm
+      - name: Run standalone .ll regression suite
+        run: bash scripts/run_ll_tests.sh
+      - name: Verify transitive axioms
+        run: lake env lean scripts/audit_axioms.lean
+      - name: Verify narrow imports in Tests
+        run: bash scripts/check_imports.sh
+      - name: Verify no partial definitions anywhere
+        run: bash scripts/check_no_partial.sh
+      - name: Verify llvm_refine?? script recording and replay
+        run: python3 scripts/test_refine_script.py
+      - name: Measure tactic branch coverage
+        run: |
+          python3 scripts/tactic_coverage.py \
+            --suite tactic \
+            --lcov tactic-coverage.lcov \
+            --markdown tactic-coverage.md \
+            --min-coverage 100
+          cat tactic-coverage.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload tactic coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: tactic-coverage-lcov
+          path: tactic-coverage.lcov
+      - name: Install lit and FileCheck
+        run: |
+          pip install lit
+          sudo apt-get update
+          sudo apt-get install -y llvm-18-tools
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+      - name: Run LLVM llubi test suite (lit + FileCheck)
+        run: bash scripts/run_llubi_tests.sh

@@ -1,0 +1,611 @@
+import LeanNanoLlvm.Util.Config
+import LeanNanoLlvm.Util.AssocMap
+import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.AST.VScale
+import LeanNanoLlvm.AST.DataLayout
+import LeanNanoLlvm.AST.Print
+import LeanNanoLlvm.Semantics.Memory
+import LeanNanoLlvm.Semantics.Operations
+
+namespace LeanNanoLlvm.Semantics
+
+open AST
+
+/-! ### Objects values point into -/
+
+/-- The allocation ids a provenance refers to. -/
+def Provenance.ids : Provenance → List AllocId
+  | .nullary => []
+  | .concrete a => [a]
+  | .wildcard _ k _ => k.toList
+
+/-- The allocation ids of a bit's pointer fragment. -/
+def MemBit.ids : MemBit → List AllocId
+  | .concrete _ (some (p, _)) => p.ids
+  | _ => []
+
+/-- The allocation ids of a byte's pointer fragments. -/
+def MemByte.ids (b : MemByte) : List AllocId :=
+  (List.range 8).flatMap fun i => (b.getBit i).ids
+
+mutual
+/-- The allocation ids the value's pointers (and pointer fragments) refer to. -/
+def RegisterValue.ptrIds : RegisterValue → List AllocId
+  | .ptr _ (.value p) => p.prov.ids
+  | .byte _ bits => bits.flatMap MemBit.ids
+  | .vector _ es | .array _ es | .struct _ _ es => RegisterValue.ptrIdsList es
+  | _ => []
+def RegisterValue.ptrIdsList : List RegisterValue → List AllocId
+  | [] => []
+  | v :: vs => RegisterValue.ptrIds v ++ RegisterValue.ptrIdsList vs
+end
+
+/-! ### Observable Events -/
+
+/-- What an external call sees of the object a `nocapture` pointer argument points into, around
+the pointer (`SemanticsConfig.capturesNone`): the bytes before it (nearest first) and from it on.
+No address, no object identity. -/
+structure ArgView where
+  before : List MemByte
+  after  : List MemByte
+deriving DecidableEq
+
+/-- What an external call can observe of memory: the contents of the objects it can reach
+(`MachineState.extSeen`), as `(object, bytes)`, and for each argument the view of the object a
+`nocapture` pointer argument points into (`none` for the others). -/
+structure Seen where
+  objs  : List (AllocId × Array MemByte)
+  views : List (Option ArgView) := []
+deriving DecidableEq
+
+/-- Observable machine events emitted by small-step transitions (volatile I/O, external calls).
+An external call carries what it can observe of memory (`seen`), so an environment may depend on
+it, and a refinement must preserve it. -/
+inductive TraceEvent : Type where
+  | volatileLoad  (addrSpace : Nat) (addr : Nat) (bytes : Array MemByte)
+  | volatileStore (addrSpace : Nat) (addr : Nat) (bytes : Array MemByte)
+  | externalCall  (name : String) (args : List RegisterValue) (seen : Seen)
+deriving DecidableEq
+
+/-! ### Explicit Small-Step Call Frame & Abstract Machine State -/
+
+/-- Return continuation recorded in a caller's frame when awaiting a callee return. -/
+structure ReturnDest : Type where
+  destId     : InstructionId
+  retTy      : LlvmRetType
+  fmf        : FastMathFlags := {}
+  retAttrs   : List ValueAttr := []
+  isNoReturn : Bool := false
+  specLoad?  : Option (RegisterValue × RegisterValue) := none
+  /-- The caller's stack objects made inaccessible by a `tail` call (restored on return). -/
+  hidden     : List AllocId := []
+
+/-- Explicit activation record on the small-step call stack (mirrors `llubi::Frame`). -/
+structure CallFrame : Type where
+  defn          : Definition
+  curBlock      : BlockId
+  remainingCode : Code
+  terminator    : InstructionId × Terminator
+  registers     : AssocMap Identifier RegisterValue := ∅
+  frameAllocas  : List AllocId := []
+  returnDest?   : Option ReturnDest := none
+
+namespace CallFrame
+
+/-- Advance `remainingCode` after executing one instruction and optionally binding a register. -/
+@[simp, simp_step]
+def advance : CallFrame → Code → AssocMap Identifier RegisterValue → List AllocId → CallFrame
+  | ⟨defn, curBlk, _, term, _, _, retDest?⟩, code', regs', allocas' =>
+    ⟨defn, curBlk, code', term, regs', allocas', retDest?⟩
+
+@[simp, simp_step]
+def withRegisters : CallFrame → AssocMap Identifier RegisterValue → CallFrame
+  | ⟨defn, curBlk, code, term, _, allocas, retDest?⟩, regs' =>
+    ⟨defn, curBlk, code, term, regs', allocas, retDest?⟩
+
+@[simp, simp_step]
+def withReturnDest : CallFrame → Option ReturnDest → CallFrame
+  | ⟨defn, curBlk, code, term, regs, allocas, _⟩, retDest? =>
+    ⟨defn, curBlk, code, term, regs, allocas, retDest?⟩
+
+@[simp, simp_step]
+def jumpTo : CallFrame → BlockId → Code → (InstructionId × Terminator) →
+    AssocMap Identifier RegisterValue → CallFrame
+  | ⟨defn, _, _, _, _, allocas, retDest?⟩, nextBlk, code', term', regs' =>
+    ⟨defn, nextBlk, code', term', regs', allocas, retDest?⟩
+
+end CallFrame
+
+/-- One call to an external function: its name, argument values, and what it observes of memory. -/
+abbrev ExtCall := String × List RegisterValue × Seen
+
+/-- The environment of the functions a module only declares (with `SemanticsConfig.extCalls`):
+given the external calls made so far, the current one last, the value the call returns and the
+bytes it writes into existing objects. Refinement quantifies over every environment, so a source
+and its target see the same one; a refutation picks one (one that a real function can implement:
+the default returns zeros and writes nothing). -/
+structure ExtEnv : Type where
+  result : List ExtCall → RegisterValue := fun _ => .void
+  writes : List ExtCall → List (AllocId × Nat × Array MemByte) := fun _ => []
+  /-- Writes through `nocapture` pointer arguments (`SemanticsConfig.capturesNone`):
+  `(argument index, offset from the pointer, bytes)`. -/
+  argWrites : List ExtCall → List (Nat × Int × Array MemByte) := fun _ => []
+
+/-- The default environment: every call returns zero (of its type) and writes nothing. -/
+def ExtEnv.default : ExtEnv := {}
+
+instance : Inhabited ExtEnv := ⟨ExtEnv.default⟩
+
+/-- The environment in which the `k`-th external call (in the order the calls are made) returns
+`rs[k]` (then zero, once they run out, as for a value of another type) and writes nothing: a
+counterexample's environment, from the call results it reports. -/
+def ExtEnv.ofResults (rs : List RegisterValue) : ExtEnv where
+  result h := rs.getD (h.length - 1) .void
+
+/-- Pure small-step machine state (no `OracleState` or `fuel` — purely semantic). -/
+structure MachineState : Type where
+  frames       : List CallFrame
+  memory       : MemoryState := {}
+  config       : SemanticsConfig := .modern
+  dataLayout   : DataLayout := .default64LE
+  functions    : AssocMap FunctionId Definition := ∅
+  declarations : AssocMap FunctionId Declaration := ∅
+  /-- The external environment (`SemanticsConfig.extCalls`). -/
+  ext          : ExtEnv := {}
+  /-- The external calls made so far. -/
+  extHistory   : List ExtCall := []
+
+instance : Inhabited MachineState := ⟨{ frames := [] }⟩
+
+namespace MachineState
+
+@[simp, simp_step]
+def withFrames : MachineState → List CallFrame → MachineState
+  | ⟨_, mem, cfg, dl, fns, decls, ext, hist⟩, frames' =>
+    ⟨frames', mem, cfg, dl, fns, decls, ext, hist⟩
+
+/-- Whether a call to `fid` may be modelled as a C/C++ library call: `false` if the module defines
+`fid` or declares it `nobuiltin`. -/
+@[simp, simp_step]
+def allowLibcallsFor (st : MachineState) (fid : FunctionId) : Bool :=
+  -- A function the module defines is executed as defined, whatever its name (`malloc`,
+  -- `calloc`, `_Znwm`, ...): only declarations are modelled as library calls (as in llubi).
+  (st.functions.get? fid).isNone &&
+  !(((st.declarations.get? fid).map (·.isNoBuiltin)).getD false)
+
+@[simp, simp_step]
+def withFramesAndMemory : MachineState → List CallFrame → MemoryState → MachineState
+  | ⟨_, _, cfg, dl, fns, decls, ext, hist⟩, frames', mem' =>
+    ⟨frames', mem', cfg, dl, fns, decls, ext, hist⟩
+
+@[simp, simp_step]
+def withMemory : MachineState → MemoryState → MachineState
+  | ⟨frames, _, cfg, dl, fns, decls, ext, hist⟩, mem' =>
+    ⟨frames, mem', cfg, dl, fns, decls, ext, hist⟩
+
+/-- What an external call with arguments `argVals` observes of memory `mem`: the contents of the
+objects its pointer arguments point into, and of those that earlier external calls could reach
+(they escaped to the environment), each once, in order of first exposure. -/
+def extSeen (st : MachineState) (mem : MemoryState) (argVals : List RegisterValue) : Seen :=
+  let ids := ((st.extHistory.flatMap fun c => RegisterValue.ptrIdsList c.2.1) ++
+    RegisterValue.ptrIdsList argVals).eraseDups
+  { objs := ids.filterMap fun id => (mem.objects.get? id).map fun mo => (id, mo.bytes) }
+
+end MachineState
+
+/-- Small-step abstract machine configuration. -/
+inductive Config : Type where
+  | running       (st : MachineState)
+  | halted        (retVal : RegisterValue) (finalMem : MemoryState)
+  | ub            (msg : String)
+  | staticError   (msg : String)
+  | resourceError (err : ExecError)
+
+namespace Config
+
+@[simp, simp_step]
+def ofError : ExecError → Config
+  | .immediateUB msg => .ub msg
+  | .staticError msg => .staticError msg
+  | err => .resourceError err
+
+def toExcept : Config → Except ExecError RegisterValue
+  | .halted v _ => .ok v
+  | .ub msg => .error (.immediateUB msg)
+  | .staticError msg => .error (.staticError msg)
+  | .resourceError e => .error e
+  | .running _ => .error .outOfFuel
+
+end Config
+
+/-! ### Frame & Block Helpers (shared by `Step` and `Exec`) -/
+
+/-- Partition leading `phi` instructions from the remaining body of a basic block. -/
+@[simp_step]
+def splitPhis : Code → Code × Code
+  | [] => ([], [])
+  | (iid, .phi ty fmf inc md) :: rest =>
+    match splitPhis rest with
+    | (phis, body) => ((iid, .phi ty fmf inc md) :: phis, body)
+  | code => ([], code)
+
+/-- Free all stack `alloca` allocations belonging to a departing call frame. -/
+@[simp_step]
+def freeAllocaList (mem : MemoryState) : List AllocId → MemoryState
+  | [] => mem
+  | aid :: rest => freeAllocaList (mem.freeObject aid) rest
+
+theorem freeAllocaList_preserves_wf {mem : MemoryState} (hwf : MemoryState.WellFormed mem)
+    (allocas : List AllocId) : MemoryState.WellFormed (freeAllocaList mem allocas) := by
+  induction allocas generalizing mem with
+  | nil => exact hwf
+  | cons a rest ih => exact ih (MemoryState.freeObject_preserves_wf hwf a)
+
+/-- Write an SSA register result for an instruction ID (void IDs are no-ops). -/
+@[simp_step]
+def writeFrameReg (regs : AssocMap Identifier RegisterValue) (id : InstructionId)
+    (val : RegisterValue) : AssocMap Identifier RegisterValue :=
+  match id with
+  | .id rid => regs.insert (.local_id rid) val
+  | .void _ => regs
+
+/-- Structural check that a runtime `RegisterValue` matches an `LlvmType` (top-level shape & widths). -/
+@[simp, simp_step]
+def RegisterValue.matchesType : LlvmType → RegisterValue → Bool
+  | .int wTy, .bv wVal _ => wTy == wVal
+  | .byte wTy, .byte wVal _ => wTy == wVal
+  | .float ft1, .float ft2 _ => ft1 == ft2
+  | .ptr as1, .ptr as2 _ => as1 == as2
+  | .vector n _, .vector _ elems => n == elems.length
+  | .array n _, .array _ elems => n == elems.length
+  | .struct p1 fs1, .struct p2 _ fs2 => p1 == p2 && fs1.length == fs2.length
+  | _, _ => false
+
+/-- A parameter's callee attributes together with its call-site attributes (`[]` at an entry
+point, where there is no call site). -/
+def withSiteAttrs (callee site : List ValueAttr) : List ValueAttr :=
+  match site with
+  | [] => callee
+  | _ => callee ++ site
+
+@[simp] theorem withSiteAttrs_nil (callee : List ValueAttr) : withSiteAttrs callee [] = callee := rfl
+
+/-- The return attributes in effect when `frame` returns: its own, merged with the call site's
+(llubi applies both sets together, `handleAttributes`); the call site's are applied again by
+`finishCallerReturn`, which is idempotent. -/
+def retAttrsAtReturn (frame : CallFrame) (callers : List CallFrame) : List ValueAttr :=
+  match callers with
+  | caller :: _ =>
+    match caller.returnDest? with
+    | some rd => withSiteAttrs frame.defn.prototype.retAttrs rd.retAttrs
+    | none => frame.defn.prototype.retAttrs
+  | [] => frame.defn.prototype.retAttrs
+
+@[simp] theorem retAttrsAtReturn_nil (frame : CallFrame) :
+    retAttrsAtReturn frame [] = frame.defn.prototype.retAttrs := rfl
+
+/-- Bind formal parameters of a `Definition` to argument values, type-checking and applying callee parameter attributes. -/
+def bindFrameArgs (dl : DataLayout) (mem : MemoryState)
+    (argTys : List LlvmType) (isVarArg : Bool) (argAttrs : List (List ValueAttr))
+    (argNames : List LocalId) (argVals : List RegisterValue)
+    (siteAttrs : List (List ValueAttr) := []) :
+    Except ExecError (AssocMap Identifier RegisterValue) :=
+  let countBad :=
+    argNames.length != argTys.length ||
+    (if isVarArg then argVals.length < argNames.length else argVals.length != argNames.length)
+  if countBad then
+    .error (.staticError s!"Argument count mismatch: expected {argNames.length}, got {argVals.length}")
+  else
+    let rec go (i : Nat) : List LlvmType → List LocalId → List RegisterValue →
+        AssocMap Identifier RegisterValue → Except ExecError (AssocMap Identifier RegisterValue)
+      | ty :: ts, nm :: nms, v :: vs, acc =>
+        if !v.matchesType ty then
+          .error (.staticError s!"Unmatched argument type for %{nm}: expected [{ty.print}], got {v}")
+        else
+          -- Call-site and callee attributes of a parameter form one set (llubi
+          -- `handleAttributes(Ty, V, AttrsAtCallSite, AttrsAtCallee)`), applied in phase order
+          -- (`applyValueAttrsPure`). The call site's were also applied when the argument was
+          -- evaluated; applying them again is idempotent.
+          let attrs := byvalDeferredAttrs (withSiteAttrs (argAttrs.getD i []) (siteAttrs.getD i []))
+          match applyValueAttrsPure dl mem ty v attrs with
+          | .error e => .error e
+          | .ok v' => go (i + 1) ts nms vs (acc.insert (.local_id nm) v')
+      | _, _, _, acc => .ok acc
+    go 0 argTys argNames argVals ∅
+
+/-- Apply return-site FastMathFlags (non-input output flags) and return `ValueAttr`s. -/
+@[simp_step]
+def applyRetFMFAndAttrsPure (dl : DataLayout) (mem : MemoryState)
+    (retTy : LlvmRetType) (fmf : FastMathFlags) (retAttrs : List ValueAttr)
+    (retVal : RegisterValue) : Except ExecError RegisterValue :=
+  match retTy with
+  | .void => .ok .void
+  | .ret rTy =>
+    let v1Res := if fmf.any then
+      liftUnaryPure rTy.scalarType retVal fun
+        | .float ft (.value flt) => .ok (.float ft (handleFMF fmf false false flt))
+        | other => .ok other
+    else .ok retVal
+    match v1Res with
+    | .error e => .error e
+    | .ok v1 => applyValueAttrsPure dl mem rTy v1 retAttrs
+
+/-- Construct an initial `CallFrame` for entering `defn` with `argVals` (validating signature & param
+attrs, merged with the call site's `siteAttrs`). -/
+def mkEntryFrame (dl : DataLayout) (mem : MemoryState) (defn : Definition)
+    (argVals : List RegisterValue) (siteAttrs : List (List ValueAttr) := []) : Except ExecError CallFrame :=
+  match defn.prototype.type with
+  | .function _ argTys isVarArg =>
+    match defn.blocks with
+    | [] => .error (.staticError s!"Function @{defn.prototype.name} has no basic blocks")
+    | entryBlk :: _ =>
+      match bindFrameArgs dl mem argTys isVarArg defn.prototype.argAttrs defn.args argVals siteAttrs with
+      | .error e => .error e
+      | .ok regs =>
+        match splitPhis entryBlk.code with
+        | (phis, body) =>
+          if !phis.isEmpty then
+            .error (.staticError s!"Entry block %{entryBlk.id} of @{defn.prototype.name} cannot contain phi nodes")
+          else
+            .ok {
+              defn := defn
+              curBlock := entryBlk.id
+              remainingCode := body
+              terminator := entryBlk.terminator
+              registers := regs
+              frameAllocas := []
+              returnDest? := none
+            }
+  | ty => .error (.staticError s!"Expected function type for prototype, found [{ty.print}]")
+
+/-- Copy any `byval(T)` pointer arguments into fresh stack objects (freed on `ret`), as `llubi`
+does: the copy is allocated (aligned to the callee's `align`, else the call site's, else the ABI
+alignment of `T`), then the source is checked with the larger of that and the call-site alignment,
+then the bytes are copied. `siteAttrs` are the call site's parameter attributes. The copies are
+made before a tail call hides the caller's stack objects, so the source is read with `visible`
+(the objects hidden by this call) accessible. -/
+def applyByValCopies (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (defn : Definition) (frame : CallFrame) (siteAttrs : List (List ValueAttr) := [])
+    (visible : List AllocId := []) :
+    Except ExecError (CallFrame × MemoryState) :=
+  let rec go (i : Nat) (m : MemoryState) (regs : AssocMap Identifier RegisterValue)
+      (allocas : List AllocId) : List LocalId → Except ExecError (CallFrame × MemoryState)
+    | [] => .ok ({ frame with registers := regs, frameAllocas := allocas }, m)
+    | nm :: rest =>
+      let attrs := defn.prototype.argAttrs.getD i []
+      match attrs.findSome? (fun | .byval ty => some ty | _ => none) with
+      | none => go (i + 1) m regs allocas rest
+      | some byvalTy =>
+        let siteAlign := (siteAttrs.getD i []).findSome? (fun | .align a => some a | _ => none)
+        let calleeAlign := attrs.findSome? (fun | .align a => some a | _ => none)
+        let allocAlign := match calleeAlign with
+          | some a => a
+          | none => siteAlign.getD (dl.typeABIAlign byvalTy)
+        match regs.get? (.local_id nm) with
+        | some (.ptr as (.value p)) =>
+          let allocSize := dl.typeAllocSize byvalTy
+          match m.allocate dl cfg allocSize allocAlign nm.toString as .uninitialized .stack false with
+          | .error err => .error err
+          | .ok (newObj, m1) =>
+            match (m1.unhide visible).verifyMemAccess p allocSize (max allocAlign (siteAlign.getD 1)) false with
+            | .error err => .error err
+            | .ok (srcObj, srcOff) =>
+              let bytes := MemoryState.readObjectBytes srcObj srcOff allocSize
+              let m2 := m1.writeObjectBytes newObj.allocId 0 bytes
+              let newPtr := MemoryState.derivePointer dl newObj
+              go (i + 1) m2 (regs.insert (.local_id nm) (.ptr as (.value newPtr)))
+                (newObj.allocId :: allocas) rest
+        | some (.ptr _ .poison) => .error (.immediateUB "Invalid poison byval pointer argument.")
+        | _ => .error (.staticError s!"byval argument %{nm} must be a pointer")
+  if defn.prototype.argAttrs.any (fun as => as.any (fun | .byval _ => true | _ => false)) then
+    go 0 mem frame.registers frame.frameAllocas defn.args
+  else
+    .ok (frame, mem)
+
+private theorem applyByValCopies_go_wf {dl cfg defn frame siteAttrs visible i m regs allocas nms frame' mem'}
+    (hwf : MemoryState.WellFormed m)
+    (h : applyByValCopies.go dl cfg defn frame siteAttrs visible i m regs allocas nms = .ok (frame', mem')) :
+    MemoryState.WellFormed mem' := by
+  induction nms generalizing i m regs allocas with
+  | nil => unfold applyByValCopies.go at h; cases h; exact hwf
+  | cons nm rest ih =>
+    unfold applyByValCopies.go at h
+    dsimp only at h
+    split at h
+    · exact ih hwf h
+    · split at h
+      · cases ha : m.allocate dl cfg (dl.typeAllocSize _) _ nm.toString _ .uninitialized .stack false with
+        | error e => rw [ha] at h; cases h
+        | ok p =>
+          rw [ha] at h
+          dsimp only at h
+          split at h
+          · cases h
+          · exact ih (MemoryState.writeObjectBytes_preserves_wf (MemoryState.allocate_preserves_wf hwf ha) _ _ _) h
+      · cases h
+      · cases h
+
+theorem applyByValCopies_preserves_wf {dl cfg mem defn frame siteAttrs visible frame' mem'}
+    (hwf : MemoryState.WellFormed mem)
+    (h : applyByValCopies dl cfg mem defn frame siteAttrs visible = .ok (frame', mem')) :
+    MemoryState.WellFormed mem' := by
+  unfold applyByValCopies at h
+  split at h
+  · exact applyByValCopies_go_wf hwf h
+  · cases h; exact hwf
+
+/-- Construct entry `CallFrame` and perform any `byval(T)` stack copies. -/
+def mkEntryFrameWithMem (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (defn : Definition) (argVals : List RegisterValue) (siteAttrs : List (List ValueAttr) := [])
+    (visible : List AllocId := []) :
+    Except ExecError (CallFrame × MemoryState) :=
+  -- the function runs at the machine's `vscale`: its scalable vector types are instantiated
+  -- (the identity for a function without them, see `Definition.atVScale`)
+  match mkEntryFrame dl mem (defn.atVScale cfg.vscale) argVals siteAttrs with
+  | .error e => .error e
+  | .ok frame => applyByValCopies dl cfg mem (defn.atVScale cfg.vscale) frame siteAttrs visible
+
+theorem mkEntryFrameWithMem_preserves_wf {dl cfg mem defn argVals siteAttrs visible frame' mem'}
+    (hwf : MemoryState.WellFormed mem)
+    (h : mkEntryFrameWithMem dl cfg mem defn argVals siteAttrs visible = .ok (frame', mem')) :
+    MemoryState.WellFormed mem' := by
+  unfold mkEntryFrameWithMem at h
+  cases hmk : mkEntryFrame dl mem (defn.atVScale cfg.vscale) argVals siteAttrs with
+  | error e => rw [hmk] at h; cases h
+  | ok frame => rw [hmk] at h; exact applyByValCopies_preserves_wf hwf h
+
+/-- The type of a value, as far as the value determines it (`none` for `void`). -/
+def RegisterValue.inferType? : RegisterValue → Option LlvmType
+  | .bv w _ => some (.int w)
+  | .byte w _ => some (.byte w)
+  | .float ft _ => some (.float ft)
+  | .ptr as _ => some (.ptr as)
+  | .vector et es => some (.vector es.length et)
+  | .array et es => some (.array es.length et)
+  | .struct p tys _ => some (.struct p tys)
+  | .void => none
+
+/-- Whether argument values fit a callee's parameter types (count, and each value's type,
+including vector element types). -/
+def callArgsFit (ps : List LlvmType) (isVarArg : Bool) (argVals : List RegisterValue) : Bool :=
+  (if isVarArg then argVals.length ≥ ps.length else argVals.length == ps.length) &&
+  (ps.zip argVals).all fun (t, v) =>
+    v.matchesType t &&
+      match t, v.inferType? with
+      | .vector _ et, some (.vector _ et') => et.beq et'
+      | _, _ => true
+
+/-- `some msg` if a call with return type `retTy` and arguments `argVals` does not match the
+callee's function type `calleeTy`: immediate UB (LangRef `call`: "If the function signature does
+not match the function type of the call, the behavior is undefined"), reported with llubi's
+message (the call's function type, then the callee's). -/
+def callSignatureMismatch? (retTy : LlvmRetType) (calleeTy : LlvmType)
+    (argVals : List RegisterValue) (callTy? : Option LlvmType := none) : Option String :=
+  match callTy?, calleeTy with
+  | some ct, .function _ _ _ =>
+    -- the call's function type is known (parsed IR): it must equal the callee's, as in llubi
+    if ct.beq calleeTy then none
+    else some s!"Indirect call through a function pointer with mismatched signature. Expected: {ct.print}, Actual: {calleeTy.print}"
+  | none, .function cRet ps va =>
+    let argsOk := callArgsFit ps va argVals
+    if cRet != retTy || !argsOk then
+      let callTy : LlvmType :=
+        if argsOk then .function retTy ps va
+        else match argVals.mapM RegisterValue.inferType? with
+          | some tys => .function retTy tys false
+          | none => .function retTy ps va
+      some s!"Indirect call through a function pointer with mismatched signature. Expected: {callTy.print}, Actual: {calleeTy.print}"
+    else none
+  | _, _ => none
+
+/-- The parameter attributes of a declared callee, merged with the call site's, applied to the
+arguments (llubi `handleAttributes`, before it finds that the function has no body). -/
+def checkDeclArgAttrs (dl : DataLayout) (mem : MemoryState) (d : Declaration)
+    (siteAttrs : List (List ValueAttr)) (argVals : List RegisterValue) : Except ExecError Unit :=
+  match d.type with
+  | .function _ ps _ =>
+    let rec go (i : Nat) : List LlvmType → List RegisterValue → Except ExecError Unit
+      | ty :: ts, v :: vs =>
+        match applyValueAttrsPure dl mem ty v
+            (byvalDeferredAttrs (withSiteAttrs (d.argAttrs.getD i []) (siteAttrs.getD i []))) with
+        | .error e => .error e
+        | .ok _ => go (i + 1) ts vs
+      | _, _ => .ok ()
+    go 0 ps argVals
+  | _ => .ok ()
+
+/-- A call to a function the module does not define: UB if its declaration's type does not
+match the call or an argument violates the declaration's parameter attributes, otherwise outside
+what we execute. -/
+def externalCallConfig (st : MachineState) (fid : FunctionId) (retTy : LlvmRetType)
+    (argVals : List RegisterValue) (callTy? : Option LlvmType := none) (mem : MemoryState := {})
+    (siteAttrs : List (List ValueAttr) := []) : Config :=
+  match st.declarations.get? fid with
+  | some d =>
+    match callSignatureMismatch? retTy (d.atVScale st.config.vscale).type argVals callTy? with
+    | some msg => .ub msg
+    | none =>
+      match checkDeclArgAttrs st.dataLayout mem d siteAttrs argVals with
+      | .error (.immediateUB msg) => .ub msg
+      | _ => .staticError s!"Call to undefined external function @{fid}"
+  | none => .staticError s!"Call to undefined external function @{fid}"
+
+/-- Check that a callsite's return type and `byval` attributes match the callee prototype. -/
+def checkCallSignatureAndByVal (_dl : DataLayout) (retTy : LlvmRetType)
+    (callArgAttrs : List (List ValueAttr)) (defn : Definition) (siteCC : String := "")
+    (argVals : List RegisterValue := []) (callTy? : Option LlvmType := none) :
+    Except ExecError Unit :=
+  match defn.prototype.type with
+  | .function _ _ _ =>
+    match callSignatureMismatch? retTy defn.prototype.type argVals callTy? with
+    | some msg => .error (.immediateUB msg)
+    | none =>
+    if defn.prototype.callingConv != siteCC then
+      .error (.immediateUB "Mismatched calling convention between callee and callsite.")
+    else
+      let rec go (i : Nat) : List (List ValueAttr) → Except ExecError Unit
+        | [] =>
+          -- Check if callee has any remaining byval params past callArgAttrs
+          if (defn.prototype.argAttrs.drop i).any (fun as => as.any (fun | .byval _ => true | _ => false)) then
+            .error (.immediateUB "Mismatched byval attribute between callee and callsite")
+          else .ok ()
+        | cAttrs :: rest =>
+          let pAttrs := defn.prototype.argAttrs.getD i []
+          let cByVal := cAttrs.findSome? (fun | .byval ty => some ty | _ => none)
+          let pByVal := pAttrs.findSome? (fun | .byval ty => some ty | _ => none)
+          match cByVal, pByVal with
+          | none, none => go (i + 1) rest
+          | some t1, some t2 =>
+            if t1 == t2 then go (i + 1) rest
+            else .error (.immediateUB "Mismatched byval attribute between callee and callsite")
+          | _, _ =>
+            .error (.immediateUB "Mismatched byval attribute between callee and callsite")
+      go 0 callArgAttrs
+  | _ => .error (.staticError "Callee does not have function type")
+
+/-- Construct a callee entry frame for a `call` instruction, checking signature & `byval` match. -/
+def mkCallEntryFrameWithMem (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
+    (retTy : LlvmRetType) (callArgAttrs : List (List ValueAttr))
+    (defn : Definition) (argVals : List RegisterValue) (siteCC : String := "")
+    (visible : List AllocId := []) (siteFnTy? : Option LlvmType := none) : Except ExecError (CallFrame × MemoryState) :=
+  -- the callee's signature at the machine's `vscale`, as the call site's types are
+  match checkCallSignatureAndByVal dl retTy callArgAttrs (defn.atVScale cfg.vscale) siteCC argVals siteFnTy? with
+  | .error e => .error e
+  | .ok () => mkEntryFrameWithMem dl cfg mem defn argVals callArgAttrs visible
+
+theorem mkCallEntryFrameWithMem_preserves_wf {dl cfg mem retTy callArgAttrs defn argVals siteCC visible siteFnTy? frame' mem'}
+    (hwf : MemoryState.WellFormed mem)
+    (h : mkCallEntryFrameWithMem dl cfg mem retTy callArgAttrs defn argVals siteCC visible siteFnTy? = .ok (frame', mem')) :
+    MemoryState.WellFormed mem' := by
+  unfold mkCallEntryFrameWithMem at h
+  cases hc : checkCallSignatureAndByVal dl retTy callArgAttrs (defn.atVScale cfg.vscale) siteCC argVals siteFnTy? with
+  | error e => rw [hc] at h; cases h
+  | ok u => rw [hc] at h; exact mkEntryFrameWithMem_preserves_wf hwf h
+
+/-- Construct the initial small-step `Config` for calling `defn` with `argVals` in `(cfg, dl, initMem)`. -/
+def initCallConfig (cfg : SemanticsConfig) (dl : DataLayout) (initMem : MemoryState)
+    (fns : AssocMap FunctionId Definition := ∅) (decls : AssocMap FunctionId Declaration := ∅)
+    (defn : Definition) (argVals : List RegisterValue) (ext : ExtEnv := {}) : Config :=
+  match mkEntryFrameWithMem dl cfg initMem defn argVals with
+  | .ok (frame', mem') =>
+    .running {
+      frames := [frame']
+      memory := mem'
+      config := cfg
+      dataLayout := dl
+      functions := fns
+      declarations := decls
+      ext := ext
+    }
+  | .error e => Config.ofError e
+
+/-- Helper: extract the `LlvmRetType` from a `Definition`'s prototype. -/
+@[simp, simp_step]
+def _root_.LeanNanoLlvm.AST.Definition.retType? (defn : Definition) : Option LlvmRetType :=
+  match defn.prototype.type with
+  | .function retTy _ _ => some retTy
+  | _ => none
+
+attribute [simp_step] AssocMap.get?_insert AssocMap.get?_empty
+
+end LeanNanoLlvm.Semantics

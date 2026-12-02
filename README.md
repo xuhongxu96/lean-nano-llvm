@@ -1,178 +1,201 @@
 # lean-nano-llvm
 
-Lean formalization of a small, executable LLVM-like IR with parsing, printing, wellformedness, operational semantics, explicit `undef` modeling, and refinement proofs.
+A zero-dependency Lean 4 formalization of LLVM IR.
 
-At the core, this project lets you write tiny LLVM programs directly in Lean and prove program optimizations correct.
+> [!WARNING]
+> **Not yet human-reviewed.** The source code and documentation in this repository were largely generated with AI assistance and have **not yet been reviewed by a human**. Do not rely on them as audited specifications or proofs without independent review.
 
-This project is a research and experimentation artifact, not a production LLVM verification toolchain.
+Write LLVM IR directly inside Lean, run it with a verified interpreter, and prove (or disprove) program optimizations in Lean's kernel using only standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
+
+## Examples
+
+### 1. Prove a width-generic optimization (`llvm_refine`)
 
 ```lean
-theorem ret_add_x_0_is_refined_by_ret_x :
+import LeanNanoLlvm.Tactic.Refine
+import LeanNanoLlvm.AST.Syntax
+
+open LeanNanoLlvm LeanNanoLlvm.Refinement
+open scoped LeanNanoLlvm.AST.Syntax
+
+theorem add_zero_generic (w : Nat) :
   [llvm-definition|
-    define i8 @f(i8 %x) {
+    define i$(w) @f(i$(w) %x) {
     entry:
-      ret i8 %x
+      %r = add i$(w) %x, 0
+      ret i$(w) %r
     }
-  ] ⊑ [llvm-definition|
-    define i8 @f(i8 %x) {
+  ] ⊒ [llvm-definition|
+    define i$(w) @f(i$(w) %x) {
     entry:
-      %x = add i8 %x, 0
+      ret i$(w) %x
+    }
+  ] := by
+  llvm_refine
+```
+
+Use `llvm_refine?` to print a fast `Try this:` script, or `llvm_refine??` to print the complete step-by-step proof.
+
+### 2. Disprove an unsound optimization (`llvm_disprove`)
+
+Adding `nsw` to `add` can turn a defined result into `poison`. `llvm_disprove` finds a counterexample and certifies the refutation in Lean's kernel:
+
+```lean
+import LeanNanoLlvm.Tactic.Disprove
+import LeanNanoLlvm.AST.Syntax
+
+open LeanNanoLlvm LeanNanoLlvm.Refinement
+open scoped LeanNanoLlvm.AST.Syntax
+
+example : ¬ ([llvm-definition|
+    define i8 @f(i8 %x, i8 %y) {
+    entry:
+      %r = add i8 %x, %y
+      ret i8 %r
+    }
+  ] ⊒ [llvm-definition|
+    define i8 @f(i8 %x, i8 %y) {
+    entry:
+      %r = add nsw i8 %x, %y
+      ret i8 %r
+    }
+  ]) := by
+  llvm_disprove
+```
+
+### 3. Module-aware refinement with external calls (`⊒⟨env⟩`)
+
+```lean
+def extVoidEnv : RefinementEnv :=
+  RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare void @ext(i32)]]⟩ .alive2
+
+example : [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      %y = add i32 %x, 0
+      call void @ext(i32 %y)
+      ret i32 %x
+    }
+  ] ⊒⟨extVoidEnv⟩ [llvm-definition|
+    define i32 @f(i32 %x) {
+    entry:
+      call void @ext(i32 %x)
+      ret i32 %x
+    }
+  ] := by
+  llvm_refine
+```
+
+### 4. Inspect or finish pure `BitVec` goals (`llvm_bv`)
+
+When `llvm_refine` cannot close a leaf automatically, it leaves the exact `BitVec` goal `llvm_bv` produces, over `arg0`, `arg1`, ... with named poison guards:
+
+```lean
+example : [llvm-definition|
+    define i8 @f(i8 noundef range(0, 10) %x) {
+    entry:
+      %c = icmp ult i8 %x, 10
+      %r = select i1 %c, i8 %x, i8 0
+      ret i8 %r
+    }
+  ] ⊒ [llvm-definition|
+    define i8 @f(i8 noundef range(0, 10) %x) {
+    entry:
       ret i8 %x
     }
   ] := by
-  -- ...
+  llvm_bv
+  -- leaves pure BitVec goals over `arg0` with the range guard in context
+  bv_omega
 ```
 
-> See [LeanNanoLlvm/Refinement/Test.lean](LeanNanoLlvm/Refinement/Test.lean#L26) for the full proof.
->
-> This theorem says: the program `ret x` refines the program `add x, 0`,
-> where `x` is a variable of type `i8` (a signed integer of width `8`).
-
-It also supports symbolic widths and explicit `undef`, so you can prove width-generic theorems about nondeterministic behavior:
-
-```lean
-theorem undef_add_is_refined_by_undef_mul2_generic (w : Nat) :
-  [llvm-1-definition|
-    define i$0 @f() {
-      entry:
-        %x = mul i$0 undef, 2
-        ret i$0 %x
-    }
-  ].instantiateWidths (singletonWidths w)
-  ⊑
-  [llvm-1-definition|
-    define i$0 @f() {
-      entry:
-        %x = add i$0 undef, undef
-        ret i$0 %x
-    }
-  ].instantiateWidths (singletonWidths w) := by
-  -- ...
-
-theorem undef_mul2_is_not_refined_by_undef_add_generic (w : Nat) (hpos : 0 < w) :
-  ¬ ([llvm-1-definition|
-    define i$0 @f() {
-      entry:
-        %x = add i$0 undef, undef
-        ret i$0 %x
-    }
-  ].instantiateWidths (singletonWidths w)
-  ⊑
-  [llvm-1-definition|
-    define i$0 @f() {
-      entry:
-        %x = mul i$0 undef, 2
-        ret i$0 %x
-    }
-  ].instantiateWidths (singletonWidths w)) := by
-  -- ...
-```
-
-> See [LeanNanoLlvm/Refinement/Test.lean](LeanNanoLlvm/Refinement/Test.lean#L333) and [LeanNanoLlvm/Refinement/Test.lean](LeanNanoLlvm/Refinement/Test.lean#L422) for the full proofs.
->
-> Here `y ⊑ x` has two parts: if the source program `x` is defined for every
-> `undef` supply then the target program `y` must also be defined for every
-> supply, and every value successfully produced by the target program `y` must
-> either already be returned exactly by the source program `x` under some
-> supply, or be justified by a poison-aware source return.
->
-> In this example, that means: for every instantiated bitwidth `w`, every value
-> produced by `mul undef, 2` is already allowed by `add undef, undef`. The
-> converse fails for positive widths, because `add undef, undef` can produce
-> `1` from the supply `[1, 0]`, while `mul undef, 2` can only produce even
-> results.
-
-## Why it is interesting
-
-- Arbitrary-width refinement proofs: write one symbolic-width program and prove a theorem for every concrete width.
-- Executable semantics: instantiate widths, run the program, and get a concrete result.
-- Surface syntax inside Lean: programs can be written in an LLVM-like notation instead of raw constructors.
-- Syntax + printing + unexpansion: symbolic widths such as `i$0` round-trip through the frontend.
-- Structural wellformedness checks: definitions, declarations, instructions, terminators, scopes, and argument values are checked explicitly.
-
-## What the project provides
-
-- An AST for a small LLVM-like language in [LeanNanoLlvm/AST](LeanNanoLlvm/AST/Test.lean)
-- Quasiquoters such as:
-  - `[llvm-type| ...]`
-  - `[llvm-exp| ...]`
-  - `[llvm-instruction| ...]`
-  - `[llvm-definition| ...]`
-- Symbolic widths via `ConcreteOrMVar`, so widths can be reused across return types, argument types, and instructions
-- Width instantiation from symbolic programs to concrete programs
-- Operational semantics for integer expressions and single-block definitions
-- Explicit `undef` supply threading for execution and proofs
-- A refinement relation with both definedness and value components: if the source `x` is defined for every `undef` supply then so is the target `y`, and every value produced by `y` must either be returned exactly by `x` or be covered by a poison-aware source return
-
-## Small executable example
-
-The project can also execute instantiated symbolic programs. The theorem in [Semantics/Test.lean](LeanNanoLlvm/Semantics/Test.lean#L197) proves:
-
-```lean
-runInstantiatedDefinition (singletonWidths 8) [llvm-1-definition|
-    define i$0 @f(i$0 %a) {
-    entry:
-      %x = add i$0 %a, 1
-      ret i$0 %x
-    }
-  ] [ .bv 8 (.value (2 : BitVec 8)) ]
-  = .ok (.bv 8 (.value (3 : BitVec 8)))
-```
-
-So a symbolic-width function can be instantiated at width `8` and run concretely.
-
-## Supported IR constructs
-
-Currently, the IR supports:
-
-- integer types
-- function types
-- integer binary operations such as `add`
-- conversions such as `trunc`, `zext`, `sext`
-- `undef` values via an explicit external supply
-- `freeze` (turns `poison` to `0`, which may not be exactly the same as LLVM)
-- `ret`
-- single basic block function bodies
-
-This is enough to state and prove small optimization theorems cleanly.
-
-## Limitations
-
-This is not a full LLVM model. Important current limitations:
-
-- No multi-basic-block control flow
-- No memory model
-- No loads, stores, pointers, or aliasing reasoning
-- No calls, external effects, or interprocedural semantics
-- No phi nodes
-- `undef` is modeled by an explicit supply of concrete values, not LLVM's full nondeterministic semantics
-- `freeze` currently maps `poison` to `0`, which is a simplification of LLVM behavior
-- Execution requires concrete widths; symbolic-width programs must be instantiated before running
-
-## Build
+### 5. Run `.ll` files from the CLI
 
 ```bash
-lake build
+lake exe lean-nano-llvm run Tests/ll/fib.ll
+lake exe lean-nano-llvm llubi --verbose < Tests/ll/fib.ll
 ```
 
-Useful test files:
+`lean-nano-llvm llubi` matches upstream LLVM's [`llubi`](https://github.com/llvm/llvm-project/tree/main/llvm/tools/llubi) byte for byte, including its CLI, `--verbose` trace, diagnostics, and seeded `mt19937_64` RNG. All 246 upstream tests in `llvm/test/tools/llubi` pass unmodified under `lit` + `FileCheck`.
 
-- [AST/Test.lean](LeanNanoLlvm/AST/Test.lean)
-- [Semantics/Test.lean](LeanNanoLlvm/Semantics/Test.lean)
-- [Refinement/Test.lean](LeanNanoLlvm/Refinement/Test.lean)
+## Key Features
 
-## Direction
+- **Zero dependencies, standard axioms only.** Pure Lean 4 (`v4.28.0`) with no Mathlib, no `sorry`, no `native_decide`, and no `partial` definitions.
+- **Relational spec + sound interpreter.** `Step` models nondeterminism relationally. `execStep` / `runSteps` is a kernel-reducible interpreter proven sound against `Step`.
+- **Broad LLVM IR coverage.** Bit-level memory and provenance, byte types (`bN`), `DataLayout`, IEEE-754 floats (`half` through `ppc_fp128`) with fast-math flags, control flow (`br`, `switch`, `invoke`, `phi`), attributes (`noundef`, `range`, `captures(none)`, ...), structs, fixed and scalable vectors (`<vscale x N x T>`), and intrinsics.
+- **Configurable `undef`.** Defaults to `SemanticsConfig.modern` (`undef` disabled). Use `x ⊒[.withUndef] y` for legacy `undef`.
 
-The project is aimed at a sweet spot:
+## How It Differs from Lean-MLIR and Vellvm
 
-- small enough that semantics and proofs stay readable
-- expressive enough to demonstrate real program refinement arguments
-- structured enough to grow toward richer LLVM features later
+- **Focus on translation validation.** `lean-nano-llvm` is built to prove or disprove concrete IR rewrites (like Alive2), not to serve as a general compiler-verification framework.
+- **Plain, untyped AST.** Functions are represented directly with named registers and basic blocks. We do not enforce SSA dominance or static typing in the AST, which keeps parsing and executing real `.ll` files simple.
+- **No external dependencies.** Unlike Lean-MLIR (which models general MLIR dialects and uses Mathlib) or Vellvm (built in Rocq/Coq with interaction trees), `lean-nano-llvm` is a standalone Lean 4 codebase with a direct small-step relation and a matching `llubi` interpreter.
+
+## Tactics at a Glance
+
+| Tactic | Import | Purpose |
+| --- | --- | --- |
+| `llvm_refine` | `LeanNanoLlvm.Tactic.Refine` | Symbolic execution, poison elimination, and automatic closers |
+| `llvm_refine?` / `llvm_refine??` | `LeanNanoLlvm.Tactic.Refine` | Print a fast `llvm_bv` script (`?`) or full step-by-step proof (`??`) |
+| `llvm_bv` | `LeanNanoLlvm.Tactic.PoisonElim` | Reduce refinement to pure `BitVec` / `Bool` / `IEEEFloat` goals |
+| `llvm_intro; llvm_symexec` | `LeanNanoLlvm.Tactic.Symexec` | Unpack and symbolically execute both sides |
+| `llvm_disprove` / `llvm_disprove?` | `LeanNanoLlvm.Tactic.Disprove` | Find and certify a counterexample for `¬ (x ⊒ y)` |
+| `llvm_simp` / `llvm_wf` / `llvm_step` | `LeanNanoLlvm.Tactic.Simp` | Layered simplifiers (`simp_llvm`, `simp_wellform`, `simp_step`) |
+
+## Project Layout
+
+`LeanNanoLlvm/` is split into six layers. Lower layers never import higher ones.
+
+- **`Util/`** — small standalone libraries with no LLVM dependencies:
+  - `AssocMap`, `Text`, `Hex`, `CFormat`: maps, formatting helpers, and `printf` format parsing.
+  - `Poison`, `Oracle`, `Config`: `PoisonOr` values, PRNG oracle (`mt19937_64`), and `SemanticsConfig` presets (`modern`, `withUndef`, `alive2`).
+  - `IEEEFloat`, `MathLib`: IEEE-754 float math (`half` through `x86_fp80` and `ppc_fp128`) and correctly rounded `libm` functions.
+- **`AST/`** — LLVM IR syntax, text I/O, and Lean quotations:
+  - `AST`, `DataLayout`, `VScale`, `Resolve`: core IR types, `DataLayout` queries, scalable vector instantiation, and named-type resolution.
+  - `Lexer`, `Parser`, `FloatLiteral`, `Print`: `.ll` text parser (including hex, decimal, and `f0x` floats) and printer.
+  - `Syntax`, `Unexpander`: `[llvm| ...]`, `[llvm-definition| ...]`, etc. with `i$(w)` antiquotations and pretty goal views.
+- **`Semantics/`** — operational semantics only (no refinement or tactics):
+  - `IntOps`, `FloatOps`, `Value`, `Bytes`, `FreezeUndef`, `GEP`, `Memory`, `Display`: values, scalar/vector arithmetic, bit-level memory with provenance, `bN` bytes, `freeze`/`undef`, and GEP math.
+  - `Operations`, `Intrinsics/` (`Pure`, `Math`, `Constrained`, `Alloc`, `MemTransfer`, `VectorMemory`, `Libc`), `Module`, `Wellformed`: instruction evaluators, intrinsics, globals, and well-formedness checks.
+  - `Machine`, `Step`, `StepLemmas`, `Behaviours`: machine state, call frames, small-step relation `Step`, and observable behaviours (`Terminates`, `AbortsAfter`, `DivergesAfter`, `Reacts`).
+  - `Exec`, `Determinism`, `DeterminismInstr`: sound executable interpreter (`execStep` / `runSteps`) and determinism lemmas for choice-free steps.
+- **`Refinement/`** — refinement and refutation theory (no tactic code):
+  - `Memory`, `Value`, `Trace`, `Refinement`, `AttrOrder`, `Erase`: memory injections, `⊑`/`⊒` refinement, attribute ordering, and error-message erasure.
+  - `Lemmas`, `ExecStep`, `FreshObject`, `LlText`: `@[simp_llvm]`/`@[simp_step]` rules, `execStep` bridges, fresh-object framing, and `ll_def%`/`ll_refines%` elaborators.
+  - `Refutation/` (`Lemmas`, `Avoids`, `ExecStep`, `Reloc`, `OracleRun`): kernel-pure refutation lemmas, `Config.Avoids`, relocation certificates, and free-oracle certificates.
+- **`Tactic/`** — proof automation:
+  - `Simp`: `simp_llvm`, `simp_wellform`, `simp_step` and their `llvm_*` tactics.
+  - `Symexec`: `llvm_intro` and `llvm_symexec` symbolic execution, plus step recording for `llvm_refine??`.
+  - `PoisonElim`: `llvm_bv` reduces value refinement to pure `BitVec` / `Bool` / `IEEEFloat` goals.
+  - `Refine`: `llvm_refine`, `llvm_refine?`, and `llvm_refine??` with automatic closers (`grind`, `bv_omega`, `llvm_bool_cases`).
+  - `Disprove` & `Disprove/` (`Options`, `Search`, `Stepper`): `llvm_disprove` witness search and kernel-checked refutation.
+- **`Run.lean` & `Llubi/`** — CLI tools:
+  - `Run.lean`: `lean-nano-llvm run` executes `.ll` files with configurable semantics flags.
+  - `Llubi/` (`Driver`, `AsmWriter`, `IntrinsicAttrs`): `lean-nano-llvm llubi` matches upstream `llubi`'s CLI, trace output, and intrinsic attributes.
+
+Import only the module you need (for example `LeanNanoLlvm.Tactic.Refine` instead of the `LeanNanoLlvm` umbrella) to keep incremental builds fast. CI enforces this with `scripts/check_imports.sh`.
+
+## Build & Tests
+
+```bash
+lake build                                                    # build library, CLI, and Tests/
+bash scripts/run_ll_tests.sh                                  # standalone .ll tests
+bash scripts/run_llubi_tests.sh [llvm/test/tools/llubi]       # upstream LLVM llubi suite (lit + FileCheck)
+lake env lean scripts/audit_axioms.lean                       # verify standard axioms only
+bash scripts/check_imports.sh                                 # verify narrow imports in Tests/
+bash scripts/check_no_partial.sh                              # verify no `partial` definitions
+python3 scripts/test_refine_script.py                         # verify `llvm_refine??` scripts & replay
+python3 scripts/tactic_coverage.py --suite tactic --min-coverage 100  # verify 100% tactic branch coverage
+```
+
+Test suites under `Tests/`:
+- [Tests/AST.lean](Tests/AST.lean) & [Tests/Unexpander/](Tests/Unexpander/) — parser, printer, and unexpander round-trips
+- [Tests/Semantics/](Tests/Semantics/) — operational semantics, kernel evaluation, and `runSteps_sound`
+- [Tests/Refinement/](Tests/Refinement/) — refinement, simulation, memory forwarding, and `llvm_disprove` regressions
+- [Tests/Tactic/](Tests/Tactic/) — tactic unit tests (100% branch coverage across all 5 core tactic modules)
+- [Tests/Rewrites/](Tests/Rewrites/), [Tests/Alive2/](Tests/Alive2/), [Tests/alive2_issues/](Tests/alive2_issues/) — optimization proofs and Alive2 regressions
+- [Tests/ll/](Tests/ll/) & [Tests/llubi/](Tests/llubi/) — standalone `.ll` and upstream `llubi` suites
 
 ## Acknowledgments
 
-This project reuses and adapts some code from
-[Lean-MLIR](https://github.com/opencompl/lean-mlir) and is also informed by
-prior LLVM formalization efforts such as
-[Vellvm](https://github.com/vellvm/vellvm), although no Vellvm code is included
-in this repository.
+This project draws inspiration from [Lean-MLIR](https://github.com/opencompl/lean-mlir) and [Vellvm](https://github.com/vellvm/vellvm), and uses upstream LLVM's [`llubi`](https://github.com/llvm/llvm-project/tree/main/llvm/tools/llubi) as a semantic reference.
