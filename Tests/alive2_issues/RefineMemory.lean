@@ -218,7 +218,7 @@ define i8 @tgt() {
   ret i8 poison
 }
 " := by
-  llvm_refine
+  llvm_bv
   refine Config.IsRefinedBy.of_alloca_both rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro obj mem' hspec
   simp only [finishRegInstr, CallFrame.advance, MachineState.withFramesAndMemory]

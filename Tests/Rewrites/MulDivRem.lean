@@ -233,7 +233,7 @@ theorem udiv_exact_mul_cancel_2 :
         ret i32 %x
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_eq] at h; simp; omega
 
 theorem udiv_exact_mul_cancel_7 :
@@ -250,7 +250,7 @@ theorem udiv_exact_mul_cancel_7 :
         ret i32 %x
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_eq] at h; simp; omega
 
 theorem udiv_mul_nuw_cancel_3 :
@@ -267,7 +267,7 @@ theorem udiv_mul_nuw_cancel_3 :
         ret i32 %x
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq
   simp [BitVec.toNat_mul_of_not_umulOverflow ‹_›]
 
@@ -285,7 +285,7 @@ theorem udiv_pow2_to_lshr_16 :
         ret i64 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
 
 theorem udiv_pow2_to_lshr_8 :
@@ -302,7 +302,7 @@ theorem udiv_pow2_to_lshr_8 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
 
 theorem urem_pow2_to_and_256 :
@@ -319,7 +319,7 @@ theorem urem_pow2_to_and_256 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_umod, BitVec.toNat_and]
   exact (Nat.and_two_pow_sub_one_eq_mod _ 8).symm
 
@@ -337,7 +337,7 @@ theorem urem_pow2_to_and_8 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_umod, BitVec.toNat_and]
   exact (Nat.and_two_pow_sub_one_eq_mod _ 3).symm
 

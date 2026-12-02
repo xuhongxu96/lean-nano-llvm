@@ -53,7 +53,7 @@ theorem icmp_sle_add_nsw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.sle, BitVec.toInt_add_of_not_saddOverflow, -BitVec.toInt_add]
 
 theorem icmp_sle_sext_cancel :
@@ -72,7 +72,7 @@ theorem icmp_sle_sext_cancel :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [BitVec.sle, BitVec.toInt_signExtend_of_le]
 
 theorem icmp_slt_add_nsw_cancel (w : Nat) :
@@ -91,7 +91,7 @@ theorem icmp_slt_add_nsw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.slt, BitVec.toInt_add_of_not_saddOverflow, -BitVec.toInt_add]
 
 theorem icmp_slt_add_nsw_one_self :
@@ -108,7 +108,7 @@ theorem icmp_slt_add_nsw_one_self :
         ret i1 false
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.slt, BitVec.toInt_add_of_not_saddOverflow, -BitVec.toInt_add]; omega
 
 theorem icmp_slt_self (w : Nat) :
@@ -141,7 +141,7 @@ theorem icmp_slt_sext_cancel :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [BitVec.slt, BitVec.toInt_signExtend_of_le]
 
 theorem icmp_slt_sub_nsw_cancel (w : Nat) :
@@ -160,7 +160,7 @@ theorem icmp_slt_sub_nsw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.slt, BitVec.toInt_sub_of_not_ssubOverflow, -BitVec.toInt_sub]
 
 theorem icmp_slt_zext_to_ult :
@@ -194,7 +194,7 @@ theorem icmp_ugt_add_nuw_one_self :
         ret i1 true
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.lt_def, BitVec.toNat_add_of_not_uaddOverflow, -BitVec.toNat_add]
 
 theorem icmp_ule_add_nuw_cancel (w : Nat) :
@@ -213,7 +213,7 @@ theorem icmp_ule_add_nuw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.le_def, BitVec.toNat_add_of_not_uaddOverflow, -BitVec.toNat_add]
 
 theorem icmp_ule_self (w : Nat) :
@@ -246,7 +246,7 @@ theorem icmp_ult_add_nuw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.lt_def, BitVec.toNat_add_of_not_uaddOverflow, -BitVec.toNat_add]
 
 theorem icmp_ult_add_nuw_const :
@@ -263,7 +263,7 @@ theorem icmp_ult_add_nuw_const :
         ret i1 false
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.le_def, BitVec.toNat_add_of_not_uaddOverflow, -BitVec.toNat_add]
 
 theorem icmp_ult_self (w : Nat) :
@@ -296,7 +296,7 @@ theorem icmp_ult_sub_nuw_cancel (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.lt_def, BitVec.usubOverflow, BitVec.toNat_sub_of_not_usubOverflow, -BitVec.toNat_sub]; omega
 
 theorem icmp_ult_sub_nuw_one_self :
@@ -313,7 +313,7 @@ theorem icmp_ult_sub_nuw_one_self :
         ret i1 true
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp_all [BitVec.lt_def, BitVec.usubOverflow, BitVec.toNat_sub_of_not_usubOverflow, -BitVec.toNat_sub]; omega
 
 theorem icmp_ult_zext_cancel :

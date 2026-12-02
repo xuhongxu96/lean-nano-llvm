@@ -23,7 +23,7 @@ theorem sext_add_nsw_inference :
         ret i16 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [BitVec.saddOverflow, BitVec.toInt_signExtend_of_le]
   simp [BitVec.toInt_eq_toNat_cond]; bv_omega
 
@@ -61,7 +61,7 @@ theorem sext_sub_nsw_inference :
         ret i16 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [BitVec.ssubOverflow, BitVec.toInt_signExtend_of_le]
   simp [BitVec.toInt_eq_toNat_cond]; bv_omega
 
@@ -197,7 +197,7 @@ theorem zext_add_nuw_inference :
         ret i16 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [BitVec.uaddOverflow]; bv_omega
 
 theorem zext_and_mask_redundant :
@@ -215,7 +215,7 @@ theorem zext_and_mask_redundant :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   ext i hi
   simp [BitVec.getElem_setWidth, BitVec.getLsbD_eq_getElem?_getD, getElem?_def]
   split <;> simp; intro h; clear h; revert i; decide

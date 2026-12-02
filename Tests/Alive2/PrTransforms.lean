@@ -30,7 +30,7 @@ theorem pr_238438_mixed_sign_mul_i8 :
         ret i8 -1
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hx : 240 ≤ (arg0 ||| 240#8).toNat := by
     rw [BitVec.toNat_or]; exact Nat.right_le_or
   have hy_lo : 1 ≤ (arg1 &&& 7#8 ||| 1#8).toNat := by
@@ -177,7 +177,7 @@ theorem pr_240721 :
         ret i64 %negext
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hx := arg0.le_toInt; have hx2 := arg0.toInt_lt
   have hc := arg1.le_toInt; have hc2 := arg1.toInt_lt
   apply BitVec.eq_of_toInt_eq
@@ -236,7 +236,7 @@ theorem pr_241093_and (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [neg_one_eq_allOnes]; ext i hi; simp
   cases arg0[i] <;> cases arg1[i] <;> cases arg2[i] <;> rfl
 

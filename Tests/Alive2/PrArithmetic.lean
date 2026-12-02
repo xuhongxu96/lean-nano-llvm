@@ -31,7 +31,7 @@ theorem pr_214933_eq (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]
   simp only [beq_iff_eq, decide_eq_true_eq, BitVec.toNat_eq, BitVec.toNat_umod, BitVec.lt_def]
   constructor
@@ -57,7 +57,7 @@ theorem pr_214933_ne (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]
   simp only [bne_iff_ne, ne_eq, decide_eq_true_eq, BitVec.toNat_eq, BitVec.toNat_umod, BitVec.le_def]
   constructor
@@ -94,7 +94,7 @@ theorem pr_221189 :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [BitVec.lt_def, BitVec.toNat_setWidth, BitVec.toNat_and]
   have h1 : (arg1.toNat % 2 ^ 32) &&& (255#32).toNat = (arg1.toNat % 2 ^ 32) % 2 ^ 8 :=
     Nat.and_two_pow_sub_one_eq_mod _ 8
@@ -124,7 +124,7 @@ theorem pr_224025 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hx := BitVec.toInt_sub_of_not_ssubOverflow (x := 0#32) (y := arg0) ‹_›
   simp only [BitVec.zero_sub, BitVec.toInt_zero, Int.zero_sub] at hx
   apply BitVec.eq_of_toInt_eq
@@ -161,7 +161,7 @@ theorem pr_230791 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have h1 : arg0 ||| 4294967294#32 = if arg0.toNat % 2 = 0 then 4294967294#32 else 4294967295#32 := by
     ext i hi
     cases i with
@@ -221,7 +221,7 @@ theorem pr_230796 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have h1 : (arg0 &&& 8#32) = if arg0[3] = true then 8#32 else 0#32 := by
     ext i hi
     simp only [BitVec.getElem_and]
@@ -285,7 +285,7 @@ theorem pr_231358 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   all_goals
     have hm : (arg0 &&& 65535#32).toNat = arg0.toNat % 2 ^ 16 := by
       rw [BitVec.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod _ 16
@@ -320,7 +320,7 @@ theorem pr_237549 :
         ret i1 %result
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]; simp only [Bool.and_eq_true, decide_eq_true_eq]
   constructor <;> rintro ⟨ha, hle⟩ <;> refine ⟨ha, ?_⟩
   all_goals

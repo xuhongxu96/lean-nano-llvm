@@ -52,7 +52,7 @@ theorem and_add_or_eq_add (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_or_eq_add_sub_and]; grind
 
 theorem and_allones (w : Nat) :
@@ -68,7 +68,7 @@ theorem and_allones (w : Nat) :
         ret i$(w) %x
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [neg_one_eq_allOnes]
 
 /-- Sound Alive2 direction: `and i1 %c, %b ⊒ select i1 %c, %b, false` (the converse is unsound when `%b` is poison). -/
@@ -102,7 +102,7 @@ theorem and_freeze_not_self (w : Nat) :
         ret i$(w) 0
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp
 
 theorem and_freeze_zero (w : Nat) :

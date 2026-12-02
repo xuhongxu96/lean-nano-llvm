@@ -30,7 +30,7 @@ theorem pr_242353_i32 :
         ret i1 false
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hmul : arg0.toNat * 13 < 2 ^ 32 := by
     simpa [BitVec.umulOverflow] using h
   rw [show (4294967295#32 : BitVec 32) = -(1#32) by decide, ← BitVec.sub_eq_add_neg]
@@ -65,7 +65,7 @@ theorem pr_242353_inverse :
         ret i1 true
       }
     ] := by
-  llvm_refine
+  llvm_bv
   revert arg0; decide
 
 /-!
@@ -277,7 +277,7 @@ theorem pr_246248 :
     ] := by
   -- Two `BitVec` goals remain, one per `select` arm; the `nsw` guard of the `add` arm appears as
   -- the hypothesis `h_1`.
-  llvm_refine
+  llvm_bv
   · -- h : arg0 &&& 64#32 = 0#32 ⊢ arg0 ||| 64#32 = arg0 ^^^ 64#32
     ext i hi
     have h0 := congrArg (fun v : BitVec 32 => v[i]'hi) h

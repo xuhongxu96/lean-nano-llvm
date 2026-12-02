@@ -64,7 +64,7 @@ define void @tgt(ptr align 4 dereferenceable(128) %dst) {
 declare void @accept_ptr(ptr)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 " := by
-  llvm_refine
+  llvm_bv
   simp only [applySingleAttrPure, liftUnaryPure]
   by_cases halign : arg0.addr.toNat % 4 = 0
   · simp only [halign, bne_self_eq_false, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
@@ -320,7 +320,7 @@ declare void @f(ptr)
 
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 " := by
-  llvm_refine
+  llvm_bv
   case poison =>
     apply Config.IsRefinedBy.of_alloca_left hwfMem rfl rfl
     intro obj mem' hspec

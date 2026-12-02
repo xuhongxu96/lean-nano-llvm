@@ -60,7 +60,7 @@ theorem issue_51744 :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]; simp only [beq_iff_eq]
   have hsh : ∀ a : BitVec 32, a * 65536#32 = a <<< 16 := by
     intro a; rw [BitVec.shiftLeft_eq_mul_twoPow, show BitVec.twoPow 32 16 = 65536#32 by decide]

@@ -25,7 +25,7 @@ theorem bitwise_mux_to_xor_and (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp; grind
 
 theorem complement_absorb_or (w : Nat) :
@@ -44,7 +44,7 @@ theorem complement_absorb_or (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp; grind
 
 theorem complement_partition (w : Nat) :
@@ -63,7 +63,7 @@ theorem complement_partition (w : Nat) :
         ret i$(w) %x
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp; grind
 
 theorem demorgan_and (w : Nat) :
@@ -83,7 +83,7 @@ theorem demorgan_and (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp
 
 theorem demorgan_or (w : Nat) :
@@ -103,7 +103,7 @@ theorem demorgan_or (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp
 
 theorem not_icmp_eq_to_ne (w : Nat) :
@@ -169,7 +169,7 @@ theorem not_neg_to_sub_one (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one, not_eq_neg_sub_one, BitVec.sub_eq_add_neg]; grind
 
 theorem not_not (w : Nat) :
@@ -203,7 +203,7 @@ theorem not_x_add_y_eq_y_sub_x_sub_1 (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one, not_eq_neg_sub_one, BitVec.sub_eq_add_neg]; grind
 
 theorem twos_complement_not_add (w : Nat) :
@@ -224,7 +224,7 @@ theorem twos_complement_not_add (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one, not_eq_neg_sub_one, BitVec.sub_eq_add_neg]; grind
 
 theorem twos_complement_sub (w : Nat) :
@@ -243,7 +243,7 @@ theorem twos_complement_sub (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one, not_eq_neg_sub_one, BitVec.sub_eq_add_neg]; grind
 
 theorem xor_add_and_eq_or (w : Nat) :
@@ -262,7 +262,7 @@ theorem xor_add_and_eq_or (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_or_eq_add_sub_and, bv_xor_eq_add_sub_two_and]; grind
 
 theorem xor_add_two_mul_and_eq_add (w : Nat) :
@@ -282,7 +282,7 @@ theorem xor_add_two_mul_and_eq_add (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_xor_eq_add_sub_two_and, ← BitVec.ofNat_eq_ofNat]; grind
 
 theorem xor_cancel (w : Nat) :
@@ -350,7 +350,7 @@ theorem xor_from_or_and_not (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [xor_neg_one]; ext _ _; simp; grind
 
 theorem xor_self (w : Nat) :

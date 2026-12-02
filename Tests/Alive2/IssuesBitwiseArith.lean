@@ -33,7 +33,7 @@ theorem issue_238952 :
         ret i1 %c
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hy0 : 0 < arg1.toNat := by
     have : arg1.toNat ≠ 0 := by
       intro h0; apply h_ite_sym; apply BitVec.eq_of_toNat_eq; simp [h0]
@@ -98,7 +98,7 @@ theorem issue_240711 :
         ret i64 -1
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hx := arg0.le_toInt; have hx2 := arg0.toInt_lt
   apply BitVec.eq_of_toInt_eq
   simp [BitVec.saddOverflow] at h
@@ -187,7 +187,7 @@ theorem issue_243259 :
         ret i32 %c
       }
     ] := by
-  llvm_refine
+  llvm_bv
   all_goals
     have hlt : (arg0 &&& 1#32).toNat < 2 := by
       rw [BitVec.toNat_and]; exact Nat.lt_of_le_of_lt (Nat.and_le_right) (by decide)
@@ -225,7 +225,7 @@ theorem issue_244086 :
         ret i32 %d
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have heven : ((arg0 + 1#32) * arg0).toNat % 2 = 0 := by
     simp only [BitVec.toNat_mul, BitVec.toNat_add, BitVec.toNat_ofNat]
     have : arg0.toNat % 2 = 0 ∨ arg0.toNat % 2 = 1 := by omega
@@ -261,7 +261,7 @@ theorem issue_244101 :
         ret i32 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have h32 : arg0.toNat < 32 := by simp [BitVec.lt_def] at h; exact h
   have : ∀ k : Fin 32, (2#32 <<< k.val) ||| -(2#32 <<< k.val) = 4294967294#32 <<< k.val := by decide
   exact this ⟨arg0.toNat, h32⟩
@@ -321,7 +321,7 @@ theorem issue_245520 :
         ret i64 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   have hneg : -(1#64 <<< arg0.toNat) = (-1#64) <<< arg0.toNat := by
     rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.one_mul,
       BitVec.neg_mul, BitVec.one_mul]

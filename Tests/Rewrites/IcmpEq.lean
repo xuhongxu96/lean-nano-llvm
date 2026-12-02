@@ -20,7 +20,7 @@ theorem icmp_eq_add_const (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]; simp [← BitVec.ofNat_eq_ofNat]; grind
 
 theorem icmp_eq_add_nsw_cancel (w : Nat) :
@@ -85,7 +85,7 @@ theorem icmp_eq_sext_injective :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]; simp; constructor <;> intro h
   · ext i hi; have hbit := congrArg (·[i]) h; simp [BitVec.getElem_signExtend, hi] at hbit; exact hbit
   · subst h; rfl
@@ -105,7 +105,7 @@ theorem icmp_eq_sub_zero (w : Nat) :
         ret i1 %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   rw [Bool.eq_iff_iff]; simp [← BitVec.ofNat_eq_ofNat]; grind
 
 theorem icmp_eq_xor_zero (w : Nat) :

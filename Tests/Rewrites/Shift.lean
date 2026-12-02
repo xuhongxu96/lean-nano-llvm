@@ -123,7 +123,7 @@ theorem shl_one_add_to_mul3 (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   cases w with
   | zero => omega
   | succ n =>
@@ -145,7 +145,7 @@ theorem shl_one_to_add (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   cases w with
   | zero => omega
   | succ n =>

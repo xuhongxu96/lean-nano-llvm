@@ -21,7 +21,7 @@ theorem smax_comm (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   all_goals (repeat' split) <;> (try rfl) <;>
     (apply BitVec.eq_of_toInt_eq; simp [BitVec.slt] at *; omega)
 
@@ -45,7 +45,7 @@ theorem smin_assoc (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   all_goals (repeat' split) <;> (try rfl) <;>
     (apply BitVec.eq_of_toInt_eq; simp [BitVec.slt] at *; omega)
 
@@ -65,7 +65,7 @@ theorem smin_comm (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   all_goals (repeat' split) <;> (try rfl) <;>
     (apply BitVec.eq_of_toInt_eq; simp [BitVec.slt] at *; omega)
 

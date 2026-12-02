@@ -19,7 +19,7 @@ theorem or_allones (w : Nat) :
         ret i$(w) -1
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [neg_one_eq_allOnes]
 
 /-- Sound Alive2 direction: `or i1 %c, %b ⊒ select i1 %c, true, %b` (the converse is unsound when `%b` is poison). -/
@@ -67,7 +67,7 @@ theorem or_disjoint_to_add (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   exact (BitVec.add_eq_or_of_and_eq_zero _ _ h).symm
 
 theorem or_disjoint_to_xor (w : Nat) :
@@ -84,7 +84,7 @@ theorem or_disjoint_to_xor (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_or_eq_add_sub_and, bv_xor_eq_add_sub_two_and, h, ← BitVec.ofNat_eq_ofNat]; grind
 
 theorem or_freeze_neg_one (w : Nat) :
@@ -101,7 +101,7 @@ theorem or_freeze_neg_one (w : Nat) :
         ret i$(w) -1
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp [neg_one_eq_allOnes]
 
 theorem or_freeze_not_self (w : Nat) :
@@ -119,7 +119,7 @@ theorem or_freeze_not_self (w : Nat) :
         ret i$(w) -1
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [neg_one_eq_allOnes]; ext _ _; simp
 
 theorem or_self (w : Nat) :
@@ -152,7 +152,7 @@ theorem or_sub_and_eq_xor (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_or_eq_add_sub_and, bv_xor_eq_add_sub_two_and]; grind
 
 theorem or_sub_xor_eq_and (w : Nat) :
@@ -171,7 +171,7 @@ theorem or_sub_xor_eq_and (w : Nat) :
         ret i$(w) %r
       }
     ] := by
-  llvm_refine
+  llvm_bv
   simp only [bv_or_eq_add_sub_and, bv_xor_eq_add_sub_two_and]; grind
 
 theorem or_zero (w : Nat) :
