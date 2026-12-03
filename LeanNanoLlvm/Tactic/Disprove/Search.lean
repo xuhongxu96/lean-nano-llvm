@@ -198,7 +198,6 @@ private def searchByPrioritySum (src tgt : AST.Definition) (pools : List (Array 
     match rem with
     | [] =>
       if budget != 0 then return none
-      if ← outOfBudget b then return none
       let args := acc.reverse
       if ← testWitness b src tgt args then return some args else return none
     | pool :: rest =>
@@ -236,23 +235,8 @@ def findCounterexample (src tgt : AST.Definition) (b : SearchBudget) :
     | .int w => pools := pools ++ [buildCandidatesForWidth w astConsts]
     | _ => return .error .exhausted
   let maxSum := pools.foldl (fun acc p => acc + p.size) 0
-  let search : SearchM (Option (List RegisterValue)) := do
-    match ← searchByPrioritySum src tgt pools b maxSum with
-    | some w => return some w
-    | none =>
-      if (← get).stopped.isSome then return none
-      -- Fallback: deterministic PRNG sampling over the full pools
-      let mut state : UInt64 := 0x243f6a8885a308d3
-      for _ in [:20000] do
-        if ← outOfBudget b then return none
-        let mut args : List RegisterValue := []
-        for pool in pools do
-          state := state * 6364136223846793005 + 1442695040888963407
-          let idx := (state.toNat) % pool.size
-          args := args ++ [pool[idx]!]
-        if ← testWitness b src tgt args then
-          return some args
-      return none
+  let search : SearchM (Option (List RegisterValue)) :=
+    searchByPrioritySum src tgt pools b maxSum
   let hb0 ← IO.getNumHeartbeats
   let (r, st) ← search.run { hbEnd := hb0 + b.heartbeats * 1000 }
   if (← IO.getEnv "LNL_DISPROVE_STATS").isSome then

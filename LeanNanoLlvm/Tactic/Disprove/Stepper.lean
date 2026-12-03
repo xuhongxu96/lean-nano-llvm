@@ -34,7 +34,7 @@ private def dbgLog (m : MessageData) : MetaM Unit := do
 possibly large proof term). The check is synchronous: with asynchronous elaboration a rejected
 certificate would only be logged (and the theorem added as an axiom), so the tactic could not fall
 back to another proof. -/
-private def kernelTheorem (type value : Expr) : MetaM Expr := do
+def kernelTheorem (type value : Expr) : MetaM Expr := do
   let type ← instantiateMVars type
   let value ← instantiateMVars value
   if type.hasMVar || value.hasMVar then throwError "kernelTheorem: metavariables in the certificate"
@@ -104,372 +104,9 @@ private def getNotRefinedConfigs : TacticM (Option (Expr × Expr)) := do
       return some (inner.getArg! 1, inner.getArg! 2)
   return none
 
-private inductive ConcreteAction
-  | halted
-  | ub
-  | instr (name : Name)
-  | term (name : Name)
-  | unknown
-
-private def inspectConcreteConfig (c : Expr) : TacticM ConcreteAction := do
-  let c ← whnf c
-  if c.isAppOf ``Config.halted then return .halted
-  if c.isAppOf ``Config.ub then return .ub
-  if !c.isAppOf ``Config.running then return .unknown
-  let st ← whnf c.appArg!
-  if !st.isAppOf ``MachineState.mk then return .unknown
-  let frames ← whnf (st.getArg! 0)
-  if !frames.isAppOf ``List.cons then return .unknown
-  let frame ← whnf (frames.getArg! 1)
-  if !frame.isAppOf ``CallFrame.mk then return .unknown
-  let rem ← whnf (frame.getArg! 2)
-  if rem.isAppOf ``List.cons then
-    let pair ← whnf (rem.getArg! 1)
-    if pair.isAppOf ``Prod.mk then
-      let ins ← whnf (pair.getArg! 3)
-      if let some nm := ins.getAppFn.constName? then
-        return .instr nm
-  else if rem.isAppOf ``List.nil then
-    let termPair ← whnf (frame.getArg! 3)
-    if termPair.isAppOf ``Prod.mk then
-      let term ← whnf (termPair.getArg! 3)
-      if let some nm := term.getAppFn.constName? then
-        return .term nm
-  return .unknown
-
-/-- When set, the stepper also evaluates the concrete operations bound in registers
-(`simp_llvm`, BitVec literals), so that values computed in one block can decide branches later
-(loops). Used by the second pass of `proveDisproofWithExpr`. -/
-initialize strongConcreteSimp : IO.Ref Bool ← IO.mkRef false
-
-private def simpConcreteStep : TacticM Unit := do
-  if ← strongConcreteSimp.get then
-    try
-      evalTactic (← `(tactic|
-        simp (config := { decide := true }) only [simp_step, simp_llvm,
-          bitvec_ofInt_ofNat, bitvec_ofInt_neg, bitvec_ofInt_negSucc,
-          BitVec.ofNat_eq_ofNat, BitVec.reduceAdd, BitVec.reduceSub, BitVec.reduceMul,
-          BitVec.reduceULT, BitVec.reduceSLT, BitVec.reduceULE, BitVec.reduceSLE,
-          AST.LlvmType.scalarType, AST.FastMathFlags.any,
-          Bool.or_self, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte,
-          beq_self_eq_true, Config.ofError]))
-    catch _ => pure ()
-    return
-  try
-    evalTactic (← `(tactic|
-      simp only [simp_step,
-        bitvec_ofInt_ofNat, bitvec_ofInt_neg, bitvec_ofInt_negSucc,
-        BitVec.ofNat_eq_ofNat,
-        AST.LlvmType.scalarType, AST.FastMathFlags.any,
-        Bool.or_self, Bool.false_eq_true, ↓reduceIte, ↓reduceDIte,
-        beq_self_eq_true, Config.ofError]))
-  catch _ => pure ()
-
-private def solveConcretePhis : Nat → TacticM Unit
-  | 0 => pure ()
-  | fuel + 1 => do
-    let s ← saveState
-    try
-      evalTactic (← `(tactic| exact fun _ => EvalPhis.nil_iff))
-    catch _ =>
-      restoreState s
-      evalTactic (← `(tactic| intro res_phi; apply EvalPhis.cons_leaf_iff))
-      evalTactic (← `(tactic| (simp [List.find?, -Prod.mk.injEq, -Option.some.injEq]; rfl)))
-      evalTactic (← `(tactic| ((try llvm_step); rfl)))
-      solveConcretePhis fuel
-
-/-- Step the source (`cX`) deterministically in `⊢ ¬ Config.IsRefinedBy ids cX cY`. -/
-private def stepConcreteLeft (act : ConcreteAction) : TacticM Bool := do
-  match act with
-  | .instr nm =>
-    if nm == ``AST.Instruction.intBinaryOp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.intBinaryOp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.icmp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.icmp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.select then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.select_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.conversionOp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.conversionOp_leaf_iff rfl rfl (by llvm_step; rfl) (fun _ => rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.extractvalue then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.extractvalue_leaf_iff rfl rfl (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.fcmp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.fcmp_leaf_iff rfl rfl (by llvm_step; rfl) (by llvm_step; rfl) (fun _ => ⟨_, rfl⟩)) ?_))
-        simpConcreteStep; return true
-      catch e =>
-        restoreState s
-        if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTFCMP {e.toMessageData}"
-        return false
-    else if nm == ``AST.Instruction.call then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          first
-          | refine Config.IsRefinedBy.not_of_det_step_left
-              (Step.call_intrinsic_leaf_iff rfl rfl
-                (by first | rfl | (simp [leafCallArgs?, simp_step]; rfl))
-                rfl rfl rfl (fun _ => ⟨_, rfl⟩)) ?_
-          | refine Config.IsRefinedBy.not_of_det_step_left
-              (Step.call_intrinsic_leaf_err_iff rfl rfl
-                (by first | rfl | (simp [leafCallArgs?, simp_step]; rfl))
-                rfl rfl (fun _ => rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.freeze then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.freeze_bv_val_iff rfl rfl (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else return false
-  | .term nm =>
-    if nm == ``AST.Terminator.ret then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left
-            (Step.ret_top_leaf_iff rfl rfl rfl rfl (by llvm_step; rfl)) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.retVoid then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_det_step_left (Step.retVoid_top_iff rfl rfl rfl rfl) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.br then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_det_step_left))
-        evalTactic (← `(tactic| apply Step.br_det_iff rfl rfl rfl))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.condBr then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_det_step_left))
-        evalTactic (← `(tactic| apply Step.condBr_val_det_iff rfl rfl rfl))
-        evalTactic (← `(tactic| ((try llvm_step); rfl)))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.switch then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_det_step_left))
-        evalTactic (← `(tactic| apply Step.switch_val_det_iff rfl rfl rfl))
-        evalTactic (← `(tactic| ((try llvm_step); rfl)))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat, bitvec_ofInt_negSucc]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else return false
-  | _ => return false
-
-/-- Step the target (`cY`) in `⊢ ¬ Config.IsRefinedBy ids cX cY` (or close if `cY` aborts while
-    `cX` is halted). -/
-private def stepConcreteRight (actL actR : ConcreteAction) : TacticM Bool := do
-  match actR with
-  | .instr nm =>
-    if nm == ``AST.Instruction.intBinaryOp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.intBinaryOp_leaf_iff rfl rfl (by (try llvm_step); rfl) (by (try llvm_step); rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.icmp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.icmp_leaf_iff rfl rfl (by (try llvm_step); rfl) (by (try llvm_step); rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.select then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.select_leaf_iff rfl rfl (by (try llvm_step); rfl) (by (try llvm_step); rfl) (by (try llvm_step); rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.conversionOp then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.conversionOp_leaf_iff rfl rfl (by (try llvm_step); rfl) (fun _ => rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Instruction.freeze then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.freeze_bv_val_iff rfl rfl (by (try llvm_step); rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else return false
-  | .term nm =>
-    if nm == ``AST.Terminator.ret then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.ret_top_leaf_iff rfl rfl rfl rfl (by (try llvm_step); rfl) none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.retVoid then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic|
-          refine Config.IsRefinedBy.not_of_step_right
-            ((Step.retVoid_top_iff rfl rfl rfl rfl none _).mpr ⟨rfl, rfl⟩) ?_))
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.br then
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_step_right))
-        evalTactic (← `(tactic| apply Step.br_det rfl rfl rfl))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.condBr then
-      if match actL with | .halted => true | _ => false then
-        let sUb ← saveState
-        try
-          evalTactic (← `(tactic|
-            apply Config.IsRefinedBy.not_of_halted_left_canAbort_right;
-            apply Step.condBr_poison_canAbort rfl rfl rfl;
-            (try llvm_step); (try rfl); done))
-          return true
-        catch _ => restoreState sUb
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_step_right))
-        evalTactic (← `(tactic| apply Step.condBr_val_det rfl rfl rfl))
-        evalTactic (← `(tactic| ((try llvm_step); rfl)))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.switch then
-      if match actL with | .halted => true | _ => false then
-        let sUb ← saveState
-        try
-          evalTactic (← `(tactic|
-            apply Config.IsRefinedBy.not_of_halted_left_canAbort_right;
-            apply Step.switch_poison_canAbort rfl rfl rfl;
-            (try llvm_step); (try rfl); done))
-          return true
-        catch _ => restoreState sUb
-      let s ← saveState
-      try
-        evalTactic (← `(tactic| apply Config.IsRefinedBy.not_of_step_right))
-        evalTactic (← `(tactic| apply Step.switch_val_det rfl rfl rfl))
-        evalTactic (← `(tactic| ((try llvm_step); rfl)))
-        evalTactic (← `(tactic| (simp [AST.Definition.findBlock?, List.find?, bitvec_ofInt_ofNat, bitvec_ofInt_negSucc]; rfl)))
-        evalTactic (← `(tactic| (simp only [splitPhis]; rfl)))
-        solveConcretePhis 16
-        simpConcreteStep; return true
-      catch _ => restoreState s; return false
-    else if nm == ``AST.Terminator.unreachable then
-      if match actL with | .halted => true | _ => false then
-        let sUb ← saveState
-        try
-          evalTactic (← `(tactic|
-            exact Config.IsRefinedBy.not_of_halted_left_canAbort_right
-              (Or.inl ⟨[], "unreachable", StarStep.single ((Step.unreachable_iff rfl rfl rfl).mpr ⟨rfl, rfl⟩)⟩)))
-          return true
-        catch _ => restoreState sUb
-      return false
-    else return false
-  | _ => return false
-
-/-- Step both concrete configurations until halted/UB, then close the contradiction. -/
-private def runConcreteRefutation (fuel : Nat) : TacticM Unit := do
-  match fuel with
-  | 0 => pure ()
-  | n + 1 =>
-    if (← getGoals).isEmpty then return ()
-    let some (cX, cY) ← getNotRefinedConfigs | return ()
-    let actL ← inspectConcreteConfig cX
-    let actR ← inspectConcreteConfig cY
-    match actL, actR with
-    | .halted, .ub =>
-      evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_halted_ub))
-      return ()
-    | .halted, .halted =>
-      evalTactic (← `(tactic|
-        first
-        | (apply Config.IsRefinedBy.not_of_halted_bv;
-           simp [simp_llvm, PoisonOr.IsRefinedBy, BitVec.msb,
-             BitVec.saddOverflow, BitVec.uaddOverflow,
-             BitVec.ssubOverflow, BitVec.usubOverflow,
-             BitVec.smulOverflow, BitVec.umulOverflow];
-           try decide)
-        | (apply Config.IsRefinedBy.not_of_halted_float;
-           simp [simp_llvm, PoisonOr.IsRefinedBy];
-           try decide)))
-      return ()
-    | _, _ =>
-      let steppedL ← stepConcreteLeft actL
-      if steppedL then
-        runConcreteRefutation n
-      else
-        let steppedR ← stepConcreteRight actL actR
-        if steppedR then
-          runConcreteRefutation n
-        else
-          return ()
+def requireNotRefinedConfigs : TacticM (Expr × Expr) := do
+  let some p ← getNotRefinedConfigs | throwError "expected `¬ Config.IsRefinedBy ...` goal"
+  return p
 
 /-- Extract `(srcExpr, tgtExpr)` from `⊢ ¬ (src ⊒ tgt)`. -/
 def extractNotDefRefines : TacticM (Expr × Expr × Expr) := do
@@ -521,7 +158,7 @@ structure WitnessCtx where
   hints : List Nat := []
 
 /-- How the target side of a refutation goal `¬ Config.IsRefinedBy ids cX cY` was certified. -/
-private inductive TargetCert
+inductive TargetCert
   /-- `cY` was replaced by the behaviour of an interpreter run: `.ub _` or `.halted vY mY`. -/
   | replaced
   /-- The run emits events, so `cY` is kept: `hT : Terminates cY trY vY mY`, with `tr` the events
@@ -532,10 +169,6 @@ private inductive TargetCert
   refined by it). -/
   | abortsEvented (hY cY hAb trY : Expr) (tr : List TraceEvent)
   | failed
-
-private def TargetCert.ok : TargetCert → Bool
-  | .failed => false
-  | _ => true
 
 /-! ### Candidate oracles for the target's choices
 
@@ -584,7 +217,7 @@ oracle is the first candidate whose run tells the sides apart. If the run aborts
 events, the target configuration is replaced by that outcome (`.replaced`). If it halts after
 emitting events, the goal is kept and the run's termination is returned (`.evented`). This handles
 any instruction on the target side; `.failed` (goal unchanged) if the run does not stop. -/
-private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgtExpr argsExpr : Expr)
+def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgtExpr argsExpr : Expr)
     (oracle? : Option (OracleState × Expr) := none) : TacticM TargetCert :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
@@ -632,12 +265,13 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
   if oracle?.isNone && !distinguishes cf tgtTr then
     let kind : Semantics.Config → String
       | .halted v _ => s!"halted {(quoteRegisterValue v).dbgToString.take 80}"
-      | .ub m => s!"ub {m.take 60}" | .staticError m => s!"static {m.take 60}"
-      | .running _ => "running" | .resourceError _ => "resource"
+      | .ub m => s!"ub {m.take 60}"
+      | .staticError m => s!"static {m.take 60}"
+      | _ => "other"
     dbg m!"DTSTUCK target-no-distinguishing-run src={kind srcFinal} tgt={kind cf} srcEv={srcTr.length} tgtEv={tgtTr.length}"
     return .failed
   let oi := oE
-  let some (_, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK target-no-goal"; return .failed
+  let (_, cY) ← requireNotRefinedConfigs
   -- the initial memory is well-formed (for `runSteps_sound`)
   let wfStx ← Term.exprToSyntax w.memWf
   let fuelE := mkNatLit (used + 1)
@@ -708,9 +342,7 @@ private def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (src
       dbg m!"DTSTEP tgt-refined"
       return .replaced
     | _ =>
-      let k := match cf with
-        | .running _ => "running" | .staticError m => s!"staticError {m}" | _ => "other"
-      dbg m!"DTSTUCK target-run-ends {k} after {used} steps"
+      dbg m!"DTSTUCK target-run-ends after {used} steps"
       return .failed
   catch e =>
     restoreState s
@@ -745,7 +377,6 @@ private def runSourceDet (c0 : Semantics.Config) (fuel : Nat) : Except String (N
     | _ => break
   match c with
   | .halted _ _ | .staticError _ => return .ok (n, c)
-  | .ub _ => return .error s!"the source run aborts after {n} steps"
   | _ => return .error s!"the source run does not stop within {fuel} steps"
 
 /-- Certify the source side by execution (`DetRun`, `Config.IsRefinedBy.not_of_detRun_left`) and
@@ -753,13 +384,11 @@ close the goal `¬ Config.IsRefinedBy ids cX cY`, where `cY` is `.ub _` or `.hal
 `replaceTargetByExecution`). The run is checked in the kernel, with the oracle a free variable for
 the independence of each step, so every instruction is supported. Returns `false` (goal unchanged)
 if the source run takes a choice, emits an event, or does not stop. -/
-private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr) : TacticM Bool :=
+def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr) : TacticM Bool :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
-  let some (_, cY) ← getNotRefinedConfigs | do
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK source-no-goal"
-      return false
+  let (_, cY) ← requireNotRefinedConfigs
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
@@ -782,7 +411,7 @@ private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (src
     let mut left := n
     while left > 0 do
       let m := min chunk left
-      let some (cX, _) ← getNotRefinedConfigs | throwError "lost the refutation goal"
+      let (cX, _) ← requireNotRefinedConfigs
       let mut cs : Array Expr := #[cX]
       for _ in [:m] do
         cs := cs.push (mkApp (mkConst ``succCfg) cs.back!)
@@ -807,7 +436,7 @@ private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (src
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP src-chunk-applied"
     -- compare the final configurations
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP src-compare"
-    let some (finalE, _) ← getNotRefinedConfigs | throwError "lost the refutation goal"
+    let (finalE, _) ← requireNotRefinedConfigs
     let cYw ← whnfR cY
     let auxEq (lhs rhs ty : Expr) (lvl : Level) : MetaM Expr :=
       kernelTheorem (mkApp3 (mkConst ``Eq [lvl]) ty lhs rhs) (mkApp2 (mkConst ``Eq.refl [lvl]) ty rhs)
@@ -831,15 +460,13 @@ private def certifySourceByExecution (env : RefinementEnv) (w : WitnessCtx) (src
         let hne := mkApp3 (mkConst ``not_isRefinedBy_of_notRefinesB) vXE vYE hb
         let hneStx ← Term.exprToSyntax hne
         evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_haltedVal_halted $hStx $hneStx))
-    | .staticError _ =>
+    | _ =>
       let h ← auxEq (mkApp (mkConst ``Semantics.Config.isStaticB) finalE) (mkConst ``Bool.true) (mkConst ``Bool) 1
       let hStx ← Term.exprToSyntax h
       if cYw.isAppOf ``Semantics.Config.ub then
         evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_static_ub $hStx))
       else
         evalTactic (← `(tactic| exact Config.IsRefinedBy.not_of_static_halted $hStx))
-    | _ => throwError "unexpected final source configuration"
-    if !(← getGoals).isEmpty then if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK source-goals-left {← getMainTarget}"
     return (← getGoals).isEmpty
   catch e =>
     restoreState s
@@ -914,15 +541,12 @@ private def relocRules : List RelocRule := [
 ]
 
 /-- A short description of the next instruction of a configuration (for diagnostics). -/
-private def nextInstrDesc (c : Semantics.Config) : String :=
+def nextInstrDesc (c : Semantics.Config) : String :=
   match c with
-  | .running st =>
-    match st.frames with
-    | f :: _ =>
-      match f.remainingCode with
-      | (_, i) :: _ => ((toString (repr i)).take 160).toString
-      | [] => ((toString (repr f.terminator.2)).take 160).toString
-    | [] => "empty stack"
+  | .running { frames := f :: _, .. } =>
+    match f.remainingCode with
+    | (_, i) :: _ => ((toString (repr i)).take 160).toString
+    | [] => ((toString (repr f.terminator.2)).take 160).toString
   | _ => "stopped"
 
 /-- How one step of the source run is certified: by a relocation rule (a silent step), or, for a
@@ -1175,14 +799,14 @@ private def buildRelocClosing (idsE k0E cX cYw cert : Expr) (k0 m : Nat)
 placement of its objects) is the interpreter's run with the objects moved (`RelocRun.reach`), then
 closing `¬ Config.IsRefinedBy ids cX cY` with `cY` already `.ub _` or `.halted vY m`. Returns
 `false` (goal unchanged) when a step is not covered (it observes a moved address, ...). -/
-private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr)
+def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (srcExpr argsExpr : Expr)
     (tgt : TargetCert := .replaced) : TacticM Bool :=
   withTheReader Core.Context (fun ctx =>
     -- certification is not bounded by the search's heartbeat budget (the run is fixed by now)
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
   let dbg (m : MessageData) : TacticM Unit := do
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m
-  let some (cX, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK reloc-no-goal"; return false
+  let (cX, cY) ← requireNotRefinedConfigs
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
@@ -1197,8 +821,6 @@ private def certifySourceByRelocation (env : RefinementEnv) (w : WitnessCtx) (sr
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK reloc-run {why}"
       return false
   let srcAborts := final matches .ub _
-  if !(final.isHaltedB || (srcAborts && !srcTr.isEmpty)) then
-    dbg m!"DTSTUCK reloc-final-not-halted"; return false
   let events := !srcTr.isEmpty || match tgt with | .evented .. | .abortsEvented .. => true | _ => false
   let s ← saveState
   try
@@ -1235,7 +857,7 @@ private def certifySourceByOracleRun (env : RefinementEnv) (w : WitnessCtx) (src
     { ctx with maxRecDepth := max ctx.maxRecDepth 100000, maxHeartbeats := 0 }) do
   let dbg (m : MessageData) : TacticM Unit := do
     if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m
-  let some (cX, cY) ← getNotRefinedConfigs | do dbg m!"DTSTUCK orun-no-goal"; return false
+  let (cX, cY) ← requireNotRefinedConfigs
   let src ← evalDefn srcExpr
   let args ← evalArgs argsExpr
   let cfg := env.cfg
@@ -1345,10 +967,7 @@ private def runAvoidsRest (leave : Bool) : TacticM Bool := do
     if (← instantiateMVars (← g.getType)).isAppOf ``Config.Avoids then
       if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
         let c := (← instantiateMVars (← g.getType)).getArg! 1
-        let d ← g.withContext do
-          match ← inspectConcreteConfig c with
-          | .instr n => pure s!"instr {n}" | .term n => pure s!"term {n}" | .halted => pure "halted"
-          | .ub => pure "ub" | .unknown => pure "unknown"
+        let d ← g.withContext do return nextActionDesc (← inspectConfig c)
         dbgLog m!"DTSTUCK avoids-stuck {d}"
       return false
   -- the leaves: the source's value (bit vectors in the choice variables) is not the target's
@@ -1387,7 +1006,7 @@ private def runAvoidsRest (leave : Bool) : TacticM Bool := do
   return true
 
 /-- Try certifying a target run (under `oracle?`) and proving the source avoids it via `llvm_symexec`. -/
-private def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
+def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
     (srcExpr tgtExpr argsExpr : Expr) (leave : Bool)
     (oracle? : Option (OracleState × Expr)) : TacticM Bool :=
   withCurrHeartbeats <| withTheReader Core.Context
@@ -1421,7 +1040,7 @@ private def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
     unfoldInitConfigs
     return ← runAvoidsRest leave
   | _ => return false
-  let some (cX, cY) ← getNotRefinedConfigs | return false
+  let (cX, cY) ← requireNotRefinedConfigs
   let cY ← whnfR cY
   -- the target's value as a literal (the replacement leaves the run's result unevaluated); the
   -- kernel checks the definitional equality with the whole proof
@@ -1438,7 +1057,7 @@ private def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
     | _ => return false
   if cY.isAppOf ``Semantics.Config.ub then
     evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids_abort (AbortsAfter.ub _) ?_))
-  else if cY.isAppOf ``Semantics.Config.halted then
+  else
     evalTactic (← `(tactic| refine Config.IsRefinedBy.not_of_avoids (Terminates.halted_self _ _) ?_))
     -- the target's final memory (an unevaluated run) plays no part in a value mismatch
     let g ← getMainGoal
@@ -1447,7 +1066,6 @@ private def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
     if b.isAppOfArity ``TargetBehaviour.terminates 3 then
       let (_, g') ← g.generalize #[{ expr := b.getArg! 2, xName? := some `memY }]
       replaceMainGoal [g']
-  else return false
   if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTEP avoids-start"
   unfoldInitConfigs
   runAvoidsRest leave)
@@ -1500,7 +1118,7 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     if let some nm := e.getAppFn.constName? then
       if nm != ``AST.Definition.mk then
         let id := mkIdent nm
-        try evalTactic (← `(tactic| dsimp only [$id:ident])) catch _ => pure ()
+        evalTactic (← `(tactic| try dsimp only [$id:ident]))
   let witnessTerm ← Lean.PrettyPrinter.delab argsExpr
   let envStx ← Term.exprToSyntax envE
   let extStx ← Term.exprToSyntax extExpr
@@ -1533,23 +1151,18 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
   -- 1. Certify both sides by execution: the target's behaviour from an interpreter run
   --    (`runSteps_sound`), the source's whole behaviour from a kernel-checked deterministic run
   --    (`DetRun`, for any instruction whose step takes no choice).
-  let ok1 ← tryCatchRuntimeEx
-    (do
-      match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr with
-      | .failed => pure false
-      -- the source's certificates, most specific first: one deterministic run (`DetRun`), one run
-      -- for every placement of its objects (`RelocRun`), every run for every oracle (`OracleRun`)
-      | .replaced =>
-        if ← certifySourceByExecution env w srcExpr argsExpr then pure true
-        else if ← certifySourceByRelocation env w srcExpr argsExpr then pure true
-        else certifySourceByOracleRun env w srcExpr argsExpr
-      -- a target with events: the source by a relocated run with events, or every oracle run
-      | t@(.evented ..) | t@(.abortsEvented ..) =>
-        if ← certifySourceByRelocation env w srcExpr argsExpr t then pure true
-        else certifySourceByOracleRun env w srcExpr argsExpr t)
-    (fun e => do
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK path1 {e.toMessageData}"
-      pure false)
+  let ok1 ← match ← replaceTargetByExecution env w srcExpr tgtExpr argsExpr with
+    | .failed => pure false
+    -- the source's certificates, most specific first: one deterministic run (`DetRun`), one run
+    -- for every placement of its objects (`RelocRun`), every run for every oracle (`OracleRun`)
+    | .replaced =>
+      if ← certifySourceByExecution env w srcExpr argsExpr then pure true
+      else if ← certifySourceByRelocation env w srcExpr argsExpr then pure true
+      else certifySourceByOracleRun env w srcExpr argsExpr
+    -- a target with events: the source by a relocated run with events, or every oracle run
+    | t@(.evented ..) | t@(.abortsEvented ..) =>
+      if ← certifySourceByRelocation env w srcExpr argsExpr t then pure true
+      else certifySourceByOracleRun env w srcExpr argsExpr t
   if ok1 then return
   restoreState s0
   -- the fallbacks below have their own heartbeat budget, from where they start (certification
@@ -1561,41 +1174,14 @@ def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
       let c := initCallConfig env.cfg env.dl w.mem env.fns env.decls (← evalDefn d) (← evalArgs argsExpr) w.ext
       return (runEvents env.cfg.maxSteps c).isEmpty
     return !(← silent srcExpr) || !(← silent tgtExpr)
-  -- with events, only a source with choices is left to (4) (a choice-free one was certified, or
-  -- not, by its run in (1))
+  -- with events, only a source with choices is left to `Avoids` (a choice-free one was certified,
+  -- or not, by its run in (1))
   if evented then
     let c := initCallConfig env.cfg env.dl w.mem env.fns env.decls (← evalDefn srcExpr)
       (← evalArgs argsExpr) w.ext
     if !takesChoice c env.cfg.maxSteps then
       throwError "llvm_disprove: could not close refutation goal with witness {argsExpr}"
-  -- 2. Step both sides with the deterministic-step lemmas (sources with choices the lemmas cover).
-  let ok2 ← if evented then pure false else
-    tryCatchRuntimeEx
-      (do unfoldInitConfigs; runConcreteRefutation 256; pure (← getGoals).isEmpty)
-      (fun _ => pure false)
-  if ok2 then return
-  restoreState s0
-  -- 3. The target by execution, the source with the deterministic-step lemmas.
-  if !evented then (tryCatchRuntimeEx (do
-    if (← replaceTargetByExecution env w srcExpr tgtExpr argsExpr) matches .replaced then
-      unfoldInitConfigs
-      strongConcreteSimp.set true
-      try runConcreteRefutation 4096 finally strongConcreteSimp.set false
-      if (← getGoals).isEmpty then return
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
-        let desc : ConcreteAction → String
-          | .halted => "halted" | .ub => "ub" | .instr n => s!"instr {n}" | .term n => s!"term {n}"
-          | .unknown => "unknown"
-        match ← getNotRefinedConfigs with
-        | some (cX, cY) =>
-          dbgLog m!"DTSTUCK left={desc (← inspectConcreteConfig cX)} right={desc (← inspectConcreteConfig cY)}"
-        | none => dbgLog m!"DTSTUCK goal={← getMainTarget}"
-    else if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then
-      dbgLog m!"DTSTUCK target-not-certified")
-    (fun e => do
-      if (← IO.getEnv "LNL_DISPROVE_DEBUG").isSome then dbgLog m!"DTSTUCK error {e.toMessageData}"))
-  restoreState s0
-  -- 4. The target by execution, the source for every choice: `Config.Avoids` by symbolic
+  -- 2. The target by execution, the source for every choice: `Config.Avoids` by symbolic
   -- execution (its choices become universally quantified variables). What remains is about bit
   -- vectors in those variables: closed by the standard closers, or left (`llvm_disprove.leaveGoals`).
   let leave := llvm_disprove.leaveGoals.get (← getOptions)
