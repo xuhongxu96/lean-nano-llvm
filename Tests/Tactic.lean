@@ -9,6 +9,9 @@ import Tests.Tactic.SymexecDispatch
 import Tests.Tactic.PoisonElim
 import Tests.Tactic.Refine
 import Tests.Tactic.Disprove
+import Tests.Tactic.DisproveSearch
+import Tests.Tactic.DisproveReloc
+import Tests.Tactic.DisproveStepper
 
 /-!
 # Tactic Unit Tests

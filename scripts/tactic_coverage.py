@@ -33,13 +33,10 @@ DEFAULT_TACTIC_FILES = [
     "LeanNanoLlvm/Tactic/Symexec/Loop.lean",
     "LeanNanoLlvm/Tactic/Symexec.lean",
     "LeanNanoLlvm/Tactic/PoisonElim.lean",
-    "LeanNanoLlvm/Tactic/Refine.lean",
-    "LeanNanoLlvm/Tactic/Disprove.lean",
-]
-
-DISPROVE_INTERNAL_FILES = [
     "LeanNanoLlvm/Tactic/Disprove/Search.lean",
     "LeanNanoLlvm/Tactic/Disprove/Stepper.lean",
+    "LeanNanoLlvm/Tactic/Disprove.lean",
+    "LeanNanoLlvm/Tactic/Refine.lean",
 ]
 
 COV_RE = re.compile(r"__COV__:(\d+)")
@@ -160,10 +157,6 @@ def main() -> None:
 
     t0 = time.monotonic()
     tactic_files = list(DEFAULT_TACTIC_FILES)
-    if args.include_disprove_internals:
-        # Insert Search & Stepper before Disprove.lean (topological order).
-        idx = tactic_files.index("LeanNanoLlvm/Tactic/Disprove.lean")
-        tactic_files[idx:idx] = DISPROVE_INTERNAL_FILES
 
     if args.suite == "tactic":
         test_files = sorted(ROOT.glob("Tests/Tactic/*.lean"))
@@ -220,27 +213,24 @@ def main() -> None:
                 env=env,
             )
 
-        if not args.include_disprove_internals:
-            waves = [
-                ["LeanNanoLlvm/Tactic/Simp.lean"],
-                ["LeanNanoLlvm/Tactic/Symexec/Core.lean"],
-                ["LeanNanoLlvm/Tactic/Symexec/Step.lean"],
-                ["LeanNanoLlvm/Tactic/Symexec/Exec.lean"],
-                ["LeanNanoLlvm/Tactic/Symexec/Loop.lean"],
-                ["LeanNanoLlvm/Tactic/Symexec.lean"],
-                ["LeanNanoLlvm/Tactic/PoisonElim.lean", "LeanNanoLlvm/Tactic/Disprove.lean"],
-                ["LeanNanoLlvm/Tactic/Refine.lean"],
-            ]
-            for wave in waves:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.jobs, len(wave))) as ex:
-                    for fut in [ex.submit(compile_one, rel) for rel in wave]:
-                        fut.result()
-        else:
-            for rel in tactic_files:
-                compile_one(rel)
+        waves = [
+            ["LeanNanoLlvm/Tactic/Simp.lean"],
+            ["LeanNanoLlvm/Tactic/Symexec/Core.lean", "LeanNanoLlvm/Tactic/Disprove/Search.lean"],
+            ["LeanNanoLlvm/Tactic/Symexec/Step.lean"],
+            ["LeanNanoLlvm/Tactic/Symexec/Exec.lean"],
+            ["LeanNanoLlvm/Tactic/Symexec/Loop.lean"],
+            ["LeanNanoLlvm/Tactic/Symexec.lean"],
+            ["LeanNanoLlvm/Tactic/PoisonElim.lean", "LeanNanoLlvm/Tactic/Disprove/Stepper.lean"],
+            ["LeanNanoLlvm/Tactic/Disprove.lean"],
+            ["LeanNanoLlvm/Tactic/Refine.lean"],
+        ]
+        for wave in waves:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.jobs, len(wave))) as ex:
+                for fut in [ex.submit(compile_one, rel) for rel in wave]:
+                    fut.result()
         print(f"Compiled {len(tactic_files)} instrumented tactic module(s) in {time.monotonic() - t_compile:.1f}s.")
 
-        # 3. Run test suite in parallel against overlay (+ 1 debug-env verification pass).
+        # 3. Run test suite in parallel against overlay (+ debug-env verification passes).
         t_run = time.monotonic()
         hits: set[int] = set()
         failures: list[tuple[Path, str]] = []
@@ -249,6 +239,11 @@ def main() -> None:
         debug_env["LNL_SYMEXEC_LOG"] = str(overlay / "symexec.log")
         debug_env["LNL_SYMEXEC_STUCK"] = "1"
         debug_env["LNL_SYMEXEC_LOST"] = "1"
+        disprove_debug_env = env.copy()
+        disprove_debug_env["LNL_DISPROVE_STATS"] = "1"
+        disprove_debug_env["LNL_DISPROVE_DEBUG"] = "1"
+        disprove_debug_env["LNL_DISPROVE_TRACE"] = str(overlay / "disprove.trace")
+        disprove_debug_env["LNL_RELOC_PROFILE"] = "1"
         no_fb_env = env.copy()
         no_fb_env["LNL_SYMEXEC_NO_EXEC"] = "1"
         no_fb_env["LNL_SYMEXEC_NO_REVEAL"] = "1"
@@ -258,8 +253,21 @@ def main() -> None:
             ROOT / "Tests" / "Tactic" / "SymexecInternals.lean",
             ROOT / "Tests" / "Tactic" / "SymexecDispatch.lean",
         ]
+        disprove_debug_tests = [
+            ROOT / "Tests" / "Tactic" / "DisproveSearch.lean",
+            ROOT / "Tests" / "Tactic" / "DisproveReloc.lean",
+            ROOT / "Tests" / "Tactic" / "DisproveStepper.lean",
+        ]
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-            futs = [ex.submit(run_test_file, lean_bin, env, tf) for tf in test_files]
+            futs = [
+                ex.submit(
+                    run_test_file,
+                    lean_bin,
+                    disprove_debug_env if tf in disprove_debug_tests else env,
+                    tf,
+                )
+                for tf in test_files
+            ]
             if debug_test.exists():
                 futs.append(ex.submit(run_test_file, lean_bin, debug_env, debug_test))
                 futs.append(ex.submit(run_test_file, lean_bin, no_fb_env, debug_test))

@@ -117,17 +117,20 @@ private def addDoProbe (file : String) (bytes : ByteArray) (fmap : FileMap) (lin
     inserts := st.inserts.push { pos, order := 0, text }
     seenDoPos := st.seenDoPos.insert pos }
 
-private def addWrapProbe (file : String) (fmap : FileMap) (lines : Array String)
+private def addWrapProbe (file : String) (bytes : ByteArray) (fmap : FileMap) (lines : Array String)
     (startPos : Nat) (kind : String) : CollectM Unit := do
   let st ← get
   if st.seenDoPos.contains startPos then return
   let id := st.nextId
   let line := (fmap.toPosition ⟨startPos⟩).line
   let code := getLineText lines line
+  let text := match lineIndentAt bytes startPos with
+    | some ind => s!"dbgTrace \"__COV__:{id}\" fun _ =>\n{ind}"
+    | none     => s!"dbgTrace \"__COV__:{id}\" fun _ => "
   set { st with
     nextId := id + 1
     probes := st.probes.push { id, file, line, kind, code }
-    inserts := st.inserts.push { pos := startPos, order := 0, text := s!"dbgTrace \"__COV__:{id}\" fun _ => " }
+    inserts := st.inserts.push { pos := startPos, order := 0, text }
     seenDoPos := st.seenDoPos.insert startPos }
 
 private def collectStx (file : String) (bytes : ByteArray) (fmap : FileMap) (lines : Array String) :
@@ -160,7 +163,7 @@ private def collectStx (file : String) (bytes : ByteArray) (fmap : FileMap) (lin
       let rhs := args[3]!
       if !isDoExpr rhs then
         if let some sp := rhs.getPos? then
-          addWrapProbe file fmap lines sp.byteIdx "matchAlt"
+          addWrapProbe file bytes fmap lines sp.byteIdx "matchAlt"
   -- Instrument pure `if ... then ... else ...`
   else if k == `termIfThenElse then
     if args.size >= 6 then
@@ -168,10 +171,10 @@ private def collectStx (file : String) (bytes : ByteArray) (fmap : FileMap) (lin
       let eBranch := args[5]!
       if !isDoExpr tBranch then
         if let some sp := tBranch.getPos? then
-          addWrapProbe file fmap lines sp.byteIdx "ifThen"
+          addWrapProbe file bytes fmap lines sp.byteIdx "ifThen"
       if !isDoExpr eBranch then
         if let some sp := eBranch.getPos? then
-          addWrapProbe file fmap lines sp.byteIdx "ifElse"
+          addWrapProbe file bytes fmap lines sp.byteIdx "ifElse"
   for c in args do
     collectStx file bytes fmap lines fuel c
 
