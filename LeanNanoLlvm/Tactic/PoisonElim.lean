@@ -103,6 +103,28 @@ theorem RegisterValue.isRefinedBy_float_iff_poisonOr {inj : MemoryInjection} {ft
   · exact h
   · exact h.2
 
+/-! ### Rewrite rules for returned pointers -/
+
+/-- Pointers with the same provenance: refinement is equality of the addresses. -/
+theorem Pointer.isRefinedBy_id_mk {p : Provenance} {w : Nat} {a b : BitVec w} :
+    Pointer.IsRefinedBy .id ⟨p, w, a⟩ ⟨p, w, b⟩ ↔ a = b := by
+  constructor
+  · rintro ⟨⟨_, h⟩, _⟩
+    exact h
+  · rintro rfl
+    exact Pointer.IsRefinedBy.refl _
+
+/-- An address has no bits above its width. A `getelementptr` keeps the address bits above the
+    index width; when the index is as wide as the address there are none. -/
+theorem toNat_shiftRight_width {w : Nat} (x : BitVec w) : x.toNat >>> w = 0 :=
+  Nat.shiftRight_eq_zero _ _ x.isLt
+
+/-- `toNat_shiftRight_width` after `simp` has rewritten `(BitVec.ofNat w n).toNat` to
+    `n % 2 ^ w`, with `2 ^ w` evaluated. -/
+theorem mod_shiftRight_eq_zero {n m w : Nat} (hm : 0 < m) (h : m ≤ 2 ^ w) :
+    (n % m) >>> w = 0 :=
+  Nat.shiftRight_eq_zero _ _ (Nat.lt_of_lt_of_le (Nat.mod_lt _ hm) h)
+
 section Tactic
 
 open Lean Meta Elab Tactic
@@ -176,9 +198,25 @@ macro "llvm_poison_simp" : tactic => `(tactic|
     simp [simp_llvm, PoisonOr.isRefinedBy_ite_left, PoisonOr.isRefinedBy_ite_left_intW,
        PoisonOr.isRefinedBy_ite_right_intW, PoisonOr.isRefinedBy_value_poison, handleFMF])
 
-/-- One `simp` pass with `simp_llvm` and the poison-elimination rules. -/
-private def poisonSimp : TacticM Unit := do
-  discard <| tryRt (evalStep (← `(tactic| llvm_poison_simp)))
+/-- `llvm_ptr_simp` is `llvm_poison_simp` for a returned pointer: it also evaluates the
+    `getelementptr` flags and overflow checks, drops the address bits above the index width, and
+    turns the refinement of two pointers with the same provenance into equal addresses.
+    `Nat.add_assoc` adds up constant offsets (`a + 8 + 4` to `a + 12`). Without it, `simp` closes
+    `a + 8 + 4 = a + 12` by the elaborator's offset arithmetic, which the kernel then checks by
+    unfolding one successor at a time: `deep recursion` for large offsets. -/
+macro "llvm_ptr_simp" : tactic => `(tactic|
+    simp [simp_llvm, PoisonOr.isRefinedBy_ite_left, PoisonOr.isRefinedBy_ite_left_intW,
+       PoisonOr.isRefinedBy_ite_right_intW, PoisonOr.isRefinedBy_value_poison, handleFMF,
+       AST.GEPFlags.hasNUSW, BitVec.saddOverflow, BitVec.uaddOverflow, toNat_shiftRight_width,
+       mod_shiftRight_eq_zero, Pointer.isRefinedBy_id_mk, Nat.add_assoc,
+       AST.DataLayout.getPointerLayout, AST.DataLayout.default64LE, canonicalizeGEPIndex,
+       computePtrAddStep])
+
+/-- One `simp` pass with `simp_llvm` and the poison-elimination rules (`llvm_ptr_simp` for a
+    returned pointer). -/
+private def poisonSimp (ptr : Bool := false) : TacticM Unit := do
+  if ptr then discard <| tryRt (evalStep (← `(tactic| llvm_ptr_simp)))
+  else discard <| tryRt (evalStep (← `(tactic| llvm_poison_simp)))
 
 /-- Close the main goal if it is immediate, using only cheap, reducible-transparency closers. -/
 private def closeImmediate : TacticM Bool := do
@@ -192,7 +230,7 @@ private def closeImmediate : TacticM Bool := do
 /-- Does `e` still mention `PoisonOr.IsRefinedBy`? Pure leaves (which may contain ordinary
     `BitVec` `if`s) are left alone. -/
 private def hasPoisonStructure (e : Expr) : Bool :=
-  (e.find? (·.isAppOf ``PoisonOr.IsRefinedBy)).isSome
+  (e.find? fun t => t.isAppOf ``PoisonOr.IsRefinedBy || t.isAppOf ``Pointer.IsRefinedBy).isSome
 
 /-- The condition of the first `if` / `dite` in `e` whose condition does not mention bound
     variables (so it can be case-split in the current context). -/
@@ -214,8 +252,36 @@ private def decomposeStep : TacticM Bool := withMainContext do
     return true
   return false
 
-/-- Decompose, split, and simplify one goal until only pure leaves remain. -/
-def reduceGoal : Nat → TacticM (List MVarId)
+/-- The smallest discriminant of a `match` in `e` that can be case-split in the current context:
+    no variables bound inside `e`, not already a constructor, and of an inductive type with several
+    constructors (for example `mem.resolveObject? p`, or a pointer's provenance). -/
+def findMatchDiscr (e : Expr) : MetaM (Option Expr) := do
+  -- `forEachExpr` opens binders into fresh locals; a discriminant must use only the goal's own.
+  let lctx ← getLCtx
+  let best ← IO.mkRef (none : Option Expr)
+  forEachExpr e fun t => do
+    let some f := t.getAppFn.constName? | return
+    let some info ← getMatcherInfo? f | return
+    let args := t.getAppArgs
+    for i in [info.getFirstDiscrPos : info.getFirstDiscrPos + info.numDiscrs] do
+      let some d := args[i]? | continue
+      if d.hasAnyFVar (!lctx.contains ·) || d.hasMVar || d.isLit then continue
+      if let some c := d.getAppFn.constName? then
+        if (← getEnv).isConstructor c then continue
+      let ty ← whnfR (← inferType d)
+      let some n := ty.getAppFn.constName? | continue
+      let ok ← match (← getEnv).find? n with
+        | some (.inductInfo v) => pure (v.ctors.length ≥ 2 && !(← isProp ty))
+        | _ => pure false
+      if !ok then continue
+      match ← best.get with
+      | some b => if d.approxDepth < b.approxDepth then best.set d
+      | none => best.set d
+  best.get
+
+/-- Decompose, split, and simplify one goal until only pure leaves remain. `ptr` selects the
+    `simp` pass and the `match` splits for a returned pointer. -/
+def reduceGoalWith (ptr : Bool) : Nat → TacticM (List MVarId)
   | 0 => getGoals
   | fuel + 1 => do
   if ← closeImmediate then return []
@@ -224,13 +290,22 @@ def reduceGoal : Nat → TacticM (List MVarId)
     let mut out := #[]
     for g in gs do
       setGoals [g]
-      out := out ++ (← reduceGoal fuel)
+      out := out ++ (← reduceGoalWith ptr fuel)
     return out.toList
   let tgt ← instantiateMVars (← getMainTarget)
   if !hasPoisonStructure tgt then return [← getMainGoal]
   -- Prefer splitting an `if` (a flag guard or a `select` condition): once its condition is a
   -- hypothesis, `simp` reduces any `match` whose scrutinee depended on it.
+  -- For a pointer, a condition that is already a hypothesis is not split again (`simp only [h]`
+  -- cannot always rewrite with it, e.g. `h : 64 = w` leaves `if 64 = w` in place), or it would be
+  -- split until the fuel runs out. (Integer goals keep splitting: their proofs rely on it.)
+  let assumed (c : Expr) : TacticM Bool := withMainContext do
+    (← getLCtx).anyM fun d => do
+      if d.isImplementationDetail then return false
+      let t ← instantiateMVars d.type
+      return t == c || t == mkNot c
   if let some c := findClosedIteCond tgt then
+    if ptr then if ← assumed c then return [← getMainGoal]
     let s ← saveState
     let g ← getMainGoal
     let nm := (← g.getDecl).lctx.getUnusedName `h
@@ -246,11 +321,41 @@ def reduceGoal : Nat → TacticM (List MVarId)
         setGoals [g]
         discard <| tryRt (evalStep (← `(tactic| simp only [$hId:ident, ↓reduceIte, ↓reduceDIte])))
         if (← getGoals).isEmpty then continue
-        poisonSimp
+        poisonSimp ptr
         if (← getGoals).isEmpty then continue
-        out := out ++ (← reduceGoal fuel)
+        out := out ++ (← reduceGoalWith ptr fuel)
       return out.toList
     restoreState s
+  -- For a pointer, split the smallest `match` discriminant first (whether the `getelementptr`
+  -- base resolves to an object, the base's provenance): `split` would take the outermost
+  -- `match`, on the returned pointers, and leave their definitions as opaque equations.
+  if ptr then
+    let g ← getMainGoal
+    if let some d ← g.withContext (findMatchDiscr tgt) then
+      let s ← saveState
+      let ok ← tryRt do
+        let gs ← g.withContext do
+          if d.isFVar then
+            let subs ← g.cases d.fvarId!
+            recordStep g (subs.toList.map (·.mvarId)) s!"cases {← ppExpr d}"
+            pure (subs.toList.map (·.mvarId))
+          else
+            let nm := (← g.getDecl).lctx.getUnusedName `h
+            let (fvs, g') ← g.generalize #[{ expr := d, xName? := `x, hName? := nm }]
+            let subs ← g'.cases fvs[0]!
+            recordStep g (subs.toList.map (·.mvarId)) s!"cases {nm} : {← ppExpr d}"
+            pure (subs.toList.map (·.mvarId))
+        setGoals gs
+      if ok then
+        let gs ← getGoals
+        let mut out := #[]
+        for g in gs do
+          setGoals [g]
+          poisonSimp ptr
+          if (← getGoals).isEmpty then continue
+          out := out ++ (← reduceGoalWith ptr fuel)
+        return out.toList
+      restoreState s
   -- Otherwise split a remaining `match`.
   let s ← saveState
   if ← tryRt (evalStep (← `(tactic| split))) then
@@ -258,12 +363,49 @@ def reduceGoal : Nat → TacticM (List MVarId)
     let mut out := #[]
     for g in gs do
       setGoals [g]
-      poisonSimp
+      poisonSimp ptr
       if (← getGoals).isEmpty then continue
-      out := out ++ (← reduceGoal fuel)
+      out := out ++ (← reduceGoalWith ptr fuel)
     return out.toList
   restoreState s
   return [← getMainGoal]
+
+/-- Decompose, split, and simplify one goal until only pure leaves remain. -/
+def reduceGoal (fuel : Nat) : TacticM (List MVarId) := reduceGoalWith false fuel
+
+/-- `llvm_ptr_widths` gives every pointer argument the address width of the data layout. The
+    width is a field of `Pointer`, so until it is a number, the address (a `BitVec` of that width)
+    cannot be simplified. It splits each pointer argument `argN` with a known width into its
+    provenance `argN_prov` and address `argN_addr`. It fails if there is nothing to do. -/
+elab "llvm_ptr_widths" : tactic => withMainContext do
+  let some d := (← getLCtx).findDecl? fun d =>
+      if !d.isImplementationDetail &&
+          (d.type.find? (·.isConstOf ``RegisterValue.ptrWidthsOkListB)).isSome then some d
+      else none
+    | throwError "llvm_ptr_widths: no pointer width hypothesis"
+  let h := mkIdent d.userName
+  evalTactic (← `(tactic| simp only [RegisterValue.ptrWidthsOkListB, RegisterValue.ptrWidthsOkB,
+    RefinementEnv.ofTopLevel, AST.DataLayout.getPointerSizeInBits, AST.DataLayout.getPointerLayout,
+    AST.DataLayout.default64LE,
+    List.find?, Bool.and_true, Bool.true_and, Bool.and_eq_true, beq_iff_eq, reduceCtorEq,
+    Bool.false_eq_true, ↓reduceIte] at $h:ident))
+  let g ← (← getMainGoal).casesAnd
+  setGoals [g]
+  let mut done := false
+  for d in ← g.withContext getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    let some (_, lhs, rhs) := ty.eq? | continue
+    let lhs := lhs.consumeMData
+    unless lhs.isAppOfArity ``Pointer.addrWidth 1 && lhs.appArg!.isFVar && !rhs.hasFVar do continue
+    let ptr ← g.withContext (lhs.appArg!.fvarId!.getUserName)
+    let ptrId := mkIdent ptr
+    let prov := mkIdent (ptr.appendAfter "_prov")
+    let addr := mkIdent (ptr.appendAfter "_addr")
+    let hw := mkIdent d.userName
+    evalTactic (← `(tactic| (obtain ⟨$prov, w, $addr⟩ := $ptrId; simp only at $hw:ident; subst $hw:ident)))
+    done := true
+  unless done do throwError "llvm_ptr_widths: no pointer argument with a known width"
 
 /-- Reduce one value-refinement goal to pure leaves. -/
 def reduceValueGoal : TacticM (List MVarId) := do
@@ -287,6 +429,19 @@ def reduceValueGoal : TacticM (List MVarId) := do
       return []
   else if ← closesWith `(tactic| (simp only [simp_llvm]; with_reducible exact RegisterValue.IsRefinedBy.refl _)) then
     return []
+  let isPtr ← withMainContext do
+    let args := (← instantiateMVars (← getMainTarget)).getAppArgs
+    pure (args.size ≥ 3 && args[args.size - 2]!.isAppOf ``RegisterValue.ptr)
+  if isPtr then
+    splitPoisonLocals 32
+    let mut out := #[]
+    for g in ← getGoals do
+      setGoals [g]
+      discard <| tryRt (evalStep (← `(tactic| llvm_ptr_widths)))
+      poisonSimp (ptr := true)
+      if (← getGoals).isEmpty then continue
+      out := out ++ (← reduceGoalWith true 256)
+    return out.toList
   discard <| tryRt (evalStep (← `(tactic|
     first
     | rw [RegisterValue.isRefinedBy_bv_iff_poisonOr]

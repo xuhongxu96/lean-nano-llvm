@@ -1,5 +1,6 @@
 import LeanNanoLlvm.Tactic.Refine
 import LeanNanoLlvm.AST.Syntax
+import LeanNanoLlvm.Refinement.LlText
 
 /-!
 # Tactic Unit Tests: `Refine` Layer (`llvm_bool_cases`, `llvm_refine`, `llvm_refine?`)
@@ -343,5 +344,33 @@ example : True := by
   fail_if_success
     have : ∀ x y : AST.Definition, x ⊒ y := by intro x y; llvm_refine??
   trivial
+
+/-! ### Returned pointers -/
+
+set_option maxHeartbeats 1000000 in
+/-- Two constant `getelementptr` offsets merged into one: its `llvm_bv` fixes the pointer's
+width, evaluates the flags, and closes the address equality. -/
+example : ll_refines% "define ptr @src(ptr %p) {
+  %a = getelementptr i8, ptr %p, i64 8
+  %b = getelementptr i8, ptr %a, i64 4
+  ret ptr %b
+}" "@src" against "define ptr @tgt(ptr %p) {
+  %b = getelementptr i8, ptr %p, i64 12
+  ret ptr %b
+}" "@tgt" := by
+  llvm_refine
+
+set_option maxHeartbeats 1000000 in
+/-- The same `inbounds` offset in bytes, scaled differently (`i8` by 8, `i16` by 4): its `llvm_bv`
+splits whether the base resolves to an object (`initMem.resolveObject? p`, a `match`
+discriminant) and the base's provenance (a local), and the two sides agree in every case. -/
+example : ll_refines% "define ptr @src(ptr %p) {
+  %a = getelementptr inbounds i8, ptr %p, i64 8
+  ret ptr %a
+}" "@src" against "define ptr @tgt(ptr %p) {
+  %a = getelementptr inbounds i16, ptr %p, i64 4
+  ret ptr %a
+}" "@tgt" := by
+  llvm_refine
 
 end LeanNanoLlvm.Tests.Tactic.Refine

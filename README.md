@@ -7,6 +7,10 @@ A zero-dependency Lean 4 formalization of LLVM IR.
 
 Write LLVM IR directly inside Lean, run it with a verified interpreter, and prove (or disprove) program optimizations in Lean's kernel using only standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
+## Browser playground
+
+Compare LLVM IR modules and edit Lean proofs in your browser. See the [playground setup](web/README.md).
+
 ## Examples
 
 ### 1. Prove a width-generic optimization (`llvm_refine`)

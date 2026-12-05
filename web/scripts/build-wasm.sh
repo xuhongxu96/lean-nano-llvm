@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# An isolated build keeps 32-bit .olean files out of the native checkout's Lake cache.
+repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+build="${1:-"$repo/web/.wasm-build"}"
+mkdir -p "$build"
+build="$(cd -- "$build" && pwd)"
+jobs="${NANO_WASM_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
+emsdk="${NANO_EMSDK_VERSION:-4.0.22}"
+toolchain="$(cat "$repo/lean-toolchain")"
+version="${toolchain#leanprover/lean4:}"
+if [[ "$version" == "$toolchain" || "$version" != v* ]]; then
+  printf 'Expected an official Lean release tag in lean-toolchain, got %s\n' "$toolchain" >&2
+  exit 1
+fi
+image="lean-nano-llvm-emscripten-builder:$emsdk"
+source_dir="$build/source-$version"
+mkdir -p "$repo/web/public/lean-wasm"
+if [[ ! -d "$source_dir/.git" ]]; then
+  git clone --depth=1 --branch "$version" https://github.com/leanprover/lean4.git "$source_dir"
+fi
+commit="$(git -C "$source_dir" rev-parse "$version^{commit}")"
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$commit"
+# The SAT solver for `bv_decide`, at the version this Lean release builds (see web-host.c).
+cadical_tag="$(sed -n 's/^ *GIT_TAG \(rel-[0-9.]*\)$/\1/p' "$source_dir/CMakeLists.txt")"
+if [[ -z "$cadical_tag" ]]; then
+  printf 'Could not find the CaDiCaL version in %s/CMakeLists.txt\n' "$source_dir" >&2
+  exit 1
+fi
+cadical_dir="$build/cadical-$cadical_tag"
+if [[ ! -d "$cadical_dir/.git" ]]; then
+  git -c advice.detachedHead=false clone --depth=1 --branch "$cadical_tag" https://github.com/arminbiere/cadical.git "$cadical_dir"
+fi
+docker build --platform linux/amd64 --build-arg "EMSDK_VERSION=$emsdk" -t "$image" "$repo/web/scripts"
+
+docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e GIT_CONFIG_GLOBAL=/tmp/lean-nano-llvm-gitconfig \
+  -v "$source_dir:/source" -v "$cadical_dir:/cadical:ro" -v "$build:/workspace" \
+  -v "$repo:/repo:ro" -v "$repo/web/public/lean-wasm:/output" \
+  "$image" bash -euc '
+    git config --global --add safe.directory /source
+    build="/workspace/$2/$3"
+    stage="$build/wasm/stage1"
+    bash /repo/web/scripts/build-toolchains.sh /source "$build" "$1"
+    set +u
+    source /opt/emsdk/emsdk_env.sh >/dev/null 2>&1
+    set -u
+    export EM_CACHE="$build/em-cache"
+    export PATH="$build/wasm/stage0/bin:$PATH"
+    test "$(lean --githash)" = "$2"
+    python3 /repo/web/scripts/compile-runtime.py /source "$stage" "$build/runtime" --jobs "$1"
+    bash /repo/web/scripts/build-server.sh "$stage" "$build/runtime" /cadical "$build/server"
+    project="$(mktemp -d "$build/project.XXXXXXXX")"
+    trap '\''rm -rf -- "$project"'\'' EXIT
+    cp -r /repo/LeanNanoLlvm /repo/lakefile.toml /repo/lean-toolchain "$project/"
+    cd "$project"
+    lake build +LeanNanoLlvm.Refinement.Web
+    python3 /repo/web/scripts/pack-wasm.py "$stage/lib/lean" .lake/build/lib/lean "$build/server" /output "$2"
+  ' bash "$jobs" "$commit" "$emsdk"

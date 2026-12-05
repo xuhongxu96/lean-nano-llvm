@@ -399,4 +399,40 @@ example : True := by
       pure ()
   trivial
 
+/-- `(memory := m, m_wf)` witness: an explicit initial memory, here one with an object exposed to
+`inttoptr`, so that a wildcard pointer argument points into it. -/
+def exposedMem : MemoryState where
+  nextAllocId := 2
+  nextAddr := 0x100
+  exposedGeneration := 1
+  exposedProvenances := [(1, 0)]
+  objects := (∅ : AssocMap AllocId MemoryObject).insert 1
+    { allocId := 1, baseAddr := 0x10, size := 0x20, «align» := 1, addrSpace := 0, name := "o",
+      state := .alive, allocKind := .heap, bytes := #[] }
+
+theorem exposedMem_wf : exposedMem.WellFormed := by
+  refine ⟨by decide, by decide, fun id mo h => ?_⟩
+  simp only [exposedMem, AssocMap.get?_insert] at h
+  split at h
+  · rename_i hid; cases h; have hid' := beq_iff_eq.mp hid; subst hid'
+    exact ⟨rfl, by decide, by decide, by decide⟩
+  · simp at h
+
+/-- The source's `inbounds` narrows the wildcard pointer to the object; the target's pointer is
+not narrowed, so it does not refine. -/
+example : ¬ ([llvm-definition|
+      define ptr @f(ptr %p) {
+      entry:
+        %a = getelementptr inbounds i8, ptr %p, i64 8
+        ret ptr %a
+      }
+    ] ⊒ [llvm-definition|
+      define ptr @f(ptr %p) {
+      entry:
+        %a = getelementptr i8, ptr %p, i64 8
+        ret ptr %a
+      }
+    ]) := by
+  llvm_disprove [.ptr 0 (.value ⟨.wildcard 1 none 0, 64, 0x10#64⟩)] (memory := exposedMem, exposedMem_wf)
+
 end LeanNanoLlvm.Tests.Tactic.Disprove

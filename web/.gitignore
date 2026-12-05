@@ -1,0 +1,6 @@
+/node_modules/
+/dist/
+/public/lean-wasm/
+/playwright-report/
+/test-results/
+/.wasm-build/
