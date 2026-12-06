@@ -121,12 +121,13 @@ def main():
                 content.update(path.name.encode("utf-8") + b"\0")
                 content.update(hash_file(stream))
         version = content.hexdigest()[:24]
+        # The runtime's size lets the page show how far its download is.
+        # Read it before the rename below moves the release folder away.
+        runtime_size = (release / "lean.wasm").stat().st_size
         published = args.output / version
         if not published.is_dir():
             release.rename(published)
         manifest = staging / "manifest.json"
-        # The runtime's size lets the page show how far its download is.
-        runtime_size = (release / "lean.wasm").stat().st_size
         manifest.write_text(json.dumps({"version": version, "leanCommit": args.lean_commit, "format": 2,
                                         "runtimeSize": runtime_size, "packs": packs},
                                        separators=(",", ":")) + "\n")
