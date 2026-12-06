@@ -64,9 +64,10 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   await expect(goals.getByText('1 goal')).toBeVisible()
   await page.keyboard.press('End')
   await expect(goals.getByText('No goals')).toBeVisible()
-  // A failing step: its error is shown in the editor and in Results.
+  // A failing step: its error is shown in the editor and in Results. `llvm_refine` has closed
+  // the goal, so Lean reports that before it looks up `foo`.
   await page.keyboard.type('\nexact foo')
-  await expect(goals.getByText('Unknown identifier', { exact: false })).toBeVisible({ timeout: 310_000 })
+  await expect(goals.getByText('No goals to be solved', { exact: false })).toBeVisible({ timeout: 310_000 })
   await expect(page.locator('.squiggly-error')).toHaveCount(1)
   // Hovering a tactic shows its documentation.
   await page.getByRole('region', { name: 'Lean Proof' }).getByText('llvm_refine').hover()

@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
+// editor.api.js is only the core editor. Each feature it lacks is a separate import; the proof
+// pane needs hover, to show Lean's hover text and the messages of underlined errors.
+import 'monaco-editor/features/hover/register.js'
 import { LLVM_IR, registerLlvmIr } from './llvmIr.js'
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
