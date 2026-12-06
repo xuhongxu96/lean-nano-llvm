@@ -15,8 +15,12 @@ if [[ "$version" == "$toolchain" || "$version" != v* ]]; then
   exit 1
 fi
 image="lean-nano-llvm-emscripten-builder:$emsdk"
+# Print each step with the time since the build started, so a long quiet step can be told apart.
+started=$SECONDS
+step() { printf '==> [%d:%02d] %s\n' $(((SECONDS - started) / 60)) $(((SECONDS - started) % 60)) "$*"; }
 source_dir="$build/source-$version"
 mkdir -p "$repo/web/public/lean-wasm"
+step "Get Lean $version and CaDiCaL"
 if [[ ! -d "$source_dir/.git" ]]; then
   git clone --depth=1 --branch "$version" https://github.com/leanprover/lean4.git "$source_dir"
 fi
@@ -32,15 +36,19 @@ cadical_dir="$build/cadical-$cadical_tag"
 if [[ ! -d "$cadical_dir/.git" ]]; then
   git -c advice.detachedHead=false clone --depth=1 --branch "$cadical_tag" https://github.com/arminbiere/cadical.git "$cadical_dir"
 fi
+step "Build the Emscripten builder image"
 docker build --platform linux/amd64 --build-arg "EMSDK_VERSION=$emsdk" -t "$image" "$repo/web/scripts"
 
 docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e GIT_CONFIG_GLOBAL=/tmp/lean-nano-llvm-gitconfig \
+  -e "BUILD_STARTED=$(($(date +%s) - (SECONDS - started)))" \
   -v "$source_dir:/source" -v "$cadical_dir:/cadical:ro" -v "$build:/workspace" \
   -v "$repo:/repo:ro" -v "$repo/web/public/lean-wasm:/output" \
   "$image" bash -euc '
+    step() { elapsed=$(($(date +%s) - BUILD_STARTED)); printf "==> [%d:%02d] %s\n" $((elapsed / 60)) $((elapsed % 60)) "$*"; }
     git config --global --add safe.directory /source
     build="/workspace/$2/$3"
     stage="$build/wasm/stage1"
+    step "Build Lean with Emscripten (stage1)"
     bash /repo/web/scripts/build-toolchains.sh /source "$build" "$1"
     set +u
     source /opt/emsdk/emsdk_env.sh >/dev/null 2>&1
@@ -48,12 +56,17 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e GIT_CONFIG_
     export EM_CACHE="$build/em-cache"
     export PATH="$build/wasm/stage0/bin:$PATH"
     test "$(lean --githash)" = "$2"
+    step "Compile the runtime and libraries as plain WASM"
     python3 /repo/web/scripts/compile-runtime.py /source "$stage" "$build/runtime" --jobs "$1"
+    step "Link the browser runtime"
     bash /repo/web/scripts/build-server.sh "$stage" "$build/runtime" /cadical "$build/server"
     project="$(mktemp -d "$build/project.XXXXXXXX")"
     trap '\''rm -rf -- "$project"'\'' EXIT
     cp -r /repo/LeanNanoLlvm /repo/lakefile.toml /repo/lean-toolchain "$project/"
     cd "$project"
+    step "Build this project as 32-bit Lean"
     lake build +LeanNanoLlvm.Refinement.Web
+    step "Pack the files for the browser"
     python3 /repo/web/scripts/pack-wasm.py "$stage/lib/lean" .lake/build/lib/lean "$build/server" /output "$2"
+    step "Done"
   ' bash "$jobs" "$commit" "$emsdk"

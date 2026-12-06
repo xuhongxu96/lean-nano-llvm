@@ -70,6 +70,30 @@ See [DisproveMemory.lean](../Tests/alive2_issues/DisproveMemory.lean) for comple
 
 **Download .lean** saves the theorem and your tactic script.
 
+### Sharing
+
+**Share** makes a link to the IR, the mode, the chosen functions, and your proof.
+It copies the link and shows it in the address bar.
+Opening the link fills in all of them again.
+
+For example, the first example's link ends in only `#1E6eB-lfo`.
+
+How the links stay short:
+
+1. The page learns from a corpus of typical inputs first: Alive2's tests and this project's proofs.
+2. For each bit of the link's text, it guesses how likely a 1 is, from the text before it.
+3. An arithmetic coder writes down the bits.
+   A well-guessed bit costs much less than one bit.
+
+On Alive2's tests, the median link has about 40 characters.
+DEFLATE alone needs 218.
+
+The code is in `web/src/share/`.
+The corpus is part of the link format: changing it would break the links people already shared.
+So `npm test` checks that fixed links still open.
+To improve the links, add a new link version with a new corpus, and keep the old one.
+`web/scripts/build-share-corpus.py` writes a corpus.
+
 ### Working on a proof
 
 The proof pane works like Lean in an editor:
@@ -385,4 +409,5 @@ Notes:
 
 The runtime is Lean's official release source compiled with Emscripten.
 [Lean 4 in your browser](https://github.com/cauli/lean4-wasm-in-browser) showed how to run Lean in a Web Worker.
+Share links use a model trained on [Alive2](https://github.com/AliveToolkit/alive2)'s tests, under the MIT License (see `NOTICE`).
 The SAT solver for `bv_decide` is [CaDiCaL](https://github.com/arminbiere/cadical), by Armin Biere and others, under the MIT License.
