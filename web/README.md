@@ -1,0 +1,388 @@
+# Lean Nano LLVM playground
+
+A web page that checks LLVM rewrites with Lean.
+By default, everything runs in your browser.
+No code is sent to a server.
+For big proofs, you can also check with native Lean on your own computer.
+
+## Using the playground
+
+The playground works like Alive2:
+one module holds both the original function and the rewritten one.
+
+1. Paste the module in the **LLVM IR** pane.
+   Name the original function `@src` and the rewritten one `@tgt`.
+2. Choose a mode:
+   - **Prove**: show that the target refines the source.
+   - **Disprove**: find an input where the target is wrong.
+3. Select **Run**, or just wait: Lean checks a moment after each edit.
+
+For example, this rewrite removes an `add` of zero.
+**Prove** succeeds:
+
+```llvm
+define i32 @src(i32 %x) {
+  %r = add i32 %x, 0
+  ret i32 %r
+}
+
+define i32 @tgt(i32 %x) {
+  ret i32 %x
+}
+```
+
+The **Example** menu has this rewrite and one that **Disprove** rejects.
+
+### Choosing functions
+
+Lean finds the functions in the module.
+The **Source** and **Target** menus above the IR choose the two to compare.
+By default, they are the first functions whose names start with `src` and `tgt`,
+so `@src1` and `@tgt1` work too.
+Pick other functions in the menus to compare those instead.
+
+The two functions must have the same signature.
+Everything else in the module is shared:
+the data layout, other functions, declarations, and globals.
+
+### Editing the proof
+
+The page builds a Lean theorem from your input.
+It uses `ll_refines% "<module>" "@src" "@tgt"`, with the functions you chose.
+Below the theorem is a tactic script, `llvm_refine` or `llvm_disprove` by default.
+
+Edit the script when the default tactic:
+
+- leaves goals unsolved, or
+- cannot find a counterexample.
+
+Some memory counterexamples need an explicit witness.
+Give the arguments yourself, and the module that defines any globals they point to.
+This call passes four `i4` zeros and a pointer 8 bytes into the global `@w`:
+
+```lean
+llvm_disprove [.bv 4 (.value 0#4), .bv 4 (.value 0#4), .bv 4 (.value 0#4),
+  ll_global_ptr% "@w = global [16 x i8] zeroinitializer" "w" 8, .bv 4 (.value 0#4)]
+  (module := ll_mod% "@w = global [16 x i8] zeroinitializer")
+```
+
+See [DisproveMemory.lean](../Tests/alive2_issues/DisproveMemory.lean) for complete examples.
+
+**Download .lean** saves the theorem and your tactic script.
+
+### Working on a proof
+
+The proof pane works like Lean in an editor:
+
+- **Live checks.** Lean checks again a moment after you stop typing.
+  Turn this off with the **Live** box, then use **Run**.
+  Lean reuses the unchanged start of the last check, so small edits are quick.
+- **Errors in place.** Lean's errors and warnings are underlined in the script.
+  **Results** lists them too, with their line numbers.
+- **Goals.** **Results** shows the goals at the cursor, below the result of the check.
+  Put the cursor before a tactic to see the goals it starts with, and after it to see what it leaves.
+  "No goals" means the proof is done there.
+- **Hover.** Hover over a tactic or a name to see its type and documentation.
+
+Goals and hover need **Browser Lean**.
+With **Native Lean**, you get the errors, but no goals.
+
+### Using `bv_decide`
+
+`bv_decide` proves `BitVec` facts with a SAT solver.
+It works in the browser, too: the page has the solver CaDiCaL built in.
+For example:
+
+```lean
+have h : ∀ x y : BitVec 8, x * (y + 1) = x * y + x := by bv_decide
+llvm_refine
+```
+
+A `bv_decide` proof trusts more than other proofs.
+Lean runs compiled code to check the solver's answer (the axiom `Lean.ofReduceBool`).
+So the proof trusts Lean's compiler, not only Lean's kernel.
+The page still says **Proved**, with a note that the proof trusts the compiler.
+The same holds for `native_decide`.
+
+### Checking with native Lean
+
+Some proofs need more stack or memory than a browser gives Lean (see [Limits](#limits)).
+For those, check with native Lean through a small local helper.
+The page sends the helper the same file it would check in the browser.
+
+1. Get the repository.
+   Install [elan](https://github.com/leanprover/elan) and Node.js 24 or newer.
+2. Start the helper from `web/`:
+
+   ```sh
+   npm run lean-helper
+   ```
+
+   It builds the Lean modules the proofs use, then prints:
+
+   ```
+   Native Lean helper listening on http://127.0.0.1:8737
+   ```
+
+3. In the page, set **Checker** to **Native Lean**.
+4. Select **Run**. The result says "Checked with native Lean."
+
+How the helper finds Lean:
+
+- It runs `lake` in the repository root, like the repository's own build.
+- elan reads `lean-toolchain`, so the helper uses the same Lean version as the page.
+- `lake env` adds the project's built modules, so `import LeanNanoLlvm…` works.
+- Set `LAKE=/path/to/lake`, or pass `--lake /path/to/lake`, to use another `lake`.
+
+Safety:
+
+- A Lean file can run any code, for example with `#eval`.
+  So the helper is as safe as running a downloaded `.lean` file yourself.
+- It listens on `127.0.0.1` only.
+- It answers only pages served from `localhost`.
+  To use it from a hosted playground, allow that site:
+
+  ```sh
+  npm run lean-helper -- --origin https://your.site.example
+  ```
+
+Other options:
+
+- `--port 9000` listens on another port.
+  Then open the page with `?helper=http://127.0.0.1:9000`.
+
+## Running it locally
+
+You need Node.js 24 or newer and Docker.
+Run these from the repository root:
+
+```sh
+npm --prefix web ci             # install the page's dependencies
+web/scripts/build-wasm.sh       # build Lean for the browser (slow the first time)
+npm --prefix web run dev        # start the page at the printed address
+```
+
+### What the build does
+
+`build-wasm.sh` runs in a Linux container. Step by step:
+
+1. Read the Lean version from `lean-toolchain`, for example `v4.28.0`.
+2. Download that release's source from `leanprover/lean4`.
+3. Patch the source for the browser (`prepare-upstream.py`).
+4. Build Lean with Emscripten 4.0.22.
+5. Recompile Lean's runtime and libraries as plain WASM objects (`compile-runtime.py`).
+6. Link them with the Lean server in `web/host/` and the SAT solver CaDiCaL (`build-server.sh`).
+   The build downloads the CaDiCaL version that this Lean release uses.
+7. Build this project's Lean code as 32-bit files the browser can import.
+8. Pack everything into `web/public/lean-wasm/` (`pack-wasm.py`).
+
+The first build compiles Lean from source, so it takes a long time.
+Later builds reuse that work.
+
+Rebuild whenever you change the project's Lean code.
+
+### Build options
+
+- Pass an absolute directory as the first argument to choose the build directory.
+  The default is `web/.wasm-build`.
+- Set `NANO_WASM_JOBS` to limit parallel jobs.
+- Set `NANO_EMSDK_VERSION` to use another Emscripten version.
+
+For example:
+
+```sh
+NANO_WASM_JOBS=16 web/scripts/build-wasm.sh /tmp/lean-wasm-build
+```
+
+### Upgrading Lean
+
+1. Update `lean-toolchain`.
+2. Run the native tests.
+3. Rebuild the WASM assets.
+4. Run the browser tests.
+
+## How it works
+
+Lean needs threads, and browser threads need *cross-origin isolation*.
+The Vite dev and preview servers send the required headers.
+
+When the page opens:
+
+1. A Web Worker starts the Lean runtime (about 25 MB compressed).
+2. Meanwhile, helper workers download Lean's library (about 540 MB compressed).
+   They unpack it straight into Lean's memory.
+   A bar along the bottom of the toolbar shows how far this is.
+3. Lean imports the library once.
+   This takes about a second.
+4. The page saves the downloaded files in the browser's cache.
+   Later visits load them from there, without downloading.
+5. In the background, Lean proves the default example once.
+   This creates helper lemmas that every later proof reuses.
+
+How the cache stays up to date:
+
+- Each build goes in its own folder, named by a hash of its files.
+  So a changed file always has a new address.
+- On every visit, the page asks the server for `lean-wasm/manifest.json`.
+  The manifest names the current build's folder.
+- When the folder is new, the page downloads that build and deletes the old one from the cache.
+
+The worker keeps Lean running for the whole visit.
+Each **Run** reuses the imported library, so a check takes about a second.
+
+The server code lives in `web/host/`:
+
+- `LeanWebServer.lean` checks each file and prints Lean's messages.
+  It keeps the last check, to reuse it and to answer goal and hover questions about it.
+- `web-host.c` passes requests from the page to Lean.
+  A browser cannot start programs, so it also runs CaDiCaL for `bv_decide` inside Lean.
+- `cadical-entry.cpp` makes CaDiCaL callable from `web-host.c`.
+
+The page writes your script straight into the theorem's proof.
+So Lean's positions in the file are positions in your script.
+At the end of the file, `#llvm_web_certify` checks that nothing comes between the proof and itself.
+This way, a script cannot end the proof early and add commands of its own.
+
+### Limits
+
+Browsers give Lean much less stack space than native Lean has.
+For example, Chrome gives each worker about 500 KB; native Lean uses 8 MB.
+
+Most proofs fit.
+A proof that recurses very deeply can still run out.
+The page then says "Lean crashed: … Maximum call stack size exceeded".
+
+When that happens, try one of these:
+
+- **Use Firefox.** It gives each worker about 1 MB, twice as much as Chrome.
+- **Check with native Lean.** See [Checking with native Lean](#checking-with-native-lean).
+- **Check the file yourself.** Select **Download .lean**, then run `lake env lean Rewrite.lean`.
+
+The next browser **Run** starts a fresh Lean, which takes a few seconds.
+
+Browser Lean also has at most 4 GB of memory.
+Native Lean has no such limit.
+
+A live check cannot be stopped halfway.
+Edits made during a check are checked when it ends.
+**Cancel** stops a long check, but the next one then starts a fresh Lean.
+
+`llvm_refine` already tries its closers in an order that saves stack.
+On a goal with an `if`, it splits first.
+A failing `grind` on an unsplit goal needs the most stack, so it comes later.
+
+### Browser support
+
+The page needs a recent browser:
+Chrome 112, Firefox 121, or Safari 18.2, or newer.
+These support WebAssembly tail calls, which Lean's build uses to save stack space.
+
+## Tests
+
+From the repository root:
+
+```sh
+lake build +LeanNanoLlvm.Refinement.Web   # build the Lean side
+npm --prefix web test                     # run Lean natively on generated files
+npm --prefix web run build                # build the page
+```
+
+Browser tests, from `web/`:
+
+```sh
+npx playwright install chromium firefox   # once
+npm run test:browser                      # page tests, without real Lean
+LEAN_WASM_E2E=1 npm run test:browser      # also prove and disprove with real Lean
+```
+
+The native tests check the same Lean files the page generates.
+They also start the native Lean helper and check a file through it.
+The browser tests use a production build served under a subpath.
+`LEAN_WASM_E2E=1` needs the WASM assets from `build-wasm.sh`.
+
+CI runs all of these on every pull request, with `LEAN_WASM_E2E=1`
+(`.github/workflows/web.yml`).
+If the browser tests fail, the run uploads the Playwright report.
+
+## Hosting
+
+Deploy `web/dist/` as one unit, including `lean-wasm/`.
+
+- Keep the relative paths.
+- Serve `.wasm` files as `application/wasm`.
+- Use HTTPS (or localhost).
+- Send the cross-origin isolation headers for the page and its workers.
+
+### GitHub Pages
+
+GitHub Pages cannot send the isolation headers.
+So the page adds them itself:
+
+1. `index.html` checks whether the page is isolated.
+2. If not, it installs the service worker `coi-sw.js`.
+3. The page reloads once. The worker now adds the headers to every response from the site.
+
+Servers that send the headers, like the Vite servers, never install the worker.
+
+The workflow `.github/workflows/web.yml` deploys the page.
+It runs on each push to `main`, or by hand from the **Actions** tab.
+On pull requests, it only builds and tests (see [Tests](#tests)).
+
+One Lean build is about 570 MB, too big for Pages.
+So the build goes to the public Hugging Face bucket
+[`xuhongxu96/webasm`](https://huggingface.co/buckets/xuhongxu96/webasm).
+Pages serves only the page and `lean-wasm/manifest.json`.
+
+Step by step:
+
+1. Build Lean for the browser with `build-wasm.sh`.
+2. Run all the tests.
+3. Upload the build folder to the bucket.
+4. Check that a browser on `github.io` may download it (CORS).
+5. Build the page again, now with `VITE_LEAN_WASM_BUILDS` set.
+6. Remove the build folder from `web/dist/`, and deploy the rest to Pages.
+
+The bucket is shared with other sites.
+So this project keeps to its own folder:
+
+```
+lean-nano-llvm/
+  lean-wasm/
+    e77607a1521cc08b2c49781f/   one folder per build, named by a hash of its files
+      lean.js
+      lean.wasm
+      library-000.bin
+      ...
+```
+
+A build folder never changes after upload, and old ones stay.
+So pages that are still open keep working.
+To free space, delete old folders by hand:
+
+```sh
+hf buckets rm xuhongxu96/webasm/lean-nano-llvm/lean-wasm/<old hash> --recursive
+```
+
+The setting `VITE_LEAN_WASM_BUILDS` tells the page where the build folders are.
+Without it, the page loads them from `./lean-wasm/`, next to `manifest.json`.
+That is how `npm run dev` works.
+
+To set it up:
+
+1. In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**.
+2. Add the repository secret `HF_TOKEN`: a Hugging Face token that can write to the bucket.
+3. Keep the bucket public.
+
+Notes:
+
+- The first run compiles Lean from source, so it takes hours.
+  The workflow caches the build directory, so later runs are much faster.
+  A change to `lean-toolchain`, `web/scripts/` or `web/host/` starts a new cache.
+- Hugging Face does not send `.wasm` files as `application/wasm`.
+  The page sets that type itself, so it can compile `lean.wasm` while it downloads.
+
+## Credits
+
+The runtime is Lean's official release source compiled with Emscripten.
+[Lean 4 in your browser](https://github.com/cauli/lean4-wasm-in-browser) showed how to run Lean in a Web Worker.
+The SAT solver for `bv_decide` is [CaDiCaL](https://github.com/arminbiere/cadical), by Armin Biere and others, under the MIT License.

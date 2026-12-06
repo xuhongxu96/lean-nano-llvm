@@ -44,14 +44,18 @@ counterexample and is independent of this pipeline.
 
 `llvm_refine` tries, on each leaf and with runtime exceptions caught (`llvm_guard`):
 
-1. `grind`, `bv_omega`, and `ext _ _; simp; grind`;
-2. splitting every remaining `if`, then `grind` / `bv_omega` / `simp_all`;
+1. on a leaf with an `if`: splitting every `if`, then `grind` / `bv_omega` / `simp_all`;
+2. `bv_omega`, `grind`, and `ext _ _; simp; grind`;
 3. signed and unsigned comparisons rewritten to `toNat` arithmetic, then `bv_omega`;
 4. `llvm_bool_cases`: a case split on up to three Bool atoms of the goal (comparisons,
    `decide p`, overflow flags, `==` on bit vectors), closing every case with `simp_all` and the
    arithmetic closers.
 
 A leaf none of them proves is left open, unchanged.
+
+The order keeps the stack small: a failing `grind` on a goal with an unsplit `if` uses much more
+stack than the other closers, and the browser playground has only a small, fixed stack. It is
+also slightly faster than trying `grind` first.
 -/
 
 namespace LeanNanoLlvm.Refinement
@@ -170,10 +174,10 @@ def closeViaAuxLemma (g : MVarId) (pf : Expr) : TacticM Unit := g.withContext do
 /-- The closers `llvm_refine` tries on each leaf, in order (see the module documentation). They
     are kept as source text so that `llvm_refine?` can print them exactly as written. -/
 private def closers : Array String := #[
-  "grind",
-  "bv_omega",
-  "(ext _ _; simp; (try grind))",
   "((repeat' split) <;> first | (grind; done) | (bv_omega; done) | (simp_all; done))",
+  "bv_omega",
+  "grind",
+  "(ext _ _; simp; (try grind))",
   "set_option linter.unusedSimpArgs false in (simp [BitVec.slt, BitVec.sle, BitVec.lt_def, \
     BitVec.le_def, BitVec.toInt_eq_toNat_cond] at *; bv_omega)",
   "llvm_bool_cases"]
@@ -211,7 +215,7 @@ private def tryClosers : TacticM (Option String) := do
   let hasOrd ← goalHasOrderAtoms g
   let hasSplit ← goalHasSplitTarget g
   for (src, idx) in closers.zipIdx do
-    if idx == 3 && !hasSplit then continue
+    if idx == 0 && !hasSplit then continue
     if idx == 4 && !hasOrd then continue
     let c ← parseTactic src
     let s ← saveState

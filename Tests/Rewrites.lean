@@ -11,4 +11,5 @@ import Tests.Rewrites.MinMax
 import Tests.Rewrites.MulDivRem
 import Tests.Rewrites.Select
 import Tests.Rewrites.Shift
+import Tests.Rewrites.Gep
 import Tests.Rewrites.Disprove

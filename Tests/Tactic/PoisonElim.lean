@@ -1,5 +1,6 @@
 import LeanNanoLlvm.Tactic.PoisonElim
 import LeanNanoLlvm.AST.Syntax
+import LeanNanoLlvm.Refinement.LlText
 
 /-!
 # Tactic Unit Tests: `PoisonElim` Layer (`llvm_poison_simp`, `llvm_bv`)
@@ -261,5 +262,60 @@ example (c : Bool) (f : BitVec 8 → PoisonOr (BitVec 8)) :
     let gs ← reduceGoal 10
     setGoals gs
   cases f 2#8 using PoisonOr.casesOn' <;> llvm_simp
+
+/-! ### Returned pointers (`llvm_ptr_widths`, `llvm_ptr_simp`, `match` discriminant splits) -/
+
+/-- With `inbounds` on the source only, `llvm_bv` splits whether the base resolves to an object
+and the base's provenance, and leaves the wildcard pointer the source narrows (not a refinement,
+see `Tests/Rewrites/Gep.lean`). -/
+example : True := by
+  fail_if_success
+    have : ll_refines% "define ptr @src(ptr %p) {
+  %a = getelementptr inbounds i8, ptr %p, i64 8
+  %b = getelementptr i8, ptr %a, i64 4
+  ret ptr %b
+}" "@src" against "define ptr @tgt(ptr %p) {
+  %b = getelementptr i8, ptr %p, i64 12
+  ret ptr %b
+}" "@tgt" := by
+      llvm_bv
+      done
+  trivial
+
+/-- `llvm_ptr_widths` fails without a pointer width hypothesis. -/
+example : True := by
+  fail_if_success llvm_ptr_widths
+  trivial
+
+/-- `llvm_ptr_widths` fails when no pointer argument has a known width. -/
+example (_h : RegisterValue.ptrWidthsOkListB AST.DataLayout.default64LE [.bv 8 .poison] = true) :
+    True := by
+  fail_if_success llvm_ptr_widths
+  trivial
+
+open Lean Elab Tactic in
+/-- For a pointer, `reduceGoalWith` does not split an `if` whose condition is already a
+hypothesis: `simp only [h]` with `h : 64 = w` leaves `if 64 = w` in place, and splitting it again
+would not end. -/
+example (w : Nat) (h : 64 = w) (x y : PoisonOr (BitVec 8)) :
+    PoisonOr.IsRefinedBy (if 64 = w then x else y) x := by
+  run_tac do
+    let gs ← reduceGoalWith true 5
+    setGoals gs
+  rw [if_pos h]
+  cases x using PoisonOr.casesOn' <;> llvm_simp
+
+open Lean Elab Tactic Meta in
+/-- `findMatchDiscr` skips a discriminant under a binder (`m`), one of a type that is not an
+inductive type (`a : α`, `v : IntW 8`, a `def`), and picks `n`. -/
+example (α : Type) (a : α) (v : IntW 8) (n : Nat) :
+    (match a, v, n with | _, _, 0 => True | _, _, _ => True) ∧
+      ∀ m : Nat, (match m with | 0 => True | _ => True) := by
+  run_tac withMainContext do
+    let some d ← findMatchDiscr (← instantiateMVars (← getMainTarget)) | throwError "no discriminant"
+    unless d.isFVar && (← d.fvarId!.getUserName) == `n do throwError "picked {d}"
+  constructor
+  · split <;> trivial
+  · intro m; split <;> trivial
 
 end LeanNanoLlvm.Tests.Tactic.PoisonElim

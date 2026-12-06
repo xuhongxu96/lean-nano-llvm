@@ -27,6 +27,7 @@ SAMPLE_THEOREMS: list[tuple[str, str]] = [
     ("Tests/Rewrites/IcmpOrd.lean", "icmp_sgt_add_nsw_pos"),
     ("Tests/Rewrites/FreezeFloat.lean", "freeze_select_same_arms"),
     ("Tests/Alive2/PrTransforms.lean", "pr_238951"),
+    ("Tests/Rewrites/Gep.lean", "gep_const_merge"),
 ]
 
 INLINE_CASES: list[tuple[str, str]] = [
@@ -132,7 +133,6 @@ example : [llvm-definition|
   }
 ] := by
   llvm_refine
-  exact Pointer.IsRefinedBy.refl _
 """,
     ),
 ]

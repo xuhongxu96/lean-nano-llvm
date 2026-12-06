@@ -1,0 +1,27 @@
+import { defineConfig, devices } from '@playwright/test'
+
+const port = 4173
+const baseURL = `http://localhost:${port}/lean-nano-llvm/`
+
+export default defineConfig({
+  testDir: './test',
+  testMatch: '**/*.spec.ts',
+  timeout: 60_000,
+  use: { baseURL },
+  // Browsers differ in how they run workers, for example their stack sizes, so test both engines.
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {},
+      },
+    },
+    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+  ],
+  webServer: {
+    command: `npm run preview -- --host localhost --port ${port} --strictPort --base /lean-nano-llvm/`,
+    url: baseURL,
+    reuseExistingServer: !process.env.CI,
+  },
+})

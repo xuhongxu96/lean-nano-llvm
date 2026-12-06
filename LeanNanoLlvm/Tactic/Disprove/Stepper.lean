@@ -1076,18 +1076,22 @@ def attemptAvoids (env : RefinementEnv) (w : WitnessCtx)
 /-- Given a goal `¬ (src ⊒ tgt)` (or `¬ Definition.IsRefinedByIn env src tgt`) and a witness
 `argsExpr : List RegisterValue`, construct a kernel-checked disproof (optionally with an external
 call environment `extExpr?` and a module `modExpr?` whose memory, its globals, is the initial
-memory, `moduleMem`; default: empty memory). -/
+memory, `moduleMem`, or an explicit initial memory with its well-formedness proof `memory?`;
+default: empty memory). -/
 def proveDisproofWithExpr (argsExpr : Expr) (extExpr? : Option Expr := none)
     (modExpr? : Option Expr := none) (globalsExpr? : Option Expr := none)
-    (hints : List Nat := []) (placementsExpr? : Option Expr := none) : TacticM Unit := do
+    (hints : List Nat := []) (placementsExpr? : Option Expr := none)
+    (memory? : Option (Expr × Expr) := none) : TacticM Unit := do
   -- Unfold named `Definition` constants (if any) so `ArgValuesWellFormed` and `initCallConfig` reduce.
   let (envE, srcExpr, tgtExpr) ← extractNotDefRefines
   let env ← evalEnv envE
   let extExpr := extExpr?.getD (mkConst ``Semantics.ExtEnv.default)
   let ext ← evalExt extExpr
-  let (memExpr, memWf, mem) ← match modExpr? with
-    | none => pure (mkConst ``MemoryState.empty, mkConst ``MemoryState.empty_wf, ({} : MemoryState))
-    | some modE =>
+  let (memExpr, memWf, mem) ← match modExpr?, memory? with
+    | _, some (memE, wfE) =>
+      pure (memE, wfE, ← evalExprSafe MemoryState (mkConst ``MemoryState) memE)
+    | none, none => pure (mkConst ``MemoryState.empty, mkConst ``MemoryState.empty_wf, ({} : MemoryState))
+    | some modE, none =>
       let cfgE := mkApp (mkConst ``RefinementEnv.cfg) envE
       let dlE := mkApp (mkConst ``RefinementEnv.dl) envE
       pure (mkApp3 (mkConst ``moduleMem) modE cfgE dlE, mkApp3 (mkConst ``moduleMem_wf) modE cfgE dlE,
