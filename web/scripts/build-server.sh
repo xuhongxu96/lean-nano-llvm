@@ -16,6 +16,9 @@ host="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../host" && pwd)"
 scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 work="$out/host"
 mkdir -p "$work"
+note() { printf '    %s %s\n' "$(date +%T)" "$*"; }
+
+note "Compile the Lean server"
 
 LEAN_PATH="$stage/lib/lean" lean --root="$host" -c "$work/LeanWebServer.c" "$host/LeanWebServer.lean"
 # -mtail-call: see compile-runtime.py.
@@ -23,6 +26,7 @@ cflags=(-O2 -mtail-call -DNDEBUG -pthread -fwasm-exceptions -I"$stage/include")
 emcc -c "${cflags[@]}" "$work/LeanWebServer.c" -o "$work/LeanWebServer.o"
 emcc -c "${cflags[@]}" "$host/web-host.c" -o "$work/web-host.o"
 
+note "Compile CaDiCaL"
 # CaDiCaL, compiled as Lean's own build does (src/cadical.mk upstream), into a library whose
 # program entry point is lean_web_cadical_main (cadical-entry.cpp). mobical is a separate tool.
 solver="$work/cadical"
@@ -46,6 +50,7 @@ for compile in "${compiles[@]}"; do wait "$compile"; done
 em++ -c "${solver_flags[@]}" "$host/cadical-entry.cpp" -o "$solver/entry.o"
 rm -f "$work/libcadical.a"
 emar rcs "$work/libcadical.a" "$solver/entry.o" "${solver_objects[@]}"
+note "Write the symbol table"
 # The interpreter finds compiled Lean code through this table (see prepare-upstream.py).
 python3 "$scripts/symbol-table.py" "$work/symbols.c" \
   --all "$runtime/libInit.a" "$runtime/libStd.a" "$runtime/libLean.a" \
@@ -53,6 +58,7 @@ python3 "$scripts/symbol-table.py" "$work/symbols.c" \
 # The table declares C library functions it references, such as malloc, by their WASM signatures.
 emcc -c -O1 -mtail-call -pthread -Wno-incompatible-library-redeclaration "$work/symbols.c" -o "$work/symbols.o"
 
+note "Link lean.js and lean.wasm"
 # PROXY_TO_PTHREAD: Lean's threads start more threads, which Emscripten creates through the
 # runtime's main thread, so `main` runs on a pthread and leaves that thread's event loop free.
 # The worker starts several relocation threads (lean-worker.ts) besides Lean's own two.
@@ -67,3 +73,4 @@ emcc "$work/web-host.o" "$work/LeanWebServer.o" "$work/symbols.o" "$work/libcadi
   -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=10 \
   -sEXPORTED_FUNCTIONS="$exports" -sEXPORTED_RUNTIME_METHODS=FS,callMain,wasmMemory \
   -o "$out/lean.js"
+note "Linked"

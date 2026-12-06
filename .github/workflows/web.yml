@@ -20,7 +20,30 @@ env:
   DEPLOY: ${{ github.event_name != 'pull_request' }}
 
 jobs:
-  build:
+  # The native tests need native Lean but not the browser build, so they run beside it.
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+      - name: Build the Lean side natively
+        run: lake build +LeanNanoLlvm.Refinement.Web
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the page's dependencies
+        run: npm --prefix web ci
+      # Generated proof files, share links, and the native Lean helper.
+      - name: Run the native tests
+        run: npm --prefix web test
+
+  wasm:
     runs-on: ubuntu-latest
     # The first build compiles Lean from source. Later builds reuse the cached build directory.
     timeout-minutes: 360
@@ -37,45 +60,72 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The runner's preinstalled SDKs take space the build needs. Deleting them takes minutes,
+      # so it runs in the background while the next steps restore caches.
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h
+          sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            >/dev/null 2>&1 &
           echo "WASM_BUILD_DIR=$RUNNER_TEMP/wasm-build" >> "$GITHUB_ENV"
+          # build-wasm.sh names the builder image by its Dockerfile, and skips building it when present.
+          echo "BUILDER_IMAGE=$(web/scripts/build-wasm.sh --image)" >> "$GITHUB_ENV"
 
-      # Native Lean, for the native tests and the native Lean helper.
-      - uses: leanprover/lean-action@v1
+      # The builder image, from GitHub's cache: installing Emscripten takes minutes.
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the builder image
+        uses: docker/build-push-action@v6
         with:
-          auto-config: false
-          build: false
-          test: false
-      - name: Build the Lean side natively
-        run: lake build +LeanNanoLlvm.Refinement.Web
+          context: web/scripts
+          platforms: linux/amd64
+          build-args: EMSDK_VERSION=${{ env.NANO_EMSDK_VERSION }}
+          tags: ${{ env.BUILDER_IMAGE }}
+          load: true
+          cache-from: type=gha,scope=emscripten-builder
+          cache-to: type=gha,mode=max,scope=emscripten-builder
 
-      - name: Restore WASM build cache
-        id: wasm-cache
+      # Two caches. Lean's WASM toolchain and runtime change only with Lean or the build scripts;
+      # the project's 32-bit build changes with its Lean code, and Lake rebuilds only what changed.
+      - name: Restore the Lean WASM toolchain
+        id: toolchain-cache
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.WASM_BUILD_DIR }}
-          key: wasm-${{ hashFiles('lean-toolchain') }}-${{ env.NANO_EMSDK_VERSION }}-${{ hashFiles('web/scripts/**', 'web/host/**') }}
+          path: |
+            ${{ env.WASM_BUILD_DIR }}
+            !${{ env.WASM_BUILD_DIR }}/project
+          key: wasm-toolchain-${{ hashFiles('lean-toolchain') }}-${{ env.NANO_EMSDK_VERSION }}-${{ hashFiles('web/scripts/**', 'web/host/**') }}
           restore-keys: |
-            wasm-${{ hashFiles('lean-toolchain') }}-${{ env.NANO_EMSDK_VERSION }}-
+            wasm-toolchain-${{ hashFiles('lean-toolchain') }}-${{ env.NANO_EMSDK_VERSION }}-
+      - name: Restore the project's 32-bit build
+        id: project-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WASM_BUILD_DIR }}/project
+          key: wasm-project-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('LeanNanoLlvm/**', 'lakefile.toml') }}
+          restore-keys: |
+            wasm-project-${{ hashFiles('lean-toolchain') }}-
 
       - name: Build Lean for the browser
         run: |
-          mkdir -p "$WASM_BUILD_DIR"
+          df -h /
           web/scripts/build-wasm.sh "$WASM_BUILD_DIR"
           du -sh web/public/lean-wasm
           echo "LEAN_WASM_VERSION=$(jq -r .version web/public/lean-wasm/manifest.json)" >> "$GITHUB_ENV"
 
-      # Save even when a later step fails, so the next run skips the slow Lean build.
-      - name: Save WASM build cache
-        if: always() && steps.wasm-cache.outputs.cache-hit != 'true'
+      # Save even when a later step fails, so the next run skips the work.
+      - name: Save the Lean WASM toolchain
+        if: always() && steps.toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ env.WASM_BUILD_DIR }}
-          key: ${{ steps.wasm-cache.outputs.cache-primary-key }}
+          path: |
+            ${{ env.WASM_BUILD_DIR }}
+            !${{ env.WASM_BUILD_DIR }}/project
+          key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+      - name: Save the project's 32-bit build
+        if: always() && steps.project-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WASM_BUILD_DIR }}/project
+          key: ${{ steps.project-cache.outputs.cache-primary-key }}
 
       - uses: actions/setup-node@v5
         with:
@@ -86,16 +136,21 @@ jobs:
       - name: Install the page's dependencies
         run: npm --prefix web ci
 
-      - name: Run the native tests
-        run: npm --prefix web test
-
       # The tests use a build that loads Lean from ./lean-wasm/, next to the page.
       - name: Build the page for the tests
         run: npm --prefix web run build
 
+      # The browsers, from GitHub's cache; their system libraries are installed each time.
+      - name: Restore the test browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('web/package-lock.json') }}
       - name: Install browsers for the tests
         working-directory: web
-        run: npx playwright install --with-deps chromium firefox
+        run: |
+          npx playwright install chromium firefox
+          npx playwright install-deps chromium firefox
 
       - name: Run the browser tests, with real Lean
         working-directory: web
@@ -151,7 +206,7 @@ jobs:
           path: web/dist
 
   deploy:
-    needs: build
+    needs: [native, wasm]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
