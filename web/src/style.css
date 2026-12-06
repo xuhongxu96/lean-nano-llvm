@@ -87,3 +87,6 @@ button.primary { color: var(--accent); font-weight: 650; }
 .results pre.goal { padding: .4rem .5rem; background: var(--panel); border-radius: 4px; }
 .results .hint { color: var(--muted); }
 .function { display: flex; align-items: center; gap: .3rem; font-size: .875rem; color: var(--muted); }
+/* A link shown as an icon, in the color of the text, the accent on hover. */
+.icon-link { display: inline-flex; align-items: center; color: var(--text); }
+.icon-link:hover, .icon-link:focus-visible { color: var(--accent); }

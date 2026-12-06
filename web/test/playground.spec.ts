@@ -148,3 +148,37 @@ test('shows loading progress, caches the runtime, and drops the caches of other 
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Results' }).getByText('Proved', { exact: true })).toBeVisible({ timeout: 120_000 })
 })
+
+test('shares the IR, mode and proof in a link that opens them again', async ({ page, context }) => {
+  // Sharing needs no Lean; keep the page from downloading it.
+  await context.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
+  await page.goto('./')
+  await page.getByLabel('Live').uncheck()
+  await page.getByLabel('Example').selectOption('addNsw')
+  await page.getByLabel('Proof mode').selectOption('prove')
+  await page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor').click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText('llvm_refine\nsimp_all -- shared')
+  await page.getByRole('button', { name: 'Share' }).click()
+  await expect(page.getByRole('button', { name: /^Link (copied|in the address bar)$/ })).toBeVisible()
+  const link = page.url()
+  expect(link).toMatch(/#1[A-Za-z0-9_-]+$/)
+
+  const opened = await context.newPage()
+  await opened.goto(link)
+  await expect(opened.getByLabel('Proof mode')).toHaveValue('prove')
+  await expect(opened.getByRole('region', { name: 'LLVM IR' }).locator('.view-lines')).toContainText('nsw')
+  await expect(opened.getByRole('region', { name: 'Lean Proof' }).locator('.view-lines')).toContainText('shared')
+  // A link pasted into an open tab opens too.
+  await page.getByLabel('Example').selectOption('addZero')
+  await page.goto('./')
+  await page.goto(link)
+  await expect(page.getByRole('region', { name: 'LLVM IR' }).locator('.view-lines')).toContainText('nsw')
+})
+
+test('links to the repository', async ({ page }) => {
+  await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
+  await page.goto('./')
+  await expect(page.getByRole('link', { name: 'Lean Nano LLVM on GitHub' }))
+    .toHaveAttribute('href', 'https://github.com/xuhongxu96/lean-nano-llvm')
+})
