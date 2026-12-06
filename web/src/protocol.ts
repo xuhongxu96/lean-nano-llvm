@@ -1,7 +1,7 @@
 export type WorkerRequest =
   // `packWorker` is the URL of pack-worker.ts, which the page's bundler resolves, so the page
   // passes it in.
-  | { type: 'start'; assetRoot: string; packWorker: string; warmup: Warmup }
+  | { type: 'start'; assetRoot: string; buildRoot: string; packWorker: string; warmup: Warmup }
   | { type: 'compile'; code: string }
   // Check `warmup.proof` in the background; its result is not reported.
   | { type: 'warm' }

@@ -225,11 +225,10 @@ async function boot(root: URL, cache: string, progress: ReturnType<typeof loadin
               controller.enqueue(chunk)
             },
             flush() { progress.phase('compile') },
-          })), { headers: response.headers })
-          // Compile while it downloads; that needs the application/wasm content type.
-          const { instance, module } = response.headers.get('Content-Type')?.startsWith('application/wasm')
-            ? await WebAssembly.instantiateStreaming(counted, imports)
-            : await WebAssembly.instantiate(await counted.arrayBuffer(), imports)
+          })), { headers: { 'Content-Type': 'application/wasm' } })
+          // Compile while it downloads. That needs the application/wasm content type, which some
+          // hosts, such as Hugging Face, do not send, so set it here.
+          const { instance, module } = await WebAssembly.instantiateStreaming(counted, imports)
           progress.phase('start')
           receive(instance, module)
         }).catch((error: unknown) => {
@@ -308,7 +307,7 @@ function loadingProgress(packs: Pack[], runtimeSize: number) {
   }
 }
 
-async function start(assetRoot: string, packWorker: string) {
+async function start(assetRoot: string, buildRoot: string, packWorker: string) {
   report({ type: 'progress', label: 'Checking for a new Lean build…' })
   let manifest
   try {
@@ -318,7 +317,7 @@ async function start(assetRoot: string, packWorker: string) {
     throw new Error('Lean WASM assets are missing or unreadable. Build them using the instructions in web/README.md.')
   }
   if (manifest.format !== 2) throw new Error('Unsupported Lean WASM asset format. Rebuild them using web/README.md.')
-  const root = new URL(manifest.version + '/', assetRoot)
+  const root = new URL(manifest.version + '/', buildRoot)
   const packs: Pack[] = manifest.packs
   const cache = cacheName(manifest.version)
   // `runtimeSize` is missing in manifests from older builds.
@@ -379,7 +378,7 @@ self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   try {
     if (data.type === 'start') {
       warmup = data.warmup
-      runtime = await start(data.assetRoot, data.packWorker)
+      runtime = await start(data.assetRoot, data.buildRoot, data.packWorker)
       report({ type: 'progress', label: 'Importing Lean modules…' })
       const imported = await compile(warmup.imports)
       if (imported.exitCode !== 0) throw new Error(`Lean could not import its modules.\n${imported.lines.join('\n')}`)

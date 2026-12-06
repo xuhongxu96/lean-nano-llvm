@@ -71,8 +71,10 @@ export class LeanWorker {
         if (this.session === session) this.stop(new Error(error.message || 'Lean worker failed.'))
       }
     })
+    const assetRoot = new URL('./lean-wasm/', document.baseURI).href
     worker.postMessage({
-      type: 'start', assetRoot: new URL('./lean-wasm/', document.baseURI).href,
+      // manifest.json comes with the page. Its build folder may live elsewhere (see VITE_LEAN_WASM_BUILDS).
+      type: 'start', assetRoot, buildRoot: buildRoot(assetRoot),
       packWorker: new URL(packWorker, document.baseURI).href, warmup: this.warmup,
     } satisfies WorkerRequest)
     return session
@@ -131,4 +133,10 @@ export class LeanWorker {
     this.failStartup = null
     this.finish(error)
   }
+}
+
+/** Where the build folders live: `VITE_LEAN_WASM_BUILDS` if set at build time, else next to manifest.json. */
+function buildRoot(assetRoot: string) {
+  const builds = import.meta.env.VITE_LEAN_WASM_BUILDS as string | undefined
+  return builds ? new URL(builds.endsWith('/') ? builds : builds + '/', document.baseURI).href : assetRoot
 }

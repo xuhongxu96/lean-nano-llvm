@@ -4,6 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lean Nano LLVM</title>
+    <script>
+      // Hosts like GitHub Pages cannot send the cross-origin isolation headers.
+      // Install coi-sw.js to add them, then reload once so it controls the page.
+      if (!window.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./coi-sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+          if (sessionStorage.getItem('coi-reloaded')) return
+          sessionStorage.setItem('coi-reloaded', '1')
+          location.reload()
+        }, (error) => console.error('Could not install coi-sw.js', error))
+      } else {
+        sessionStorage.removeItem('coi-reloaded')
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

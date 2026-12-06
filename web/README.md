@@ -300,6 +300,10 @@ They also start the native Lean helper and check a file through it.
 The browser tests use a production build served under a subpath.
 `LEAN_WASM_E2E=1` needs the WASM assets from `build-wasm.sh`.
 
+CI runs all of these on every pull request, with `LEAN_WASM_E2E=1`
+(`.github/workflows/web.yml`).
+If the browser tests fail, the run uploads the Playwright report.
+
 ## Hosting
 
 Deploy `web/dist/` as one unit, including `lean-wasm/`.
@@ -309,9 +313,73 @@ Deploy `web/dist/` as one unit, including `lean-wasm/`.
 - Use HTTPS (or localhost).
 - Send the cross-origin isolation headers for the page and its workers.
 
-GitHub Pages cannot set those headers.
-A Pages deployment would need a service worker that adds them.
-Also check the size of the upload first: one build is about 570 MB.
+### GitHub Pages
+
+GitHub Pages cannot send the isolation headers.
+So the page adds them itself:
+
+1. `index.html` checks whether the page is isolated.
+2. If not, it installs the service worker `coi-sw.js`.
+3. The page reloads once. The worker now adds the headers to every response from the site.
+
+Servers that send the headers, like the Vite servers, never install the worker.
+
+The workflow `.github/workflows/web.yml` deploys the page.
+It runs on each push to `main`, or by hand from the **Actions** tab.
+On pull requests, it only builds and tests (see [Tests](#tests)).
+
+One Lean build is about 570 MB, too big for Pages.
+So the build goes to the public Hugging Face bucket
+[`xuhongxu96/webasm`](https://huggingface.co/buckets/xuhongxu96/webasm).
+Pages serves only the page and `lean-wasm/manifest.json`.
+
+Step by step:
+
+1. Build Lean for the browser with `build-wasm.sh`.
+2. Run all the tests.
+3. Upload the build folder to the bucket.
+4. Check that a browser on `github.io` may download it (CORS).
+5. Build the page again, now with `VITE_LEAN_WASM_BUILDS` set.
+6. Remove the build folder from `web/dist/`, and deploy the rest to Pages.
+
+The bucket is shared with other sites.
+So this project keeps to its own folder:
+
+```
+lean-nano-llvm/
+  lean-wasm/
+    e77607a1521cc08b2c49781f/   one folder per build, named by a hash of its files
+      lean.js
+      lean.wasm
+      library-000.bin
+      ...
+```
+
+A build folder never changes after upload, and old ones stay.
+So pages that are still open keep working.
+To free space, delete old folders by hand:
+
+```sh
+hf buckets rm xuhongxu96/webasm/lean-nano-llvm/lean-wasm/<old hash> --recursive
+```
+
+The setting `VITE_LEAN_WASM_BUILDS` tells the page where the build folders are.
+Without it, the page loads them from `./lean-wasm/`, next to `manifest.json`.
+That is how `npm run dev` works.
+
+To set it up:
+
+1. In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**.
+2. Add the repository secret `HF_TOKEN`: a Hugging Face token that can write to the bucket.
+3. Keep the bucket public.
+
+Notes:
+
+- The first run compiles Lean from source, so it takes hours.
+  The workflow caches the build directory, so later runs are much faster.
+  A change to `lean-toolchain`, `web/scripts/` or `web/host/` starts a new cache.
+- Hugging Face does not send `.wasm` files as `application/wasm`.
+  The page sets that type itself, so it can compile `lean.wasm` while it downloads.
 
 ## Credits
 
