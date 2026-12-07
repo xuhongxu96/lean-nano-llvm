@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test('renders the editors and reports missing runtime assets without inventing a result', async ({ page }) => {
   await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
@@ -36,7 +36,7 @@ test('certifies both default examples in the real browser runtime and invalidate
   await page.getByLabel('Live').uncheck()
   await page.getByLabel('Proof mode').selectOption('prove')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
-  const results = page.getByRole('region', { name: 'Results' })
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
   const terminal = results.getByText(/^(Proved|Disproved|Unresolved|Input error|Select functions)$/)
   await expect(terminal).toBeVisible({ timeout: 310_000 })
   expect(await terminal.innerText(), await results.innerText()).toBe('Proved')
@@ -54,24 +54,31 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   await page.goto('./')
   await page.getByLabel('Proof mode').selectOption('prove')
   // No Run: the live check starts by itself.
-  const results = page.getByRole('region', { name: 'Results' })
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
   await expect(results.getByText('Proved', { exact: true })).toBeVisible({ timeout: 310_000 })
-  const goals = results
+  // Lean's infoview, as in VS Code, in its frame.
+  const infoview = page.frameLocator('iframe.infoview').locator('body')
   const editor = page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor')
   // Before `llvm_refine` there is one goal; after it, none.
   await editor.click()
   await page.keyboard.press('Control+Home')
-  await expect(goals.getByText('1 goal')).toBeVisible()
+  await expect(infoview.getByText('⊢', { exact: false }).first()).toBeVisible()
   await page.keyboard.press('End')
-  await expect(goals.getByText('No goals')).toBeVisible()
-  // A failing step: its error is shown in the editor and in Results. `llvm_refine` has closed
-  // the goal, so Lean reports that before it looks up `foo`.
+  await expect(infoview.getByText('No goals', { exact: true })).toBeVisible()
+  // A failing step: its error is shown in the editor and in the infoview. `llvm_refine` has
+  // closed the goal, so Lean reports that before it looks up `foo`.
   await page.keyboard.type('\nexact foo')
-  await expect(goals.getByText('No goals to be solved', { exact: false })).toBeVisible({ timeout: 310_000 })
+  await expect(infoview.getByText('No goals to be solved', { exact: false }).first()).toBeVisible({ timeout: 310_000 })
+  await expect(results.getByText('Unresolved', { exact: true })).toBeVisible()
   await expect(page.locator('.squiggly-error')).toHaveCount(1)
   // Hovering a tactic shows its documentation.
   await page.getByRole('region', { name: 'Lean Proof' }).getByText('llvm_refine').hover()
   await expect(page.getByText('proves a refinement goal', { exact: false })).toBeVisible()
+  // Lean completes names.
+  await page.keyboard.press('Control+A')
+  // Typed as a person does: the editor asks Lean again as the name grows.
+  await page.keyboard.type('exact Nat.add_com', { delay: 80 })
+  await expect(page.locator('.suggest-widget').getByText('add_comm', { exact: false }).first()).toBeVisible({ timeout: 60_000 })
 })
 
 test('proves with bv_decide in the browser runtime', async ({ page }) => {
@@ -86,36 +93,81 @@ test('proves with bv_decide in the browser runtime', async ({ page }) => {
   // insertText: typing would let the editor close brackets itself.
   await page.keyboard.insertText('have _h : ∀ x y : BitVec 8, x * (y + 1) = x * y + x := by bv_decide\nllvm_refine')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
-  const results = page.getByRole('region', { name: 'Results' })
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
   await expect(results.getByText(/^(Proved|Unresolved)$/)).toBeVisible({ timeout: 310_000 })
   expect(await results.innerText()).toContain('Proved')
   await expect(results.getByText('also trusts Lean\'s compiler', { exact: false })).toBeVisible()
 })
 
-test('checks with the native Lean helper when chosen', async ({ page }) => {
-  const certified = JSON.stringify({ data: 'LLVM_WEB_CERTIFIED\n', severity: 'information' })
-  let checked = ''
-  await page.route('http://127.0.0.1:8737/check', async (route) => {
-    checked = route.request().postData() ?? ''
-    await route.fulfill({ json: { lines: [certified, ''], exitCode: 0 }, headers: { 'Access-Control-Allow-Origin': '*' } })
+// A stand-in for the native Lean helper (scripts/lean-helper.ts): it accepts the page, and its
+// language server certifies every file it is given.
+async function fakeHelper(page: Page) {
+  const opened: string[] = []
+  await page.route('http://127.0.0.1:8737/status', (route) => route.fulfill({
+    json: { ok: true, uri: 'file:///repo/Rewrite.lean' }, headers: { 'Access-Control-Allow-Origin': '*' },
+  }))
+  await page.routeWebSocket('ws://127.0.0.1:8737/lsp', (socket) => {
+    let text = ''
+    const send = (message: object) => socket.send(JSON.stringify({ jsonrpc: '2.0', ...message }))
+    socket.onMessage((data) => {
+      const { id, method, params } = JSON.parse(String(data))
+      if (method === 'initialize') {
+        send({ id, result: { capabilities: {} } })
+      } else if (method === 'textDocument/didOpen' || method === 'textDocument/didChange') {
+        text = params.textDocument.text ?? params.contentChanges[0].text
+        opened.push(text)
+      } else if (method === 'textDocument/waitForDiagnostics') {
+        const line = text.split('\n').findIndex((row) => row.startsWith('#llvm_web_certify'))
+        const range = { start: { line, character: 0 }, end: { line, character: 17 } }
+        send({ method: 'textDocument/publishDiagnostics', params: {
+          uri: params.uri, diagnostics: [{ range, severity: 3, message: 'LLVM_WEB_CERTIFIED', isSilent: true }],
+        } })
+        send({ id, result: {} })
+      } else if (id !== undefined) {
+        send({ id, result: null })
+      }
+    })
   })
+  return opened
+}
+
+test('checks with the native Lean helper when chosen', async ({ page }) => {
+  const opened = await fakeHelper(page)
+  await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.goto('./')
+  await page.getByLabel('Live').uncheck()
   await page.getByLabel('Checker').selectOption('native')
   await page.getByLabel('Proof mode').selectOption('prove')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
-  const results = page.getByRole('region', { name: 'Results' })
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
   await expect(results.getByText('Proved', { exact: true })).toBeVisible()
   await expect(results.getByText('Checked with native Lean.')).toBeVisible()
-  expect(checked).toContain('theorem rewrite')
+  expect(opened.at(-1)).toContain('theorem rewrite')
 })
 
 test('explains how to start the native Lean helper when it is not running', async ({ page }) => {
-  await page.route('http://127.0.0.1:8737/check', (route) => route.abort('connectionrefused'))
+  await page.route('http://127.0.0.1:8737/status', (route) => route.abort('connectionrefused'))
+  await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.goto('./')
+  await page.getByLabel('Live').uncheck()
   await page.getByLabel('Checker').selectOption('native')
   await page.getByLabel('Proof mode').selectOption('prove')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByText('npm run lean-helper', { exact: false })).toBeVisible()
+})
+
+test('shows why the native Lean helper refuses the page', async ({ page }) => {
+  await page.route('http://127.0.0.1:8737/status', (route) => route.fulfill({
+    status: 403, headers: { 'Access-Control-Allow-Origin': '*' },
+    json: { error: 'The native Lean helper does not accept requests from this page.\nRestart it with: npm run lean-helper -- --origin X' },
+  }))
+  await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
+  await page.goto('./')
+  await page.getByLabel('Live').uncheck()
+  await page.getByLabel('Checker').selectOption('native')
+  await page.getByLabel('Proof mode').selectOption('prove')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByText('--origin X', { exact: false })).toBeVisible()
 })
 
 test('shows loading progress, caches the runtime, and drops the caches of other versions', async ({ page }) => {
@@ -146,7 +198,7 @@ test('shows loading progress, caches the runtime, and drops the caches of other 
   expect(downloads).toEqual([])
   await page.getByLabel('Proof mode').selectOption('prove')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Results' }).getByText('Proved', { exact: true })).toBeVisible({ timeout: 120_000 })
+  await expect(page.getByRole('region', { name: 'Lean Infoview' }).getByText('Proved', { exact: true })).toBeVisible({ timeout: 120_000 })
 })
 
 test('shares the IR, mode and proof in a link that opens them again', async ({ page, context }) => {

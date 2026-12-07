@@ -1,6 +1,6 @@
-// Run a persistent Lean server in a worker with an in-memory filesystem.
+// Run Lean's language server in a worker with an in-memory filesystem.
 import { cachedFetch, cacheName, dropOtherVersions } from './asset-cache'
-import type { CompileResult, PackEvent, PackRequest, PackResult, Position, Query, Warmup, WorkerEvent, WorkerRequest } from './protocol'
+import type { PackEvent, PackRequest, PackResult, WorkerEvent, WorkerRequest } from './protocol'
 
 interface VirtualFileSystem {
   mkdirTree: (path: string) => void
@@ -12,6 +12,7 @@ interface Runtime {
   wasmMemory: WebAssembly.Memory
   callMain: (args: string[]) => void
   _malloc: (size: number) => number
+  _memalign: (alignment: number, size: number) => number
   _lean_web_post: (data: number, size: number) => void
   _lean_web_register_file: (path: number, data: number, size: number) => void
   _lean_web_files_complete: () => void
@@ -32,30 +33,27 @@ interface ModuleConfig {
 const host = self as unknown as { Module: ModuleConfig & Runtime }
 const report = (message: WorkerEvent) => self.postMessage(message)
 
-// The server prints this line, with the exit code, after each check (see host/LeanWebServer.lean).
-// The random token keeps output printed by checked code from ending a response early.
+// The server prints each of its messages as one line that starts with this marker (see
+// host/LeanWebServer.lean). The random token keeps output printed by checked code from passing
+// for a message.
 const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
-const doneMarker = `\x1eLEAN_WEB_DONE ${token} `
+const marker = `\x1eLEAN_WEB_LSP ${token} `
+// The last lines Lean printed that are not messages, for the report of a crash.
 let output: string[] = []
-let pending: ((result: CompileResult) => void) | null = null
 let runtime: Runtime | null = null
-let warmup: Warmup | null = null
-// Checks run one at a time, in arrival order.
-let queue: Promise<unknown> = Promise.resolve()
 
 function collect(line: string) {
-  if (pending && line.startsWith(doneMarker)) {
-    const resolve = pending
-    pending = null
-    resolve({ lines: output, exitCode: Number(line.slice(doneMarker.length)) })
-    output = []
+  if (line.startsWith(marker)) {
+    report({ type: 'lsp', message: line.slice(marker.length) })
   } else {
+    // What Lean's server logs: its own errors, which are not messages about the file.
+    console.debug(line)
     output.push(line)
+    if (output.length > 200) output = output.slice(-100)
   }
 }
 
 function fail(message: string) {
-  pending = null
   report({ type: 'error', message })
 }
 
@@ -98,6 +96,8 @@ const packWorkerPool = new Set<Worker>()
 // Cache writes held until Lean is ready (see asset-cache.ts).
 const unsaved: (() => void)[] = []
 const relocationThreads = Math.max(1, Math.min(8, cores - 1))
+// Threads for Lean's tasks: one checks the file while others answer the editor's requests.
+const taskThreads = Math.max(2, Math.min(4, cores - 1))
 
 function validName(name: string) {
   return /^[A-Za-z0-9_./'-]+$/.test(name) && name.split('/').every((part) => part && part !== '.' && part !== '..')
@@ -148,6 +148,20 @@ async function loadPacks(
   }
   const directories = new Set<string>()
   let next = 0
+  // One block for the whole library. A block for each pack costs much more: the allocator rounds
+  // each one up, and the library then takes twice its size of the 4 GB a page's Lean can use.
+  // A module's files keep their 16-byte alignment (GROUP_ALIGNMENT in pack-wasm.py).
+  const offsets: number[] = []
+  let total = 0
+  for (const pack of packs) {
+    offsets.push(total)
+    total += pack.size + (-pack.size & 15)
+  }
+  const library = runtimeReady.then((runtime) => {
+    const address = runtime._memalign(16, total)
+    if (!address) throw new Error('Not enough memory for the Lean library.')
+    return address
+  })
   await Promise.all(Array.from({ length: Math.min(packs.length, packWorkers) }, async () => {
     // Vite serves pack-worker.ts as a module in development and as a bundle in builds.
     const worker = new Worker(packWorker, { type: 'module' })
@@ -181,8 +195,7 @@ async function loadPacks(
         fetchAhead()
         const pack = packs[id]
         const runtime = await runtimeReady
-        const address = runtime._malloc(pack.size)
-        if (!address) throw new Error('Not enough memory for the Lean library.')
+        const address = await library + offsets[id]
         const stored = new Promise<PackResult>((resolve) => results.set(id, resolve))
         worker.postMessage({
           type: 'store', id, memory: runtime.wasmMemory, address, size: pack.size,
@@ -238,7 +251,7 @@ async function boot(root: URL, cache: string, progress: ReturnType<typeof loadin
         return {}
       },
       print: collect,
-      printErr: (line) => output.push(line),
+      printErr: collect,
       onRuntimeInitialized: () => resolve(host.Module),
       onAbort: (reason) => {
         reject(new Error(String(reason)))
@@ -329,7 +342,7 @@ async function start(assetRoot: string, buildRoot: string, packWorker: string) {
   // on its own threads while the packs load.
   let booted: (runtime: Promise<Runtime>) => void = () => {}
   const runtimeReady = new Promise<Runtime>((resolve) => { booted = resolve }).then((runtime) => {
-    runtime.callMain([token, String(relocationThreads)])
+    runtime.callMain([token, String(relocationThreads), String(taskThreads)])
     progress.phase('ready')
     return runtime
   })
@@ -343,56 +356,23 @@ async function start(assetRoot: string, buildRoot: string, packWorker: string) {
   return runtime
 }
 
-// Each check or query is one request to the persistent Lean server, which reuses imported
-// modules (see host/LeanWebServer.lean for the requests).
-function send(runtime: Runtime, request: object) {
-  const bytes = new TextEncoder().encode(JSON.stringify(request))
+// Queue one message for the server (see lean_web_post in host/web-host.c, which frees the copy).
+function post(runtime: Runtime, message: string) {
+  const bytes = new TextEncoder().encode(message)
   const address = runtime._malloc(bytes.length)
   new Uint8Array(runtime.wasmMemory.buffer, address, bytes.length).set(bytes)
-  return new Promise<CompileResult>((resolve) => {
-    pending = resolve
-    runtime._lean_web_post(address, bytes.length)
-  })
-}
-
-function request(body: object) {
-  const result = queue.then(() => {
-    if (!runtime) throw new Error('Lean runtime is not ready.')
-    return send(runtime, body)
-  })
-  queue = result.catch(() => {})
-  return result
-}
-
-const compile = (code: string) => request({ check: code })
-
-// A query answers with one JSON line (see host/LeanWebServer.lean).
-async function query(kind: Query, position: Position) {
-  const { lines, exitCode } = await request({ [kind]: position })
-  const answer = exitCode === 0 ? lines.find((line) => line.startsWith('{')) : undefined
-  if (!answer) throw new Error(`Lean could not answer the ${kind} query.\n${lines.join('\n')}`)
-  return (JSON.parse(answer) as Record<string, unknown>)[kind] ?? null
+  runtime._lean_web_post(address, bytes.length)
 }
 
 self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   try {
     if (data.type === 'start') {
-      warmup = data.warmup
       runtime = await start(data.assetRoot, data.buildRoot, data.packWorker)
-      report({ type: 'progress', label: 'Importing Lean modules…' })
-      const imported = await compile(warmup.imports)
-      if (imported.exitCode !== 0) throw new Error(`Lean could not import its modules.\n${imported.lines.join('\n')}`)
       report({ type: 'ready' })
       for (const save of unsaved.splice(0)) save()
-    } else if (data.type === 'warm') {
-      // Only a speed-up: a failure here shows up again in the user's own check.
-      if (warmup) await compile(warmup.proof)
-    } else if (data.type === 'query') {
-      // A failed query only leaves the goal view empty; it does not stop the runtime.
-      const value = await query(data.query, data.position).catch(() => null)
-      report({ type: 'answer', id: data.id, value })
     } else {
-      report({ type: 'result', ...(await compile(data.code)) })
+      if (!runtime) throw new Error('Lean runtime is not ready.')
+      post(runtime, data.message)
     }
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error))

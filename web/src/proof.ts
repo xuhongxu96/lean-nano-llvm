@@ -1,4 +1,4 @@
-import type { Warmup } from './protocol'
+import type { Diagnostic, Position } from './lsp/client'
 
 export type Mode = 'prove' | 'disprove'
 export type Pair = Record<'source' | 'target', string>
@@ -33,6 +33,7 @@ function leanPosition(value: unknown): LeanPosition | undefined {
   return Number.isInteger(pos?.line) && Number.isInteger(pos?.column) ? { line: pos!.line!, column: pos!.column! } : undefined
 }
 
+/** The messages `lean --json` prints, one JSON object on each line. */
 export function leanMessages(lines: string[]): LeanMessage[] {
   return lines.flatMap((line): LeanMessage[] => {
     try {
@@ -49,6 +50,16 @@ export function leanMessages(lines: string[]): LeanMessage[] {
     }
     return line ? [{ text: line, error: false, severity: 'information' }] : []
   })
+}
+
+/** A message of Lean's language server. */
+export function diagnosticMessage(diagnostic: Diagnostic): LeanMessage {
+  const severity = diagnostic.severity === 1 ? 'error' : diagnostic.severity === 2 ? 'warning' : 'information'
+  const { start, end } = diagnostic.fullRange ?? diagnostic.range
+  return {
+    text: diagnostic.message.trimEnd(), error: severity === 'error', severity,
+    pos: { line: start.line + 1, column: start.character }, endPos: { line: end.line + 1, column: end.character },
+  }
 }
 
 /** Where a message of the proof file is in the script, both from 1 as in the editor, if it is there. */
@@ -123,6 +134,30 @@ export function scriptStart(header: string) {
   return `${imports}\n${header}\n`.split('\n').length - 1
 }
 
+/** The line (from 0) of the proof file with `#llvm_web_certify`. */
+export function certifyLine(header: string, script: string) {
+  return scriptStart(header) + script.split('\n').length + 1
+}
+
+/** The proof file position of a script position (lines and columns from 1, as in the editor). */
+export function filePosition(header: string, script: string, line: number, column: number): Position {
+  // proofFile indents the lines that are not empty.
+  const indent = script.split('\n')[line - 1] ? scriptIndent : 0
+  return { line: scriptStart(header) + line - 1, character: column - 1 + indent }
+}
+
+/** The script position (from 1) of a proof file position, or `null` outside the script. */
+export function editorPosition(header: string, script: string, position: Position) {
+  const line = position.line - scriptStart(header) + 1
+  if (line < 1 || line > script.split('\n').length) return null
+  return { line, column: Math.max(position.character - scriptIndent, 0) + 1 }
+}
+
+/** Text for the script from text Lean wrote for the proof file, where the script is indented. */
+export function scriptText(text: string) {
+  return text.split('\n').map((line, index) => index && line.startsWith(' '.repeat(scriptIndent)) ? line.slice(scriptIndent) : line).join('\n')
+}
+
 export const examples: Record<string, Example> = {
   addZero: {
     label: 'Eliminate add zero',
@@ -138,7 +173,13 @@ export const examples: Record<string, Example> = {
   },
 }
 
-export const warmup: Warmup = {
+/**
+ * A representative proof, checked while the page is idle. It makes Lean generate the equation
+ * lemmas the LLVM tactics unfold, which the server keeps, so the user's first check is as fast
+ * as later ones.
+ */
+export const warmup = {
+  /** Only the imports, which every checked file starts with. */
   imports,
   proof: proofFile(
     theoremHeader(examples.addZero.ir, { source: '@src', target: '@tgt' }, 'prove'),

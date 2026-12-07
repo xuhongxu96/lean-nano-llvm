@@ -1,44 +1,61 @@
 // Entry point for the browser runtime. `main` runs on a pthread (PROXY_TO_PTHREAD), initializes
-// Lean once, and serves checks from a shared-memory mailbox that the worker fills. The worker
+// Lean once, and runs Lean's language server on the messages the worker queues. The worker
 // starts it before loading the library, so initialization overlaps the download.
-// Arguments: the completion token and the number of relocation threads.
+// Arguments: the message token, the number of relocation threads, and the number of task threads.
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
 #include <lean/lean.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-// 0: empty, 1: a request is ready.
-static _Atomic int32_t mailbox_state;
-static char *mailbox_data;
-static uint32_t mailbox_size;
+// The page's messages to the language server, oldest first. `ready` counts them; the server
+// sleeps on it while the queue is empty.
+struct request {
+  struct request *next;
+  char *data;
+  uint32_t size;
+};
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct request *queue_head, *queue_tail;
+static _Atomic int32_t ready;
 
-EMSCRIPTEN_KEEPALIVE int32_t *lean_web_mailbox(void) { return (int32_t *)&mailbox_state; }
-
-// Called by the worker after the previous request was taken; `data` must come from malloc.
+// Called by the worker; `data` must come from malloc.
 EMSCRIPTEN_KEEPALIVE void lean_web_post(char *data, uint32_t size) {
-  mailbox_data = data;
-  mailbox_size = size;
-  atomic_store(&mailbox_state, 1);
-  emscripten_futex_wake((void *)&mailbox_state, 1);
+  struct request *request = malloc(sizeof *request);
+  request->next = NULL;
+  request->data = data;
+  request->size = size;
+  pthread_mutex_lock(&queue_lock);
+  if (queue_tail) queue_tail->next = request; else queue_head = request;
+  queue_tail = request;
+  pthread_mutex_unlock(&queue_lock);
+  atomic_fetch_add(&ready, 1);
+  emscripten_futex_wake((void *)&ready, 1);
 }
 
 // Lean 4.28 IO functions take no world argument in the C ABI.
 LEAN_EXPORT lean_obj_res lean_web_next_request(void) {
-  while (atomic_load(&mailbox_state) != 1) {
-    emscripten_futex_wait((void *)&mailbox_state, 0, INFINITY);
+  while (atomic_load(&ready) == 0) {
+    emscripten_futex_wait((void *)&ready, 0, INFINITY);
   }
-  lean_object *request = lean_mk_string_from_bytes(mailbox_data, mailbox_size);
-  free(mailbox_data);
-  atomic_store(&mailbox_state, 0);
-  return lean_io_result_mk_ok(request);
+  atomic_fetch_sub(&ready, 1);
+  pthread_mutex_lock(&queue_lock);
+  struct request *request = queue_head;
+  queue_head = request->next;
+  if (!queue_head) queue_tail = NULL;
+  pthread_mutex_unlock(&queue_lock);
+  lean_object *message = lean_mk_string_from_bytes(request->data, request->size);
+  free(request->data);
+  free(request);
+  return lean_io_result_mk_ok(message);
 }
 
-// The worker's completion token (see LeanWebServer.doneMarker). Passed as an argument because
+// The worker's message token (see LeanWebServer.marker). Passed as an argument because
 // Lean's IO.getEnv reads the calling thread's JS environment, which the worker cannot set.
 static const char *token = "";
 
@@ -164,6 +181,7 @@ void lean_web_start_relocation(unsigned threads);
 void lean_initialize(void);
 lean_object *initialize_LeanWebServer(uint8_t builtin);
 lean_object *lean_web_serve(void);
+lean_obj_res lean_internal_set_thread_stack_size(size_t size);
 
 int main(int argc, char **argv) {
   if (argc > 1) token = argv[1];
@@ -177,8 +195,10 @@ int main(int argc, char **argv) {
   lean_io_mark_end_initialization();
   if (lean_io_result_is_ok(result)) {
     lean_dec_ref(result);
-    // One worker thread matches the native `lean -j 1` configuration the tests use.
-    lean_init_task_manager_using(1);
+    // Lean checks proofs on threads it starts, so they need the stack a deep proof takes. The
+    // server starts many threads, and each gets this much of the 4 GB a page's Lean can use.
+    lean_internal_set_thread_stack_size(16u << 20);
+    lean_init_task_manager_using(argc > 3 ? (unsigned)atoi(argv[3]) : 2);
     result = lean_web_serve();
   }
   if (!lean_io_result_is_ok(result)) {

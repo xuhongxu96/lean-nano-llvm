@@ -79,8 +79,9 @@ button.primary { color: var(--accent); font-weight: 650; }
 .statement { flex: none; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .875rem; }
 .statement summary { cursor: pointer; color: var(--muted); }
 .statement pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.results { overflow: auto; padding: .1rem .75rem; font-size: .875rem; }
-.results p { margin: .7rem 0; }
+/* The page's verdict, above Lean's infoview. */
+.results { flex: none; max-height: 40%; overflow: auto; padding: 0 .75rem; font-size: .875rem; border-bottom: 1px solid var(--border); }
+.results p { margin: .45rem 0; }
 .results pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .certified { color: var(--success); font-weight: 650; }
 .live { display: flex; align-items: center; gap: .25rem; font-size: .875rem; color: var(--muted); }
@@ -90,3 +91,5 @@ button.primary { color: var(--accent); font-weight: 650; }
 /* A link shown as an icon, in the color of the text, the accent on hover. */
 .icon-link { display: inline-flex; align-items: center; color: var(--text); }
 .icon-link:hover, .icon-link:focus-visible { color: var(--accent); }
+/* Lean's infoview, in a frame of its own (src/infoview/frame.ts). */
+.infoview { display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: var(--background); }

@@ -1,22 +1,20 @@
 #!/usr/bin/env node
-// Check playground proofs with native Lean, for proofs that need more stack or memory than the
-// browser gives Lean. The page sends the same .lean file it would check in the browser.
+// Run Lean's language server natively for the playground, for proofs that need more stack or
+// memory than the browser gives Lean. The page talks to it as an editor does, through a WebSocket.
 //
 // Usage (from web/): npm run lean-helper -- [--port 8737] [--origin https://example.org]...
 //
-// It finds Lean the same way the repository's own build does: it runs `lake` in the repository
-// root, so elan picks the version in `lean-toolchain`, and `lake env` adds the project's built
-// modules to LEAN_PATH. At startup it runs `lake build` for the modules proofs import.
+// Each page that connects gets its own `lake serve`, the server VS Code starts. It runs in the
+// repository root, so elan picks the Lean version in `lean-toolchain`, and the proofs can import
+// the project's modules. At startup the helper runs `lake build` for the modules proofs import.
 //
 // Checked files can run any code (`#eval`), so the helper listens on 127.0.0.1 only and answers
 // only pages from localhost and the origins given with --origin.
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { WebSocketServer, type WebSocket } from 'ws'
 
 const { values: options } = parseArgs({
   options: {
@@ -27,10 +25,11 @@ const { values: options } = parseArgs({
 })
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const lake = options.lake
-const timeoutMs = 300_000
-const maxBody = 4 << 20
 // The module every playground file imports (see src/proof.ts).
 const webModule = 'LeanNanoLlvm.Refinement.Web'
+// The page's file. It is never written: an editor sends the server the text. Its place in the
+// repository makes Lake set it up as a file of this project.
+const documentUri = pathToFileURL(new URL('../../.lake/playground/Rewrite.lean', import.meta.url).pathname).href
 
 function allowedOrigin(origin: string | undefined) {
   if (!origin) return false
@@ -43,93 +42,69 @@ function allowedOrigin(origin: string | undefined) {
   }
 }
 
+// Reject other host names, so a web page cannot reach the helper through DNS rebinding.
+const knownHost = (req: IncomingMessage) => /^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(req.headers.host ?? '')
+
 function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify(body))
 }
 
-function readBody(req: IncomingMessage) {
-  return new Promise<string>((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > maxBody) {
-        reject(new Error('The file is too large.'))
-        req.destroy()
-      } else {
-        chunks.push(chunk)
-      }
-    })
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
-  })
-}
-
-let busy = false
-
-// Check one file with `lake env lean --json`, like the tests in test/proof.test.ts. Resolves to
-// the same result the browser worker reports: Lean's output lines and its exit code.
-function check(code: string, cancelled: (kill: () => void) => void) {
-  const dir = mkdtempSync(join(tmpdir(), 'lean-helper-'))
-  const file = join(dir, 'Rewrite.lean')
-  writeFileSync(file, code)
-  return new Promise<{ lines: string[]; exitCode: number }>((resolve, reject) => {
-    const lean = spawn(lake, ['env', 'lean', '--json', '-j', '1', file], { cwd: repo })
-    let output = ''
-    lean.stdout.on('data', (data: Buffer) => { output += data })
-    lean.stderr.on('data', (data: Buffer) => { output += data })
-    const kill = () => lean.kill('SIGKILL')
-    const timer = setTimeout(kill, timeoutMs)
-    cancelled(kill)
-    lean.on('error', (error) => {
-      clearTimeout(timer)
-      reject(new Error(`Could not run ${lake}: ${error.message}`))
-    })
-    lean.on('close', (exitCode, signal) => {
-      clearTimeout(timer)
-      rmSync(dir, { recursive: true, force: true })
-      if (signal) reject(new Error(`Native Lean was stopped (${signal}).`))
-      else resolve({ lines: output.split('\n'), exitCode: exitCode ?? 1 })
-    })
-  })
-}
-
-async function handle(req: IncomingMessage, res: ServerResponse) {
-  // Reject other host names, so a web page cannot reach the helper through DNS rebinding.
-  const host = req.headers.host ?? ''
-  if (!/^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(host)) return send(res, 403, { error: 'Unknown host.' })
+function handle(req: IncomingMessage, res: ServerResponse) {
+  if (!knownHost(req)) return send(res, 403, { error: 'Unknown host.' })
   const origin = req.headers.origin
   const path = new URL(req.url ?? '/', 'http://localhost').pathname
   if (origin !== undefined) {
-    if (!allowedOrigin(origin)) return send(res, 403, { error: `Origin ${origin} is not allowed. Start the helper with --origin ${origin}.` })
+    // Also for a page that is refused below: without this the browser hides the refusal from
+    // the page, which could then only say that the helper is not running.
     res.setHeader('Access-Control-Allow-Origin', origin)
     res.setHeader('Vary', 'Origin')
   }
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Methods': 'GET, POST',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Methods': 'GET',
       // Chromium asks before a public page reaches a local server.
       'Access-Control-Allow-Private-Network': 'true',
     })
     return res.end()
   }
-  if (req.method === 'GET' && path === '/status') return send(res, 200, { ok: true })
-  if (req.method !== 'POST' || path !== '/check') return send(res, 404, { error: 'Not found.' })
-  // Browsers always send an Origin with this cross-origin POST; other clients do not need the helper.
-  if (origin === undefined) return send(res, 403, { error: 'Missing Origin.' })
-  if (busy) return send(res, 409, { error: 'Native Lean is already checking a file.' })
-  busy = true
-  try {
-    const code = await readBody(req)
-    const result = await check(code, (kill) => res.on('close', () => { if (!res.writableEnded) kill() }))
-    send(res, 200, result)
-  } catch (error) {
-    send(res, 500, { error: error instanceof Error ? error.message : String(error) })
-  } finally {
-    busy = false
+  if (origin !== undefined && !allowedOrigin(origin)) {
+    return send(res, 403, {
+      error: `The native Lean helper does not accept requests from ${origin}.\n` +
+        `Restart it with: npm run lean-helper -- --origin ${origin}`,
+    })
   }
+  // The page asks this first: it says whether the helper accepts the page, and which file to open.
+  if (req.method === 'GET' && path === '/status') return send(res, 200, { ok: true, uri: documentUri })
+  send(res, 404, { error: 'Not found.' })
+}
+
+// One language server for one page. The server reads and writes messages with a
+// `Content-Length` header; the page sends and gets each message as one WebSocket message.
+function serve(socket: WebSocket) {
+  const lean = spawn(lake, ['serve'], { cwd: repo, stdio: ['pipe', 'pipe', 'inherit'] })
+  let buffer = Buffer.alloc(0)
+  lean.stdout.on('data', (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk])
+    for (;;) {
+      const header = buffer.indexOf('\r\n\r\n')
+      if (header < 0) return
+      const length = Number(/Content-Length: (\d+)/i.exec(buffer.subarray(0, header).toString('ascii'))?.[1])
+      const end = header + 4 + length
+      if (!Number.isInteger(length) || buffer.length < end) return
+      socket.send(buffer.subarray(header + 4, end).toString('utf8'))
+      buffer = buffer.subarray(end)
+    }
+  })
+  socket.on('message', (data) => {
+    const body = Buffer.isBuffer(data) ? data : Buffer.concat(data as Buffer[])
+    if (lean.stdin.writable) lean.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body]))
+  })
+  lean.on('error', (error) => socket.close(1011, `Could not run ${lake}: ${error.message}`.slice(0, 120)))
+  lean.on('close', () => socket.close(1011, 'Lean\'s server stopped.'))
+  // `lake serve` starts Lean's server as a child, so stop the group.
+  socket.on('close', () => { if (lean.exitCode === null) lean.kill() })
+  lean.stdin.on('error', () => {})
 }
 
 console.log(`Building ${webModule} with lake…`)
@@ -141,8 +116,17 @@ if (build.status !== 0) {
 const version = spawnSync(lake, ['env', 'lean', '--version'], { cwd: repo, encoding: 'utf8' })
 console.log(version.stdout.trim())
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((error: unknown) => send(res, 500, { error: String(error) }))
+const server = createServer(handle)
+// 16 MB: the page sends the whole file with each edit.
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 << 20 })
+server.on('upgrade', (req, socket, head) => {
+  const path = new URL(req.url ?? '/', 'http://localhost').pathname
+  // A WebSocket is not held back by the browser's cross-origin rules, so the origin is checked here.
+  if (!knownHost(req) || !allowedOrigin(req.headers.origin) || path !== '/lsp') {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    return
+  }
+  sockets.handleUpgrade(req, socket, head, serve)
 })
 server.listen(Number(options.port), '127.0.0.1', () => {
   const address = server.address()

@@ -1,14 +1,27 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type MutableRefObject } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-// editor.api.js is only the core editor. Each feature it lacks is a separate import; the proof
-// pane needs hover, to show Lean's hover text and the messages of underlined errors.
+// editor.api.js is only the core editor. Each feature it lacks is a separate import. The proof
+// pane shows what Lean's language server answers: hovers, completions, signatures, quick fixes,
+// the other uses of a name, and the colors of names.
 import 'monaco-editor/features/hover/register.js'
+import 'monaco-editor/features/suggest/register.js'
+// The suggest feature's own import registers only inline completions, not the list of suggestions.
+import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js'
+import 'monaco-editor/features/parameterHints/register.js'
+import 'monaco-editor/features/codeAction/register.js'
+import 'monaco-editor/features/wordHighlighter/register.js'
+import 'monaco-editor/features/semanticTokens/register.js'
+// Likewise, this is the part that asks for the tokens of a whole document.
+import 'monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticTokens.js'
 import { LLVM_IR, registerLlvmIr } from './llvmIr.js'
+import type { Position, Range } from './lsp/client'
+import { semanticTokens } from './lsp/connection'
 
 self.MonacoEnvironment = { getWorker: () => new EditorWorker() }
 registerLlvmIr(monaco)
 monaco.languages.register({ id: 'lean' })
+// Colors until Lean's server has checked the text; its semantic tokens then replace them.
 monaco.languages.setMonarchTokensProvider('lean', {
   tokenizer: { root: [
     [/--.*/, 'comment'],
@@ -17,9 +30,24 @@ monaco.languages.setMonarchTokensProvider('lean', {
     [/\d+/, 'number'],
   ] },
 })
+// The default themes have no colors for some of the kinds of names Lean's server reports.
+for (const [name, base, colors] of [
+  ['lean-light', 'vs', { function: '795e26', property: '001080', sorry: 'cf222e' }],
+  ['lean-dark', 'vs-dark', { function: 'dcdcaa', property: '9cdcfe', sorry: 'ff7b72' }],
+] as const) {
+  monaco.editor.defineTheme(name, {
+    base, inherit: true, colors: {},
+    rules: [
+      { token: 'function', foreground: colors.function },
+      { token: 'method', foreground: colors.function },
+      { token: 'property', foreground: colors.property },
+      { token: 'leanSorryLike', foreground: colors.sorry },
+    ],
+  })
+}
 
 export function setEditorTheme(dark: boolean) {
-  monaco.editor.setTheme(dark ? 'vs-dark' : 'vs')
+  monaco.editor.setTheme(dark ? 'lean-dark' : 'lean-light')
 }
 
 /** A message shown in the editor. Lines and columns start at 1; a marker without columns covers its line. */
@@ -32,10 +60,37 @@ export interface EditorMarker {
   endColumn?: number
 }
 
-/** Hover text (Markdown) for a range of the editor, lines and columns from 1. */
-export interface EditorHover {
-  contents: string
-  range?: { line: number; column: number; endLine: number; endColumn: number }
+/** A place in an editor's text, lines and columns from 1. */
+export interface EditorPosition {
+  line: number
+  column: number
+}
+
+/**
+ * Lean's language server, for an editor that shows a part of the file the server checks.
+ * Positions are translated both ways; an answer outside the editor's part is left out.
+ */
+export interface EditorServer {
+  /** The file's URI, or `undefined` while no server has the editor's text. */
+  uri(): string | undefined
+  request(method: string, params: unknown): Promise<unknown>
+  /** The file position of an editor position, or `null` while the server has another text. */
+  toFile(position: EditorPosition): Position | null
+  /** The editor position of a file position, or `null` outside the editor's part. */
+  toEditor(position: Position): EditorPosition | null
+  /** Text for the editor from text for the file: the server indents what it writes for the file. */
+  toEditorText(text: string): string
+  /** Give the server the editor's text (what `text` returns) now, for a question asked while typing. */
+  prepare(text: () => string): Promise<void>
+  /** Calls `changed` when the server's colors of names may have changed. */
+  onRefresh(changed: () => void): () => void
+}
+
+/** What a parent can do with an editor (see `EditorProps.handle`). */
+export interface EditorHandle {
+  /** Replace ranges of the text, as one step that can be undone. */
+  edit(edits: { start: EditorPosition; end: EditorPosition; text: string }[]): void
+  reveal(start: EditorPosition, end: EditorPosition): void
 }
 
 interface EditorProps {
@@ -46,7 +101,8 @@ interface EditorProps {
   markers?: EditorMarker[]
   /** Called with the cursor position (from 1) when it moves. */
   onCursor?: (line: number, column: number) => void
-  hover?: (line: number, column: number) => Promise<EditorHover | null>
+  server?: EditorServer
+  handle?: MutableRefObject<EditorHandle | null>
 }
 
 const severities = {
@@ -55,22 +111,230 @@ const severities = {
   information: monaco.MarkerSeverity.Info,
 }
 
-// Monaco asks every hover provider of a language; each editor answers for its own model.
-const hovers = new Map<monaco.editor.ITextModel, NonNullable<EditorProps['hover']>>()
+// Monaco asks every provider of a language; each editor answers for its own model.
+const servers = new Map<monaco.editor.ITextModel, () => EditorServer | undefined>()
+
+/** What a provider needs to ask the server about `position`, or `null` when it cannot be asked. */
+function ask(model: monaco.editor.ITextModel, position?: monaco.IPosition) {
+  const server = servers.get(model)?.()
+  const uri = server?.uri()
+  if (!server || !uri) return null
+  const at = position ? server.toFile({ line: position.lineNumber, column: position.column }) : { line: 0, character: 0 }
+  if (!at) return null
+  const range = (value?: Range) => {
+    const start = value && server.toEditor(value.start)
+    const end = value && server.toEditor(value.end)
+    return start && end ? new monaco.Range(start.line, start.column, end.line, end.column) : undefined
+  }
+  // A request fails while the server restarts or the text changes; the feature then shows nothing.
+  const request = <T,>(method: string, params: object) => server.request(method, { textDocument: { uri }, ...params })
+    .then((value) => value as T | null, () => null)
+  return { server, uri, at, range, request }
+}
+
+type Markup = string | { value: string } | undefined
+const markdown = (text: Markup) => ({ value: typeof text === 'string' ? text : text?.value ?? '' })
+
 monaco.languages.registerHoverProvider('lean', {
   async provideHover(model, position) {
-    const hover = await hovers.get(model)?.(position.lineNumber, position.column)
-    if (!hover) return null
-    const range = hover.range && new monaco.Range(hover.range.line, hover.range.column, hover.range.endLine, hover.range.endColumn)
-    return { contents: [{ value: hover.contents }], range }
+    const lean = ask(model, position)
+    const hover = await lean?.request<{ contents: Markup; range?: Range }>('textDocument/hover', { position: lean.at })
+    return lean && hover ? { contents: [markdown(hover.contents)], range: lean.range(hover.range) } : null
   },
 })
 
-export function Editor({ label, language, value, onChange, markers, onCursor, hover }: EditorProps) {
+// The Language Server Protocol's kinds of completion, as Monaco's.
+const kinds = monaco.languages.CompletionItemKind
+const completionKinds: Record<number, monaco.languages.CompletionItemKind> = {
+  1: kinds.Text, 2: kinds.Method, 3: kinds.Function, 4: kinds.Constructor, 5: kinds.Field, 6: kinds.Variable,
+  7: kinds.Class, 8: kinds.Interface, 9: kinds.Module, 10: kinds.Property, 11: kinds.Unit, 12: kinds.Value,
+  13: kinds.Enum, 14: kinds.Keyword, 15: kinds.Snippet, 16: kinds.Color, 17: kinds.File, 18: kinds.Reference,
+  19: kinds.Folder, 20: kinds.EnumMember, 21: kinds.Constant, 22: kinds.Struct, 23: kinds.Event,
+  24: kinds.Operator, 25: kinds.TypeParameter,
+}
+interface LeanCompletion {
+  label: string
+  kind?: number
+  detail?: string
+  documentation?: Markup
+  sortText?: string
+  insertText?: string
+  textEdit?: { newText: string; range?: Range; insert?: Range; replace?: Range }
+}
+// The server's item for each one shown, to ask for its details when it is selected.
+const completions = new WeakMap<monaco.languages.CompletionItem, { model: monaco.editor.ITextModel; item: LeanCompletion }>()
+monaco.languages.registerCompletionItemProvider('lean', {
+  triggerCharacters: ['.'],
+  async provideCompletionItems(model, position, context) {
+    await servers.get(model)?.()?.prepare(() => model.getValue())
+    const lean = ask(model, position)
+    const list = await lean?.request<{ items: LeanCompletion[]; isIncomplete?: boolean }>('textDocument/completion', {
+      position: lean.at,
+      context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter },
+    })
+    if (!lean || !list) return null
+    const word = model.getWordUntilPosition(position)
+    const typed = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, position.column)
+    return {
+      incomplete: list.isIncomplete,
+      suggestions: list.items.map((item) => {
+        const edit = item.textEdit
+        const insert = lean.range(edit?.insert ?? edit?.range)
+        const replace = lean.range(edit?.replace ?? edit?.range)
+        const suggestion: monaco.languages.CompletionItem = {
+          label: item.label, kind: completionKinds[item.kind ?? 1] ?? kinds.Text, detail: item.detail,
+          documentation: item.documentation && markdown(item.documentation), sortText: item.sortText,
+          insertText: edit?.newText ?? item.insertText ?? item.label,
+          range: insert && replace ? { insert, replace } : typed,
+        }
+        completions.set(suggestion, { model, item })
+        return suggestion
+      }),
+    }
+  },
+  async resolveCompletionItem(suggestion) {
+    const known = completions.get(suggestion)
+    const item = known && await ask(known.model)?.server.request('completionItem/resolve', known.item)
+      .then((value) => value as LeanCompletion, () => null)
+    if (item) {
+      suggestion.detail = item.detail ?? suggestion.detail
+      suggestion.documentation = item.documentation ? markdown(item.documentation) : suggestion.documentation
+    }
+    return suggestion
+  },
+})
+
+interface LeanSignatures {
+  signatures: { label: string; documentation?: Markup; parameters?: { label: string | [number, number]; documentation?: Markup }[]; activeParameter?: number }[]
+  activeSignature?: number
+  activeParameter?: number
+}
+monaco.languages.registerSignatureHelpProvider('lean', {
+  signatureHelpTriggerCharacters: [' '],
+  async provideSignatureHelp(model, position) {
+    await servers.get(model)?.()?.prepare(() => model.getValue())
+    const lean = ask(model, position)
+    const help = await lean?.request<LeanSignatures>('textDocument/signatureHelp', { position: lean.at })
+    if (!help?.signatures.length) return null
+    const active = help.activeSignature ?? 0
+    return {
+      value: {
+        signatures: help.signatures.map((signature) => ({
+          label: signature.label,
+          documentation: signature.documentation && markdown(signature.documentation),
+          parameters: (signature.parameters ?? []).map((parameter) => ({
+            label: parameter.label, documentation: parameter.documentation && markdown(parameter.documentation),
+          })),
+        })),
+        activeSignature: active,
+        activeParameter: help.signatures[active]?.activeParameter ?? help.activeParameter ?? 0,
+      },
+      dispose() {},
+    }
+  },
+})
+
+monaco.languages.registerDocumentHighlightProvider('lean', {
+  async provideDocumentHighlights(model, position) {
+    const lean = ask(model, position)
+    const highlights = await lean?.request<{ range: Range; kind?: number }[]>('textDocument/documentHighlight', { position: lean.at })
+    return (highlights ?? []).flatMap(({ range, kind }) => {
+      const shown = lean!.range(range)
+      // Both number the kinds text, read, write; Monaco from 0.
+      return shown ? [{ range: shown, kind: (kind ?? 1) - 1 }] : []
+    })
+  },
+})
+
+interface LeanEdit {
+  changes?: Record<string, { range: Range; newText: string }[]>
+  documentChanges?: { edits?: { range: Range; newText: string }[] }[]
+}
+interface LeanAction {
+  title: string
+  kind?: string
+  isPreferred?: boolean
+  edit?: LeanEdit
+}
+/** A server's edit of the file as an edit of the editor's text; edits outside it are left out. */
+function workspaceEdit(model: monaco.editor.ITextModel, lean: NonNullable<ReturnType<typeof ask>>, edit?: LeanEdit) {
+  const edits = [...Object.values(edit?.changes ?? {}).flat(), ...(edit?.documentChanges ?? []).flatMap((change) => change.edits ?? [])]
+  return {
+    edits: edits.flatMap(({ range, newText }) => {
+      const shown = lean.range(range)
+      return shown ? [{ resource: model.uri, versionId: undefined, textEdit: { range: shown, text: lean.server.toEditorText(newText) } }] : []
+    }),
+  }
+}
+// The server's action for each one shown: it writes the edit when the action is chosen.
+const actions = new WeakMap<monaco.languages.CodeAction, { model: monaco.editor.ITextModel; action: LeanAction }>()
+monaco.languages.registerCodeActionProvider('lean', {
+  async provideCodeActions(model, range) {
+    const lean = ask(model, range.getStartPosition())
+    const end = lean?.server.toFile({ line: range.endLineNumber, column: range.endColumn })
+    const found = lean && end ? await lean.request<LeanAction[]>('textDocument/codeAction', {
+      range: { start: lean.at, end }, context: { diagnostics: [] },
+    }) : null
+    return {
+      actions: (found ?? []).map((action) => {
+        const shown: monaco.languages.CodeAction = {
+          title: action.title, kind: action.kind, isPreferred: action.isPreferred,
+          edit: action.edit && workspaceEdit(model, lean!, action.edit),
+        }
+        actions.set(shown, { model, action })
+        return shown
+      }),
+      dispose() {},
+    }
+  },
+  async resolveCodeAction(shown) {
+    const known = actions.get(shown)
+    const lean = known && ask(known.model)
+    const resolved = await lean?.server.request('codeAction/resolve', known!.action).then((value) => value as LeanAction, () => null)
+    if (lean && resolved?.edit) shown.edit = workspaceEdit(known!.model, lean, resolved.edit)
+    return shown
+  },
+})
+
+const refreshTokens = new monaco.Emitter<void>()
+monaco.languages.registerDocumentSemanticTokensProvider('lean', {
+  getLegend: () => semanticTokens,
+  onDidChange: refreshTokens.event,
+  async provideDocumentSemanticTokens(model) {
+    const lean = ask(model)
+    const tokens = await lean?.request<{ data: number[] }>('textDocument/semanticTokens/full', {})
+    if (!lean || !tokens) return null
+    // Tokens are five numbers each: line and start (relative to the token before), length, type
+    // and modifiers. Move the ones inside the editor's part to its positions.
+    const data: number[] = []
+    let line = 0
+    let character = 0
+    let lastLine = 0
+    let lastCharacter = 0
+    for (let index = 0; index + 4 < tokens.data.length; index += 5) {
+      const [lines, start, length, type, modifiers] = tokens.data.slice(index, index + 5)
+      character = lines ? start : character + start
+      line += lines
+      const shown = lean.server.toEditor({ line, character })
+      const end = lean.server.toEditor({ line, character: character + length })
+      if (!shown || !end || end.line !== shown.line) continue
+      const shownLine = shown.line - 1
+      const shownCharacter = shown.column - 1
+      data.push(shownLine - lastLine, shownLine === lastLine ? shownCharacter - lastCharacter : shownCharacter,
+        end.column - shown.column, type, modifiers)
+      lastLine = shownLine
+      lastCharacter = shownCharacter
+    }
+    return { data: new Uint32Array(data) }
+  },
+  releaseDocumentSemanticTokens() {},
+})
+
+export function Editor({ label, language, value, onChange, markers, onCursor, server, handle }: EditorProps) {
   const element = useRef<HTMLDivElement>(null)
   const model = useRef<monaco.editor.ITextModel | null>(null)
-  const current = useRef({ value, onChange, onCursor, hover })
-  current.current = { value, onChange, onCursor, hover }
+  const current = useRef({ value, onChange, onCursor, server })
+  current.current = { value, onChange, onCursor, server }
 
   useEffect(() => {
     const text = monaco.editor.createModel(current.current.value, language === 'ir' ? LLVM_IR : 'lean')
@@ -78,6 +342,9 @@ export function Editor({ label, language, value, onChange, markers, onCursor, ho
     const editor = monaco.editor.create(element.current!, {
       model: text, ariaLabel: label, automaticLayout: true, minimap: { enabled: false },
       fontSize: 14, scrollBeyondLastLine: false, tabSize: 2, padding: { top: 8 },
+      'semanticHighlighting.enabled': true, lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
+      // Monaco's own word list would hide Lean's completions among the words of the text.
+      wordBasedSuggestions: 'off',
     })
     const subscription = text.onDidChangeContent(() => {
       const updated = text.getValue()
@@ -86,16 +353,36 @@ export function Editor({ label, language, value, onChange, markers, onCursor, ho
     const cursor = editor.onDidChangeCursorPosition(({ position }) => {
       current.current.onCursor?.(position.lineNumber, position.column)
     })
-    hovers.set(text, (line, column) => current.current.hover?.(line, column) ?? Promise.resolve(null))
+    servers.set(text, () => current.current.server)
+    const position = ({ line, column }: EditorPosition) => text.validatePosition({ lineNumber: line, column })
+    if (handle) handle.current = {
+      edit(edits) {
+        editor.pushUndoStop()
+        editor.executeEdits('lean', edits.map(({ start, end, text: replacement }) => ({
+          range: monaco.Range.fromPositions(position(start), position(end)), text: replacement,
+        })))
+        editor.pushUndoStop()
+      },
+      reveal(start, end) {
+        const range = monaco.Range.fromPositions(position(start), position(end))
+        editor.setSelection(range)
+        editor.revealRangeInCenterIfOutsideViewport(range)
+        editor.focus()
+      },
+    }
     return () => {
-      hovers.delete(text)
+      if (handle) handle.current = null
+      servers.delete(text)
       cursor.dispose()
       subscription.dispose()
       editor.dispose()
       text.dispose()
       model.current = null
     }
-  }, [label, language])
+  }, [label, language, handle])
+
+  // Lean's colors of names change as it checks the text.
+  useEffect(() => server?.onRefresh(() => refreshTokens.fire()), [server])
 
   useEffect(() => {
     const text = model.current

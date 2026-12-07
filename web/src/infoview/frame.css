@@ -1,0 +1,74 @@
+/* The infoview is styled with VS Code's theme variables. These give them the page's colors. */
+:root {
+  color-scheme: light;
+  --vscode-font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --vscode-font-size: 13px;
+  --vscode-font-weight: normal;
+  --vscode-editor-font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  --vscode-editor-font-size: 13px;
+  --vscode-editor-font-weight: normal;
+  --vscode-editor-line-height: 1.5;
+  --vscode-editor-font-feature-settings: normal;
+  --vscode-editor-background: #fff;
+  --vscode-editor-foreground: #1f2328;
+  --vscode-editor-selectionBackground: #add6ff;
+  --vscode-editor-findMatchBackground: #fff8c5;
+  --vscode-editorOverviewRuler-rangeHighlightForeground: #0969da55;
+  --vscode-editorHoverWidget-background: #f6f8fa;
+  --vscode-editorHoverWidget-foreground: #1f2328;
+  --vscode-editorHoverWidget-border: #d0d7de;
+  --vscode-textCodeBlock-background: #f6f8fa;
+  --vscode-textLink-foreground: #0969da;
+  --vscode-widget-shadow: #1f232826;
+  --vscode-dropdown-background: #f6f8fa;
+  --vscode-dropdown-foreground: #1f2328;
+  --vscode-dropdown-border: #d0d7de;
+  --vscode-diffEditor-insertedTextBackground: #aceebb80;
+  --vscode-diffEditor-removedTextBackground: #ffcecb80;
+  --vscode-diffEditor-insertedTextBorder: transparent;
+  --vscode-diffEditor-removedTextBorder: transparent;
+  --vscode-editorError-foreground: #cf222e;
+  --vscode-editorWarning-foreground: #9a6700;
+  --vscode-editorInfo-foreground: #0969da;
+  --vscode-foreground: #1f2328;
+  --vscode-descriptionForeground: #57606a;
+  --vscode-focusBorder: #0969da;
+  --vscode-button-background: #0969da;
+  --vscode-button-foreground: #fff;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --vscode-editor-background: #0d1117;
+  --vscode-editor-foreground: #e6edf3;
+  --vscode-editor-selectionBackground: #264f78;
+  --vscode-editor-findMatchBackground: #bb800966;
+  --vscode-editorOverviewRuler-rangeHighlightForeground: #58a6ff55;
+  --vscode-editorHoverWidget-background: #161b22;
+  --vscode-editorHoverWidget-foreground: #e6edf3;
+  --vscode-editorHoverWidget-border: #30363d;
+  --vscode-textCodeBlock-background: #161b22;
+  --vscode-textLink-foreground: #58a6ff;
+  --vscode-widget-shadow: #010409cc;
+  --vscode-dropdown-background: #161b22;
+  --vscode-dropdown-foreground: #e6edf3;
+  --vscode-dropdown-border: #30363d;
+  --vscode-diffEditor-insertedTextBackground: #2ea04366;
+  --vscode-diffEditor-removedTextBackground: #f8514966;
+  --vscode-editorError-foreground: #ff7b72;
+  --vscode-editorWarning-foreground: #d29922;
+  --vscode-editorInfo-foreground: #58a6ff;
+  --vscode-foreground: #e6edf3;
+  --vscode-descriptionForeground: #8b949e;
+  --vscode-focusBorder: #58a6ff;
+  --vscode-button-background: #1f6feb;
+  --vscode-button-foreground: #fff;
+}
+html, body { margin: 0; }
+body {
+  padding: 0 .75rem;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-editor-background);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+a { color: var(--vscode-textLink-foreground); }

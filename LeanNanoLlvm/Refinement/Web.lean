@@ -11,6 +11,14 @@ namespace LeanNanoLlvm.Web
 
 open Lean Elab Command Tactic
 
+/-- Tell the page `line`. The command-line `lean` prints it. In the language server it is a
+silent message at the command: the page reads it there, and the infoview does not show it. -/
+def report (line : String) : CommandElabM Unit := do
+  if Elab.inServer.get (← getOptions) then
+    logAt (← getRef) line (severity := .information) (isSilent := true)
+  else
+    liftIO <| IO.println line
+
 /-- Print the module's functions (or its parse error) for the page's function menus. -/
 elab "#llvm_web_functions " ir:str : command => do
   let result := match AST.Parser.parseLlvmModule ir.getString with
@@ -23,7 +31,7 @@ elab "#llvm_web_functions " ir:str : command => do
           | _ => false)]
     | .error e => Json.mkObj [("error", toJson e)]
   let record := Json.mkObj [("result", result)]
-  liftIO <| IO.println ("LLVM_WEB_FUNCTIONS " ++ record.compress)
+  report ("LLVM_WEB_FUNCTIONS " ++ record.compress)
 
 /-- Whether `text` is only whitespace and comments. `line`: inside a line comment; `depth`: the
 number of open block comments. -/
@@ -67,6 +75,6 @@ elab "#llvm_web_certify " name:ident : command => do
   unless unexpected.isEmpty do
     throwError "Proof depends on unsupported axioms: {unexpected.toList}"
   let compiler := axioms.any compilerAxioms.contains
-  liftIO <| IO.println (if compiler then "LLVM_WEB_CERTIFIED compiler" else "LLVM_WEB_CERTIFIED")
+  report (if compiler then "LLVM_WEB_CERTIFIED compiler" else "LLVM_WEB_CERTIFIED")
 
 end LeanNanoLlvm.Web

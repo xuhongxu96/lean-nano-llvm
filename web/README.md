@@ -96,20 +96,34 @@ To improve the links, add a new link version with a new corpus, and keep the old
 
 ### Working on a proof
 
-The proof pane works like Lean in an editor:
+The proof pane works like Lean in VS Code.
+The page talks to Lean's own language server, the one editors use.
 
 - **Live checks.** Lean checks again a moment after you stop typing.
   Turn this off with the **Live** box, then use **Run**.
   Lean reuses the unchanged start of the last check, so small edits are quick.
+  A new edit stops the check of the older text.
 - **Errors in place.** Lean's errors and warnings are underlined in the script.
-  **Results** lists them too, with their line numbers.
-- **Goals.** **Results** shows the goals at the cursor, below the result of the check.
-  Put the cursor before a tactic to see the goals it starts with, and after it to see what it leaves.
-  "No goals" means the proof is done there.
-- **Hover.** Hover over a tactic or a name to see its type and documentation.
+- **Infoview.** The **Lean Infoview** pane is the infoview of VS Code.
+  - It shows the goals at the cursor.
+    Put the cursor before a tactic to see the goals it starts with, and after it to see what it leaves.
+    "No goals" means the proof is done there.
+  - It shows Lean's messages: the ones at the cursor, and all of them under **All Messages**.
+  - Point at a part of a goal to see its type and documentation. Click to keep that open.
+  - Click a suggestion, such as the one of `simp?`, to put it into the script.
+- **Hover.** Hover over a tactic or a name in the script to see its type and documentation.
+- **Completion.** Lean completes names as you type. For example, type `exact Nat.add_` .
+- **Quick fixes.** A light bulb offers Lean's code actions, such as "Try this".
+- **Colors.** Lean colors the names in the script by what they are.
 
-Goals and hover need **Browser Lean**.
-With **Native Lean**, you get the errors, but no goals.
+The line above the infoview is the page's verdict: **Proved**, **Disproved**, or **Unresolved**.
+
+The infoview names places in the checked file, not in your script.
+The file starts with the imports and the theorem, so its line numbers are larger.
+**Download .lean** gives you that file.
+
+All of this works with **Browser Lean** and with **Native Lean**.
+In the browser, Lean cannot jump to the definition of a name: the page has no Lean source files.
 
 ### Using `bv_decide`
 
@@ -131,14 +145,20 @@ The same holds for `native_decide`.
 ### Checking with native Lean
 
 Some proofs need more stack or memory than a browser gives Lean (see [Limits](#limits)).
-For those, check with native Lean through a small local helper.
-The page sends the helper the same file it would check in the browser.
+For those, use native Lean through a small local helper.
+The helper starts `lake serve`, the server VS Code starts, and connects the page to it.
+So you get the same features as in the browser, and Lean runs faster.
+
+Why not `lake serve` alone?
+It talks through its standard input and output, and a web page can only open network connections.
+The helper is that connection (a WebSocket). It also checks which pages may use it.
 
 1. Get the repository.
    Install [elan](https://github.com/leanprover/elan) and Node.js 24 or newer.
 2. Start the helper from `web/`:
 
    ```sh
+   npm ci                # once
    npm run lean-helper
    ```
 
@@ -155,7 +175,7 @@ How the helper finds Lean:
 
 - It runs `lake` in the repository root, like the repository's own build.
 - elan reads `lean-toolchain`, so the helper uses the same Lean version as the page.
-- `lake env` adds the project's built modules, so `import LeanNanoLlvm…` works.
+- Lake sets up the page's file as a file of this project, so `import LeanNanoLlvm…` works.
 - Set `LAKE=/path/to/lake`, or pass `--lake /path/to/lake`, to use another `lake`.
 
 Safety:
@@ -168,6 +188,13 @@ Safety:
 
   ```sh
   npm run lean-helper -- --origin https://your.site.example
+  ```
+
+  Without this, the helper answers `403 Forbidden`, and the page shows the command to run.
+  For the playground on GitHub Pages:
+
+  ```sh
+  npm run lean-helper -- --origin https://xuhongxu.com
   ```
 
 Other options:
@@ -291,11 +318,20 @@ How the cache stays up to date:
 The worker keeps Lean running for the whole visit.
 Each **Run** reuses the imported library, so a check takes about a second.
 
-The server code lives in `web/host/`:
+The page and Lean talk in the Language Server Protocol, as an editor and Lean do:
 
-- `LeanWebServer.lean` checks each file and prints Lean's messages.
-  It keeps the last check, to reuse it and to answer goal and hover questions about it.
-- `web-host.c` passes requests from the page to Lean.
+- `src/lsp/client.ts` is the editor's side. It opens the proof file, sends each edit, and reads Lean's messages.
+- `src/lsp/connection.ts` reaches a server: the worker in this page, or the native helper.
+- `src/editor.tsx` asks the server for hovers, completions, quick fixes and colors.
+- `src/infoview/` shows Lean's infoview (the package `@leanprover/infoview`) in a frame.
+
+The server code for the browser lives in `web/host/`:
+
+- `LeanWebServer.lean` runs Lean's file worker, the program that serves one open file.
+  Natively, Lean's watchdog starts it as a process and talks to it through pipes.
+  A browser has neither, so this file gives the worker the page's messages instead,
+  and `connection.ts` does the little the watchdog does.
+- `web-host.c` queues the page's messages for Lean.
   A browser cannot start programs, so it also runs CaDiCaL for `bv_decide` inside Lean.
 - `cadical-entry.cpp` makes CaDiCaL callable from `web-host.c`.
 
@@ -320,6 +356,10 @@ When that happens, try one of these:
 - **Check the file yourself.** Select **Download .lean**, then run `lake env lean Rewrite.lean`.
 
 The next browser **Run** starts a fresh Lean, which takes a few seconds.
+
+Memory is the other limit: a page's Lean can use 4 GB.
+The loaded library takes about 2.3 GB of that, and a check uses the rest.
+A very large proof can run out; Lean then stops, and the next check starts a fresh one.
 
 Browser Lean also has at most 4 GB of memory.
 Native Lean has no such limit.
@@ -357,7 +397,7 @@ LEAN_WASM_E2E=1 npm run test:browser      # also prove and disprove with real Le
 ```
 
 The native tests check the same Lean files the page generates.
-They also start the native Lean helper and check a file through it.
+They also start the native Lean helper and check a file through its language server.
 The browser tests use a production build served under a subpath.
 `LEAN_WASM_E2E=1` needs the WASM assets from `build-wasm.sh`.
 
