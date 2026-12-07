@@ -332,18 +332,25 @@ For example, CaDiCaL is compiled without the build time it would otherwise embed
 
 ### Builds in CI
 
-`.github/workflows/web.yml` builds in three jobs:
+`.github/workflows/web.yml` runs these jobs:
 
 1. **native**: the native tests, beside the browser build.
-2. **wasm**: the browser build, the page, and the browser tests with real Lean.
-3. **deploy**: Pages, after both pass, on `main` only.
+2. **wasm**: the browser build. It passes the build on to the next jobs as an artifact.
+3. **page**: the page's tests with real Lean. Two jobs side by side: Chromium and Firefox.
+4. **cases**: the examples, checked in Chromium. Four jobs side by side, each with a quarter of them.
+5. **deploy**: the Lean build and Pages, after all of these pass, on `main` only.
 
-The wasm job caches:
+Each browser job runs on a machine of its own.
+Two browsers that load Lean on one machine make each other slow.
+
+The jobs cache:
 
 - the builder image, by its Dockerfile (`build-wasm.sh --image` names it);
 - Lean's WASM toolchain and runtime, by the Lean version and the build scripts;
 - this project's 32-bit build, by its Lean code;
-- the test browsers.
+- each test browser.
+
+The steps that the browser jobs share are in `.github/actions/browser-tests/action.yml`.
 
 A checkout gives every file a new time.
 So the build compares the repository's files by content, never by time.
@@ -527,7 +534,8 @@ CI runs all of these with `LEAN_WASM_E2E=1`, and the examples in Chromium
 (`.github/workflows/web.yml`).
 It runs for changes under `web/`, `LeanNanoLlvm/` and `Tests/`, and to the files that pin Lean.
 A change to the page alone does not run the Lean library's own workflow.
-If the browser tests fail, the run uploads the Playwright report.
+If a browser job fails, it uploads its Playwright report.
+CI tries a failed browser test once more; a test that passes then is reported as flaky.
 
 ## Hosting
 

@@ -16,6 +16,7 @@ on:
       - lake-manifest.json
       - lean-toolchain
       - .github/workflows/web.yml
+      - .github/actions/browser-tests/**
       - '!**/*.md'
   pull_request:
     paths:
@@ -27,6 +28,7 @@ on:
       - lake-manifest.json
       - lean-toolchain
       - .github/workflows/web.yml
+      - .github/actions/browser-tests/**
       - '!**/*.md'
   workflow_dispatch:
 
@@ -38,9 +40,14 @@ concurrency:
   group: web-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  DEPLOY: ${{ github.event_name != 'pull_request' }}
-
+# The jobs, and what waits for what:
+#
+#   native ─────────────────────────────┐
+#   wasm ──┬─ page (Chromium, Firefox) ─┼─ deploy (not for pull requests)
+#          └─ cases (4 parts) ──────────┘
+#
+# `wasm` builds Lean for the browser and passes it on as an artifact. The browser tests then run
+# side by side, each on a machine of its own: two browsers that load Lean on one machine are slow.
 jobs:
   # The native tests need native Lean but not the browser build, so they run beside it.
   native:
@@ -72,13 +79,6 @@ jobs:
     env:
       NANO_EMSDK_VERSION: 4.0.22
       NANO_WASM_JOBS: 4
-      # The Lean build is too big for Pages, so its folder goes to a public Hugging Face bucket.
-      # Pages serves the page and lean-wasm/manifest.json, which names the build folder.
-      # Other sites share the bucket, so this one keeps to its own folder:
-      #   <project>/lean-wasm/<build hash>/{lean.js, lean.wasm, library-*.bin}
-      HF_BUCKET: xuhongxu96/webasm
-      HF_BUCKET_PREFIX: lean-nano-llvm/lean-wasm
-      LEAN_WASM_BUILDS: https://huggingface.co/buckets/xuhongxu96/webasm/resolve/lean-nano-llvm/lean-wasm/
     outputs:
       version: ${{ steps.build.outputs.version }}
     steps:
@@ -135,7 +135,6 @@ jobs:
           web/scripts/build-wasm.sh "$WASM_BUILD_DIR"
           du -sh web/public/lean-wasm
           version="$(jq -r .version web/public/lean-wasm/manifest.json)"
-          echo "LEAN_WASM_VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Save even when a later step fails, so the next run skips the work.
@@ -154,70 +153,121 @@ jobs:
           path: ${{ env.WASM_BUILD_DIR }}/project
           key: ${{ steps.project-cache.outputs.cache-primary-key }}
 
-      - uses: actions/setup-node@v7
+      # For the jobs that test the page and the one that deploys it. The files are compressed
+      # already. A day is enough: a later run builds its own.
+      - name: Pass the Lean build on
+        uses: actions/upload-artifact@v7
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          name: lean-wasm
+          path: web/public/lean-wasm
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
-      - name: Install the page's dependencies
-        run: npm --prefix web ci
-
-      # The tests use a build that loads Lean from ./lean-wasm/, next to the page.
-      - name: Build the page for the tests
-        run: npm --prefix web run build
-
-      # The browsers, from GitHub's cache; their system libraries are installed each time.
-      - name: Restore the test browsers
-        uses: actions/cache@v6
+  # The page's own tests, with real Lean, in each browser.
+  page:
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    name: page (${{ matrix.browser }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/browser-tests
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ hashFiles('web/package-lock.json') }}
-      - name: Install browsers for the tests
-        working-directory: web
-        run: |
-          npx playwright install chromium firefox
-          npx playwright install-deps chromium firefox
-
+          browser: ${{ matrix.browser }}
       - name: Run the browser tests, with real Lean
         working-directory: web
         env:
           LEAN_WASM_E2E: 1
-        run: npm run test:browser
-
-      # Every refinement test of the repository that the page can state, checked by Lean in the
-      # browser (web/test/repo-cases.spec.ts). One browser: the page tests above cover both.
-      - name: Check the repository's tests in the browser
-        working-directory: web
-        env:
-          LEAN_WASM_CASES: 1
-          # As many pages as the runner runs side by side (half of its 4 processors).
-          LEAN_WASM_SHARDS: 2
-        run: npx playwright test test/repo-cases.spec.ts --project chromium
-
+        run: npx playwright test test/playground.spec.ts --project ${{ matrix.browser }}
       - name: Upload the browser test report
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-page-${{ matrix.browser }}
           path: |
             web/playwright-report
             web/test-results
 
+  # Every refinement test of the repository that the page can state, checked by Lean in the
+  # browser (web/test/repo-cases.spec.ts). One browser: the page tests cover both.
+  # The cases are dealt to 8 pages. Each machine takes 2 of them, which it runs side by side
+  # (half of its 4 processors).
+  cases:
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: cases (${{ matrix.part }} of 4)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/browser-tests
+        with:
+          browser: chromium
+      - name: Check the repository's tests in the browser
+        working-directory: web
+        env:
+          LEAN_WASM_CASES: 1
+          LEAN_WASM_SHARDS: 8
+        run: npx playwright test test/repo-cases.spec.ts --project chromium --shard ${{ matrix.part }}/4
+      - name: Upload the browser test report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-cases-${{ matrix.part }}
+          path: |
+            web/playwright-report
+            web/test-results
+
+  # After every test passed: publish the Lean build, then the page that uses it.
+  deploy:
+    needs: [native, wasm, page, cases]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      # The Lean build is too big for Pages, so its folder goes to a public Hugging Face bucket.
+      # Pages serves the page and lean-wasm/manifest.json, which names the build folder.
+      # Other sites share the bucket, so this one keeps to its own folder:
+      #   <project>/lean-wasm/<build hash>/{lean.js, lean.wasm, library-*.bin}
+      HF_BUCKET: xuhongxu96/webasm
+      HF_BUCKET_PREFIX: lean-nano-llvm/lean-wasm
+      LEAN_WASM_BUILDS: https://huggingface.co/buckets/xuhongxu96/webasm/resolve/lean-nano-llvm/lean-wasm/
+      LEAN_WASM_VERSION: ${{ needs.wasm.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the Lean build
+        uses: actions/download-artifact@v8
+        with:
+          name: lean-wasm
+          path: web/public/lean-wasm
+
       # Each build folder is named by a hash of its files, so a file already in the bucket never
-      # changes. Old builds stay until the deploy job has published the page that uses this one.
+      # changes. Old builds stay until the page that uses this one is published, below.
       - name: Upload the Lean build to Hugging Face
-        if: env.DEPLOY == 'true'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          [[ "$LEAN_WASM_VERSION" =~ ^[0-9a-f]{24}$ ]] || { echo "No build version: '$LEAN_WASM_VERSION'"; exit 1; }
           pip install -U huggingface_hub
           hf buckets sync "web/public/lean-wasm/$LEAN_WASM_VERSION" \
             "hf://buckets/$HF_BUCKET/$HF_BUCKET_PREFIX/$LEAN_WASM_VERSION" --ignore-existing
 
       # The page fetches the build from another origin, so the bucket must be public and send CORS headers.
       - name: Check that the browser can download the build
-        if: env.DEPLOY == 'true'
         run: |
           origin="https://${GITHUB_REPOSITORY_OWNER,,}.github.io"
           # Follow redirects (to the CDN) and check the headers of the last response.
@@ -227,8 +277,14 @@ jobs:
           awk 'toupper($0) ~ /^HTTP\//{h=""} {h=h $0 "\n"} END{printf "%s", h}' headers.txt \
             | grep -qiE "^access-control-allow-origin: (\*|$origin)"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the page's dependencies
+        run: npm --prefix web ci
       - name: Build the page for Pages
-        if: env.DEPLOY == 'true'
         env:
           VITE_LEAN_WASM_BUILDS: ${{ env.LEAN_WASM_BUILDS }}
         run: |
@@ -236,23 +292,10 @@ jobs:
           # Keep only manifest.json on Pages; the build folder is in the bucket.
           find web/dist/lean-wasm -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
           du -sh web/dist
-
       - uses: actions/upload-pages-artifact@v5
-        if: env.DEPLOY == 'true'
         with:
           path: web/dist
 
-  deploy:
-    needs: [native, wasm]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - uses: actions/configure-pages@v6
       - id: deployment
         uses: actions/deploy-pages@v5
@@ -263,12 +306,8 @@ jobs:
       - name: Delete older Lean builds from Hugging Face
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_BUCKET: xuhongxu96/webasm
-          HF_BUCKET_PREFIX: lean-nano-llvm/lean-wasm
           VERSION: ${{ needs.wasm.outputs.version }}
         run: |
-          [[ "$VERSION" =~ ^[0-9a-f]{24}$ ]] || { echo "No build version: '$VERSION'"; exit 1; }
-          pip install -U huggingface_hub
           hf buckets list "$HF_BUCKET/$HF_BUCKET_PREFIX" --quiet > builds.txt
           cat builds.txt
           # The build that is live must be there, or something is wrong: delete nothing.
