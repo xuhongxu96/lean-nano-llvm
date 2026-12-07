@@ -202,8 +202,45 @@ npm --prefix web run dev        # start the page at the printed address
 
 The first build compiles Lean from source, so it takes a long time.
 Later builds reuse that work.
+The build prints each step with the time since it started.
 
 Rebuild whenever you change the project's Lean code.
+
+### Fast rebuilds
+
+Each step skips work that is already done:
+
+- **Step 4** runs only when the Lean version, Emscripten, or the scripts that patch and configure Lean change.
+- **Step 5** compiles only the objects whose source, headers, or compile command changed.
+- **Step 6** links again only when something it links changed.
+- **Step 7** keeps its Lake build in the build directory, so Lake rebuilds only what changed.
+- **Step 8** compresses the packs in parallel.
+  It also deletes older builds from `web/public/lean-wasm/`: only the current one is served.
+
+So with nothing changed, a build takes about 10 seconds.
+A change to the project's Lean code takes about 20 seconds plus the time Lean needs.
+(Before, every build took about 9 minutes on a 112-core machine.)
+
+The build is reproducible: the same inputs give the same files, and so the same folder name.
+For example, CaDiCaL is compiled without the build time it would otherwise embed.
+
+### Builds in CI
+
+`.github/workflows/web.yml` builds in three jobs:
+
+1. **native**: the native tests, beside the browser build.
+2. **wasm**: the browser build, the page, and the browser tests with real Lean.
+3. **deploy**: Pages, after both pass, on `main` only.
+
+The wasm job caches:
+
+- the builder image, by its Dockerfile (`build-wasm.sh --image` names it);
+- Lean's WASM toolchain and runtime, by the Lean version and the build scripts;
+- this project's 32-bit build, by its Lean code;
+- the test browsers.
+
+A checkout gives every file a new time.
+So the build compares the repository's files by content, never by time.
 
 ### Build options
 

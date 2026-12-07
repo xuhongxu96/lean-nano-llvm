@@ -5,6 +5,9 @@ The upstream build compiles them position-independent for its dynamically linked
 tool. The browser runtime is one static module (see build-server.sh), where position-independent
 code only adds indirections, so this recompiles the C++ runtime (libleanrt, libleancpp) with
 CMake's own flags and the C that stage1 generated for Init, Std and Lean, and archives them.
+
+Like make, it skips objects that are up to date: their compile command is unchanged, and no file
+they were compiled from, headers included (from the compiler's -MD dependency files), is newer.
 """
 
 import argparse
@@ -81,6 +84,25 @@ def lean_jobs(stage, out):
             yield f"lib{library}.a", command, stage, dest
 
 
+def up_to_date(command, cwd, dest):
+    """Whether dest was compiled by this command from files none of which changed since."""
+    record, deps = Path(f"{dest}.cmd"), Path(f"{dest}.d")
+    if not (dest.is_file() and record.is_file() and deps.is_file()):
+        return False
+    if record.read_text() != shlex.join(command):
+        return False
+    built = dest.stat().st_mtime
+    # make syntax: "target: dep dep \\\n dep ..."
+    _, _, listed = deps.read_text().replace("\\\n", " ").partition(": ")
+    for dep in listed.split():
+        try:
+            if (Path(cwd) / dep).stat().st_mtime > built:
+                return False
+        except FileNotFoundError:
+            return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="patched Lean source tree")
@@ -91,21 +113,38 @@ def main():
     objects = args.output / "objects"
     objects.mkdir(parents=True, exist_ok=True)
     jobs = [*cxx_jobs(args.source.resolve(), args.stage.resolve(), objects), *lean_jobs(args.stage.resolve(), objects)]
+    # Write a dependency file beside each object, for up_to_date.
+    jobs = [(archive, [*command, "-MD", "-MF", f"{dest}.d"], cwd, dest) for archive, command, cwd, dest in jobs]
+
+    archives = {}
+    for archive, _, _, dest in jobs:
+        archives.setdefault(archive, []).append(str(dest))
+    stale = [job for job in jobs if not up_to_date(job[1], job[2], job[3])]
+    print(f"{len(jobs) - len(stale)} of {len(jobs)} objects are up to date; compiling {len(stale)}.", flush=True)
 
     def run(job):
         archive, command, cwd, dest = job
+        Path(f"{dest}.cmd").unlink(missing_ok=True)
         subprocess.run(command, cwd=cwd, check=True)
-        return archive, dest
+        Path(f"{dest}.cmd").write_text(shlex.join(command))
+        return archive, command
 
-    archives = {}
+    changed = set()
     with ThreadPoolExecutor(args.jobs) as pool:
-        for archive, dest in pool.map(run, jobs):
-            archives.setdefault(archive, []).append(str(dest))
+        for done, (archive, command) in enumerate(pool.map(run, stale), 1):
+            changed.add(archive)
+            print(f"[{done}/{len(stale)}] {Path(command[command.index('-c') + 1]).name}", flush=True)
     emar = Path(os.environ["EMSDK"]) / "upstream/emscripten/emar"
     for archive, members in archives.items():
-        (args.output / archive).unlink(missing_ok=True)
-        subprocess.run([str(emar), "rcs", str(args.output / archive), *members], check=True)
-    print("Compiled " + ", ".join(f"{archive} ({len(members)} objects)" for archive, members in sorted(archives.items())))
+        path, listing = args.output / archive, args.output / f"{archive}.members"
+        if archive not in changed and path.is_file() and listing.is_file() and listing.read_text() == "\n".join(members):
+            continue
+        path.unlink(missing_ok=True)
+        subprocess.run([str(emar), "rcs", str(path), *members], check=True)
+        listing.write_text("\n".join(members))
+    print("Runtime archives: " + ", ".join(
+        f"{archive} ({len(members)} objects{', rebuilt' if archive in changed else ''})"
+        for archive, members in sorted(archives.items())), flush=True)
 
 
 if __name__ == "__main__":

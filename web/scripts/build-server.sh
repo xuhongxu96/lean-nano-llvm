@@ -17,21 +17,44 @@ scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 work="$out/host"
 mkdir -p "$work"
 note() { printf '    %s %s\n' "$(date +%T)" "$*"; }
+# Like make: whether TARGET is missing or older than any of the files after it, all in the build
+# directory. A checkout gives the repository's files new times, so those are compared by content
+# instead: when this script, the symbol table's script or web/host changes, everything is rebuilt.
+stale() {
+  local target=$1 dep
+  shift
+  [[ -e "$target" ]] || return 0
+  for dep in "$@"; do [[ "$dep" -nt "$target" ]] && return 0; done
+  return 1
+}
+sources="$(cat "${BASH_SOURCE[0]}" "$scripts/symbol-table.py" "$host"/* | sha256sum)"
+if [[ "$(cat "$work/sources.sha256" 2>/dev/null)" != "$sources" ]]; then
+  rm -rf "$work" "$out/lean.js" "$out/lean.wasm"
+  mkdir -p "$work"
+fi
 
 note "Compile the Lean server"
-
-LEAN_PATH="$stage/lib/lean" lean --root="$host" -c "$work/LeanWebServer.c" "$host/LeanWebServer.lean"
+if stale "$work/LeanWebServer.c" "$(command -v lean)" "$stage/lib/lean/Lean.olean"; then
+  LEAN_PATH="$stage/lib/lean" lean --root="$host" -c "$work/LeanWebServer.c" "$host/LeanWebServer.lean"
+fi
 # -mtail-call: see compile-runtime.py.
 cflags=(-O2 -mtail-call -DNDEBUG -pthread -fwasm-exceptions -I"$stage/include")
-emcc -c "${cflags[@]}" "$work/LeanWebServer.c" -o "$work/LeanWebServer.o"
-emcc -c "${cflags[@]}" "$host/web-host.c" -o "$work/web-host.o"
+if stale "$work/LeanWebServer.o" "$work/LeanWebServer.c" "$stage/include/lean/lean.h"; then
+  emcc -c "${cflags[@]}" "$work/LeanWebServer.c" -o "$work/LeanWebServer.o"
+fi
+if stale "$work/web-host.o" "$stage/include/lean/lean.h"; then
+  emcc -c "${cflags[@]}" "$host/web-host.c" -o "$work/web-host.o"
+fi
 
 note "Compile CaDiCaL"
 # CaDiCaL, compiled as Lean's own build does (src/cadical.mk upstream), into a library whose
 # program entry point is lean_web_cadical_main (cadical-entry.cpp). mobical is a separate tool.
 solver="$work/cadical"
 mkdir -p "$solver"
-solver_flags=(-std=c++11 -O3 -DNDEBUG -DNBUILD -DNCLOSEFROM -mtail-call -pthread -fwasm-exceptions)
+# DATE: CaDiCaL's version.cpp otherwise embeds the time of the build, and the runtime's bytes,
+# so the build's folder name (see pack-wasm.py), would change with each build.
+solver_flags=(-std=c++11 -O3 -DNDEBUG -DNBUILD -DNCLOSEFROM '-DDATE="reproducible build"'
+  -mtail-call -pthread -fwasm-exceptions)
 solver_objects=()
 compiles=()
 for source in "$cadical"/src/*.cpp; do
@@ -40,24 +63,41 @@ for source in "$cadical"/src/*.cpp; do
   extra=()
   [[ "$name" == cadical ]] && extra=(-Dmain=cadical_app_main)
   object="$solver/$name.o"
-  if [[ ! "$object" -nt "$source" ]]; then
+  if stale "$object" "$source"; then  # CaDiCaL's source is in the build directory
     em++ -c "${solver_flags[@]}" "${extra[@]}" "$source" -o "$object" &
     compiles+=($!)
   fi
   solver_objects+=("$object")
 done
 for compile in "${compiles[@]}"; do wait "$compile"; done
-em++ -c "${solver_flags[@]}" "$host/cadical-entry.cpp" -o "$solver/entry.o"
-rm -f "$work/libcadical.a"
-emar rcs "$work/libcadical.a" "$solver/entry.o" "${solver_objects[@]}"
+if stale "$solver/entry.o"; then
+  em++ -c "${solver_flags[@]}" "$host/cadical-entry.cpp" -o "$solver/entry.o"
+fi
+if stale "$work/libcadical.a" "$solver/entry.o" "${solver_objects[@]}"; then
+  rm -f "$work/libcadical.a"
+  emar rcs "$work/libcadical.a" "$solver/entry.o" "${solver_objects[@]}"
+fi
+
+archives=("$runtime/libInit.a" "$runtime/libStd.a" "$runtime/libLean.a" "$runtime/libleanrt.a" "$runtime/libleancpp.a")
 note "Write the symbol table"
 # The interpreter finds compiled Lean code through this table (see prepare-upstream.py).
-python3 "$scripts/symbol-table.py" "$work/symbols.c" \
-  --all "$runtime/libInit.a" "$runtime/libStd.a" "$runtime/libLean.a" \
-  --prefixed "$runtime/libleanrt.a" "$runtime/libleancpp.a"
+if stale "$work/symbols.c" "${archives[@]}"; then
+  python3 "$scripts/symbol-table.py" "$work/symbols.c" \
+    --all "$runtime/libInit.a" "$runtime/libStd.a" "$runtime/libLean.a" \
+    --prefixed "$runtime/libleanrt.a" "$runtime/libleancpp.a"
+fi
 # The table declares C library functions it references, such as malloc, by their WASM signatures.
-emcc -c -O1 -mtail-call -pthread -Wno-incompatible-library-redeclaration "$work/symbols.c" -o "$work/symbols.o"
+if stale "$work/symbols.o" "$work/symbols.c"; then
+  emcc -c -O1 -mtail-call -pthread -Wno-incompatible-library-redeclaration "$work/symbols.c" -o "$work/symbols.o"
+fi
 
+inputs=("$work/web-host.o" "$work/LeanWebServer.o" "$work/symbols.o" "$work/libcadical.a" "${archives[@]}"
+  "$stage/libuv/src/libuv/libuv.a")
+if ! stale "$out/lean.wasm" "${inputs[@]}" && ! stale "$out/lean.js" "${inputs[@]}"; then
+  note "lean.js and lean.wasm are up to date"
+  echo "$sources" > "$work/sources.sha256"
+  exit 0
+fi
 note "Link lean.js and lean.wasm"
 # PROXY_TO_PTHREAD: Lean's threads start more threads, which Emscripten creates through the
 # runtime's main thread, so `main` runs on a pthread and leaves that thread's event loop free.
@@ -74,3 +114,4 @@ emcc "$work/web-host.o" "$work/LeanWebServer.o" "$work/symbols.o" "$work/libcadi
   -sEXPORTED_FUNCTIONS="$exports" -sEXPORTED_RUNTIME_METHODS=FS,callMain,wasmMemory \
   -o "$out/lean.js"
 note "Linked"
+echo "$sources" > "$work/sources.sha256"

@@ -139,7 +139,11 @@ def patch(filename, marker, edits):
 
 # The browser worker places library files in WASM memory and registers them with the module
 # reader, which relocates them on background threads (see upstream/web_module.inc).
-shutil.copyfile(Path(__file__).parent / "upstream/web_module.inc", root / "library/web_module.inc")
+# Copy only a changed file: a new modification time would rebuild module.cpp and relink stage1.
+web_module = Path(__file__).parent / "upstream/web_module.inc"
+if not (root / "library/web_module.inc").is_file() or \
+        (root / "library/web_module.inc").read_bytes() != web_module.read_bytes():
+    shutil.copyfile(web_module, root / "library/web_module.inc")
 patch("library/module.cpp", "web_module.inc", [
     ("#include <unordered_map>\n",
      "#include <unordered_map>\n#include <unordered_set>\n#include <condition_variable>\n#include <deque>\n"

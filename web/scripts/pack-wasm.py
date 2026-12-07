@@ -2,10 +2,13 @@
 """Package exact-build Lean artifacts for the browser, which loads them into WASM memory."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import struct
 from tempfile import TemporaryDirectory
@@ -49,39 +52,51 @@ def file_groups(files):
         yield [(base - first, name, path) for base, name, path in parts]
 
 
-def pack_library(destination, files):
-    """Write gzip packs of raw file data and return their manifest entries."""
+def plan_packs(files):
+    """Lay out the module groups in packs of about PACK_SIZE bytes, keeping each group whole."""
     packs = []
-    out = None
+    pack = None
     position = 0
-    try:
-        for group in file_groups(files):
-            last_offset, _, last_path = group[-1]
-            group_size = last_offset + last_path.stat().st_size
-            position += -position % GROUP_ALIGNMENT
-            if out is None or (position + group_size > PACK_SIZE and position > 0):
-                if out is not None:
-                    out.close()
-                # The worker inflates these packs. A .gz URL can trigger HTTP gzip decoding.
-                pack = {"file": f"library-{len(packs):03}.bin", "size": 0, "files": []}
-                packs.append(pack)
-                out = gzip.GzipFile(destination / pack["file"], "wb", compresslevel=5, mtime=0)
-                position = 0
-            written = pack["size"]
-            for offset, name, path in group:
-                out.write(bytes(position + offset - written))
-                with path.open("rb") as src:
-                    shutil.copyfileobj(src, out)
-                size = path.stat().st_size
-                pack["files"].append([name, position + offset, size])
-                written = position + offset + size
-            pack["size"] = written
-            position = written
-    finally:
-        if out is not None:
-            out.close()
-    # The download size lets the page show progress in bytes.
+    for group in file_groups(files):
+        last_offset, _, last_path = group[-1]
+        group_size = last_offset + last_path.stat().st_size
+        position += -position % GROUP_ALIGNMENT
+        if pack is None or (position + group_size > PACK_SIZE and position > 0):
+            # The worker inflates these packs. A .gz URL can trigger HTTP gzip decoding.
+            pack = {"file": f"library-{len(packs):03}.bin", "size": 0, "files": [], "paths": []}
+            packs.append(pack)
+            position = 0
+        for offset, name, path in group:
+            size = path.stat().st_size
+            pack["files"].append([name, position + offset, size])
+            pack["paths"].append(path)
+            pack["size"] = position + offset + size
+        position = pack["size"]
+    return packs
+
+
+def write_pack(destination, pack):
+    """Write one pack: its files at their offsets, zeros between, gzipped."""
+    with gzip.GzipFile(destination / pack["file"], "wb", compresslevel=5, mtime=0) as out:
+        written = 0
+        for (_, offset, size), path in zip(pack["files"], pack["paths"]):
+            out.write(bytes(offset - written))
+            with path.open("rb") as src:
+                shutil.copyfileobj(src, out)
+            written = offset + size
+
+
+def pack_library(destination, files):
+    """Write gzip packs of raw file data and return their manifest entries.
+
+    zlib releases Python's lock while it compresses, so the packs compress in parallel threads.
+    """
+    packs = plan_packs(files)
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(lambda pack: write_pack(destination, pack), packs))
     for pack in packs:
+        del pack["paths"]
+        # The download size lets the page show progress in bytes.
         pack["compressed"] = (destination / pack["file"]).stat().st_size
     return packs
 
@@ -132,7 +147,12 @@ def main():
                                         "runtimeSize": runtime_size, "packs": packs},
                                        separators=(",", ":")) + "\n")
         manifest.replace(args.output / "manifest.json")
-        print(f"Packed Lean WASM {version} into {args.output} ({len(packs)} library packs)")
+    # Only the manifest's build is served. Older builds would only make the page's build copy
+    # gigabytes; browsers that still cache one drop it once they see the new manifest.
+    for old in args.output.iterdir():
+        if old.is_dir() and old.name != version and re.fullmatch(r"[0-9a-f]{24}", old.name):
+            shutil.rmtree(old)
+    print(f"Packed Lean WASM {version} into {args.output} ({len(packs)} library packs)")
 
 
 if __name__ == "__main__":
