@@ -1,7 +1,9 @@
 export type WorkerRequest =
   // `packWorker` is the URL of pack-worker.ts, which the page's bundler resolves, so the page
   // passes it in.
-  | { type: 'start'; assetRoot: string; buildRoot: string; packWorker: string }
+  // `deepStack` is for a proof that overflowed the stack: Lean then continues deep recursion on
+  // other threads (scripts/upstream/web_stack.inc), which is slower.
+  | { type: 'start'; assetRoot: string; buildRoot: string; packWorker: string; deepStack: boolean }
   // One message of the Language Server Protocol for Lean's file worker, as JSON.
   | { type: 'lsp'; message: string }
 

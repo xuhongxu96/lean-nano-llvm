@@ -16,6 +16,7 @@ interface Runtime {
   _lean_web_post: (data: number, size: number) => void
   _lean_web_register_file: (path: number, data: number, size: number) => void
   _lean_web_files_complete: () => void
+  _lean_web_deep_stack: (on: number) => void
 }
 
 interface ModuleConfig {
@@ -63,8 +64,8 @@ self.addEventListener('error', (event) => {
   event.preventDefault()
   const cause = event.error instanceof ErrorEvent ? event.error.message : event.message || String(event.error)
   const hint = /call stack size/i.test(cause)
-    ? '\nThe browser gives Lean much less stack space than native Lean has, and this proof needs more.' +
-      ' Firefox gives Lean about twice as much stack as Chrome. Or check it with native Lean:' +
+    ? '\nThe browser gives Lean much less stack space than native Lean has, and this proof needs more,' +
+      ' even with the deeper stack the page gives Lean after an overflow. Check it with native Lean:' +
       ' run `npm run lean-helper` in the web folder and set Checker to Native Lean.'
     : ''
   fail(`Lean crashed: ${cause.replace(/^Uncaught /, '')}${hint}`)
@@ -320,7 +321,7 @@ function loadingProgress(packs: Pack[], runtimeSize: number) {
   }
 }
 
-async function start(assetRoot: string, buildRoot: string, packWorker: string) {
+async function start(assetRoot: string, buildRoot: string, packWorker: string, deepStack: boolean) {
   report({ type: 'progress', label: 'Checking for a new Lean build…' })
   let manifest
   try {
@@ -342,6 +343,7 @@ async function start(assetRoot: string, buildRoot: string, packWorker: string) {
   // on its own threads while the packs load.
   let booted: (runtime: Promise<Runtime>) => void = () => {}
   const runtimeReady = new Promise<Runtime>((resolve) => { booted = resolve }).then((runtime) => {
+    if (deepStack) runtime._lean_web_deep_stack(1)
     runtime.callMain([token, String(relocationThreads), String(taskThreads)])
     progress.phase('ready')
     return runtime
@@ -367,7 +369,7 @@ function post(runtime: Runtime, message: string) {
 self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   try {
     if (data.type === 'start') {
-      runtime = await start(data.assetRoot, data.buildRoot, data.packWorker)
+      runtime = await start(data.assetRoot, data.buildRoot, data.packWorker, data.deepStack)
       report({ type: 'ready' })
       for (const save of unsaved.splice(0)) save()
     } else {

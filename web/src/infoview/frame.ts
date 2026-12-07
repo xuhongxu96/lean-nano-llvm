@@ -1,7 +1,16 @@
 // The infoview's frame: Lean's infoview, as in VS Code, in a document of its own. Its style
 // sheets are written for a whole document (they include a CSS reset and utility classes), and it
 // listens to the document's selection and keys, so it does not share the page's document.
-import { renderInfoview, type EditorApi, type InfoviewApi } from '@leanprover/infoview'
+//
+// The infoview is loaded as Lean's loader does it, as modules behind an import map, and is not
+// bundled: widgets that Lean sends (such as the suggestions of an error) are modules too, and
+// they import `react` and `@leanprover/infoview` by those names.
+import type { EditorApi, InfoviewApi } from '@leanprover/infoview'
+import { loadRenderInfoview } from '@leanprover/infoview/loader'
+import infoviewUrl from '../../node_modules/@leanprover/infoview/dist/index.production.min.js?url'
+import reactUrl from '../../node_modules/@leanprover/infoview/dist/react.production.min.js?url'
+import reactDomUrl from '../../node_modules/@leanprover/infoview/dist/react-dom.production.min.js?url'
+import jsxRuntimeUrl from '../../node_modules/@leanprover/infoview/dist/react-jsx-runtime.production.min.js?url'
 // The package exports only its scripts, so the style sheet is imported by its path.
 import '../../node_modules/@leanprover/infoview/dist/index.css'
 import './frame.css'
@@ -22,7 +31,14 @@ const editor = new Proxy({}, {
   }),
 }) as EditorApi
 
-const infoview = renderInfoview(editor, document.getElementById('infoview')!) as InfoviewApi & Record<string, (...args: unknown[]) => unknown>
+type Api = InfoviewApi & Record<string, (...args: unknown[]) => unknown>
+const absolute = (url: string) => new URL(url, location.href).href
+const infoview = new Promise<Api>((resolve) => loadRenderInfoview({
+  '@leanprover/infoview': absolute(infoviewUrl),
+  react: absolute(reactUrl),
+  'react/jsx-runtime': absolute(jsxRuntimeUrl),
+  'react-dom': absolute(reactDomUrl),
+}, [editor, document.getElementById('infoview')!], (api) => resolve(api as Api)))
 
 addEventListener('message', (event: MessageEvent<PageMessage>) => {
   if (event.source !== page || event.origin !== location.origin) return
@@ -33,7 +49,8 @@ addEventListener('message', (event: MessageEvent<PageMessage>) => {
     document.body.classList.toggle('vscode-dark', message.dark)
     document.body.classList.toggle('vscode-light', !message.dark)
   } else if (message.kind === 'api') {
-    void infoview[message.method]?.(...message.args)
+    // In order: each call waits for the infoview, and for the calls before it to be made.
+    void infoview.then((api) => api[message.method]?.(...message.args))
   } else if (message.kind === 'result') {
     const call = calls.get(message.id)
     calls.delete(message.id)

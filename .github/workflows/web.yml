@@ -2,10 +2,32 @@ name: Web playground
 
 # Pull requests build and test the playground.
 # Pushes to main (or a manual run) also upload the Lean build and deploy the page to GitHub Pages.
+# Only for changes that the page is built from: the page itself, the Lean library it runs, the
+# tests (the page's examples are made from them), and what pins Lean and the dependencies.
 on:
   push:
     branches: [main]
+    paths:
+      - web/**
+      - LeanNanoLlvm/**
+      - LeanNanoLlvm.lean
+      - Tests/**
+      - lakefile.toml
+      - lake-manifest.json
+      - lean-toolchain
+      - .github/workflows/web.yml
+      - '!**/*.md'
   pull_request:
+    paths:
+      - web/**
+      - LeanNanoLlvm/**
+      - LeanNanoLlvm.lean
+      - Tests/**
+      - lakefile.toml
+      - lake-manifest.json
+      - lean-toolchain
+      - .github/workflows/web.yml
+      - '!**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -162,6 +184,14 @@ jobs:
         env:
           LEAN_WASM_E2E: 1
         run: npm run test:browser
+
+      # Every refinement test of the repository that the page can state, checked by Lean in the
+      # browser (web/test/repo-cases.spec.ts). One browser: the page tests above cover both.
+      - name: Check the repository's tests in the browser
+        working-directory: web
+        env:
+          LEAN_WASM_CASES: 1
+        run: npx playwright test test/repo-cases.spec.ts --project chromium
 
       - name: Upload the browser test report
         if: failure()

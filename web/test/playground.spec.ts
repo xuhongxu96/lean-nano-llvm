@@ -1,5 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 
+/** Open one of the examples (the repository's tests) by its name. */
+async function openExample(page: Page, name: string) {
+  await page.getByRole('button', { name: 'Examples' }).click()
+  const examples = page.getByRole('dialog', { name: 'Examples' })
+  await examples.getByLabel('Search examples').fill(name)
+  await examples.getByRole('button', { name }).first().click()
+  await expect(examples).toBeHidden()
+}
+
 test('renders the editors and reports missing runtime assets without inventing a result', async ({ page }) => {
   await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.goto('./')
@@ -41,11 +50,13 @@ test('certifies both default examples in the real browser runtime and invalidate
   await expect(terminal).toBeVisible({ timeout: 310_000 })
   expect(await terminal.innerText(), await results.innerText()).toBe('Proved')
   await expect(page.getByRole('button', { name: 'Download .lean' })).toBeEnabled()
-  await page.getByLabel('Example').selectOption('addNsw')
+  await openExample(page, 'disprove_add_intro_nsw_i32')
   await expect(results.getByText('Out of date', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(terminal).toBeVisible({ timeout: 310_000 })
   expect(await terminal.innerText(), await results.innerText()).toBe('Disproved')
+  // The counterexample Lean found, as a card: `%x` is the largest i32, so adding 1 overflows.
+  await expect(results.getByLabel('Counterexample')).toHaveText(/%x\s*=\s*2147483647#32/)
 })
 
 test('checks live and shows goals, messages, and hovers in the browser runtime', async ({ page }) => {
@@ -61,7 +72,8 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   const editor = page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor')
   // Before `llvm_refine` there is one goal; after it, none.
   await editor.click()
-  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Home')
   await expect(infoview.getByText('⊢', { exact: false }).first()).toBeVisible()
   await page.keyboard.press('End')
   await expect(infoview.getByText('No goals', { exact: true })).toBeVisible()
@@ -71,13 +83,15 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   await expect(infoview.getByText('No goals to be solved', { exact: false }).first()).toBeVisible({ timeout: 310_000 })
   await expect(results.getByText('Unresolved', { exact: true })).toBeVisible()
   await expect(page.locator('.squiggly-error')).toHaveCount(1)
+  // Widgets that Lean sends load: they are modules that import the infoview's React.
+  await expect(infoview.getByText('Failed to resolve module', { exact: false })).toHaveCount(0)
   // Hovering a tactic shows its documentation.
   await page.getByRole('region', { name: 'Lean Proof' }).getByText('llvm_refine').hover()
   await expect(page.getByText('proves a refinement goal', { exact: false })).toBeVisible()
   // Lean completes names.
   await page.keyboard.press('Control+A')
   // Typed as a person does: the editor asks Lean again as the name grows.
-  await page.keyboard.type('exact Nat.add_com', { delay: 80 })
+  await page.keyboard.type('example := Nat.add_com', { delay: 80 })
   await expect(page.locator('.suggest-widget').getByText('add_comm', { exact: false }).first()).toBeVisible({ timeout: 60_000 })
 })
 
@@ -90,8 +104,13 @@ test('proves with bv_decide in the browser runtime', async ({ page }) => {
   const editor = page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor')
   await editor.click()
   await page.keyboard.press('Control+A')
-  // insertText: typing would let the editor close brackets itself.
-  await page.keyboard.insertText('have _h : ∀ x y : BitVec 8, x * (y + 1) = x * y + x := by bv_decide\nllvm_refine')
+  await page.keyboard.press('Delete')
+  // insertText: typing would let the editor close brackets itself. No line is indented:
+  // browsers differ in whether the editor indents inserted lines itself.
+  await page.keyboard.insertText('theorem lemma1 (x y : BitVec 8) : x * (y + 1) = x * y + x := by bv_decide')
+  // Firefox doubles the first line of an insertText of two lines.
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('llvm_theorem := by have _h := lemma1; llvm_refine')
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   const results = page.getByRole('region', { name: 'Lean Infoview' })
   await expect(results.getByText(/^(Proved|Unresolved)$/)).toBeVisible({ timeout: 310_000 })
@@ -120,7 +139,7 @@ async function fakeHelper(page: Page) {
         const line = text.split('\n').findIndex((row) => row.startsWith('#llvm_web_certify'))
         const range = { start: { line, character: 0 }, end: { line, character: 17 } }
         send({ method: 'textDocument/publishDiagnostics', params: {
-          uri: params.uri, diagnostics: [{ range, severity: 3, message: 'LLVM_WEB_CERTIFIED', isSilent: true }],
+          uri: params.uri, diagnostics: [{ range, severity: 3, message: 'LLVM_WEB_CERTIFIED {"pre":true}', isSilent: true }],
         } })
         send({ id, result: {} })
       } else if (id !== undefined) {
@@ -142,7 +161,7 @@ test('checks with the native Lean helper when chosen', async ({ page }) => {
   const results = page.getByRole('region', { name: 'Lean Infoview' })
   await expect(results.getByText('Proved', { exact: true })).toBeVisible()
   await expect(results.getByText('Checked with native Lean.')).toBeVisible()
-  expect(opened.at(-1)).toContain('theorem rewrite')
+  expect(opened.at(-1)).toContain('llvm_theorem := by')
 })
 
 test('explains how to start the native Lean helper when it is not running', async ({ page }) => {
@@ -206,15 +225,16 @@ test('shares the IR, mode and proof in a link that opens them again', async ({ p
   await context.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.goto('./')
   await page.getByLabel('Live').uncheck()
-  await page.getByLabel('Example').selectOption('addNsw')
+  await openExample(page, 'disprove_add_intro_nsw_i32')
   await page.getByLabel('Proof mode').selectOption('prove')
   await page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor').click()
   await page.keyboard.press('Control+A')
-  await page.keyboard.insertText('llvm_refine\nsimp_all -- shared')
+  await page.keyboard.press('Delete')
+  await page.keyboard.insertText('llvm_theorem := by llvm_refine -- shared')
   await page.getByRole('button', { name: 'Share' }).click()
   await expect(page.getByRole('button', { name: /^Link (copied|in the address bar)$/ })).toBeVisible()
   const link = page.url()
-  expect(link).toMatch(/#1[A-Za-z0-9_-]+$/)
+  expect(link).toMatch(/#2[A-Za-z0-9_-]+$/)
 
   const opened = await context.newPage()
   await opened.goto(link)
@@ -222,10 +242,27 @@ test('shares the IR, mode and proof in a link that opens them again', async ({ p
   await expect(opened.getByRole('region', { name: 'LLVM IR' }).locator('.view-lines')).toContainText('nsw')
   await expect(opened.getByRole('region', { name: 'Lean Proof' }).locator('.view-lines')).toContainText('shared')
   // A link pasted into an open tab opens too.
-  await page.getByLabel('Example').selectOption('addZero')
+  await openExample(page, 'sext_trunc_nsw_cancel')
   await page.goto('./')
   await page.goto(link)
   await expect(page.getByRole('region', { name: 'LLVM IR' }).locator('.view-lines')).toContainText('nsw')
+
+  await openExample(page, 'sext_trunc_nsw_cancel')
+  // Definitions are shared too, with a proof that has a lemma.
+  await page.getByLabel('Input').selectOption('definitions')
+  const definitions = page.getByRole('region', { name: 'Definitions' }).locator('.view-lines')
+  await expect(definitions).toContainText('def src : AST.Definition := [llvm-definition|')
+  await page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor').click()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.insertText('theorem two : 1 + 1 = 2 := rfl')
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'Share' }).click()
+  await expect(page.getByRole('button', { name: /^Link (copied|in the address bar)$/ })).toBeVisible()
+  const second = await context.newPage()
+  await second.goto(page.url())
+  await expect(second.getByLabel('Input')).toHaveValue('definitions')
+  await expect(second.getByRole('region', { name: 'Definitions' }).locator('.view-lines')).toContainText('def tgt : AST.Definition')
+  await expect(second.getByRole('region', { name: 'Lean Proof' }).locator('.view-lines')).toContainText('theorem two : 1 + 1 = 2 := rfl')
 })
 
 test('links to the repository', async ({ page }) => {
@@ -238,8 +275,9 @@ test('links to the repository', async ({ page }) => {
 test('replaces Lean\'s Unicode abbreviations as they are typed', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('live', 'off'))
   await page.goto('./')
+  await openExample(page, 'sext_trunc_nsw_cancel')
   const proof = page.getByRole('region', { name: 'Lean Proof' })
-  await proof.locator('.view-lines').click()
+  await proof.getByText('llvm_refine').click()
   await page.keyboard.press('Control+A')
   // The abbreviation is underlined while it is typed; the character after it finishes it.
   await page.keyboard.type('\\to', { delay: 30 })
@@ -254,4 +292,69 @@ test('replaces Lean\'s Unicode abbreviations as they are typed', async ({ page }
   await page.keyboard.press('Control+A')
   await page.keyboard.type('\\to x', { delay: 30 })
   await expect(page.getByRole('region', { name: 'LLVM IR' }).first().locator('.view-lines')).toHaveText('\\to x')
+})
+
+test('proves a rewrite for every bit width, from definitions with a precondition', async ({ page }) => {
+  test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
+  test.setTimeout(650_000)
+  await page.addInitScript(() => localStorage.setItem('live', 'off'))
+  await page.goto('./')
+  await openExample(page, 'sext_trunc_nsw_cancel')
+  // The definitions start as what the IR states.
+  await page.getByLabel('Input').selectOption('definitions')
+  const definitions = page.getByRole('region', { name: 'Definitions' })
+  await expect(definitions.locator('.view-lines')).toContainText('define i32 @f(i32 %x) {')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
+  await expect(results.getByText('Proved', { exact: true })).toBeVisible({ timeout: 310_000 })
+  const statement = page.getByRole('region', { name: 'Lean Proof' }).locator('.statement')
+  await expect(statement).toHaveText('theorem src ⊒ tgt')
+
+  // Any width: `i$(w)`, with what the rewrite assumes in `pre`.
+  await definitions.locator('.monaco-editor').click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Delete')
+  const lines = [
+    'open scoped LeanNanoLlvm.AST.Syntax in def src (w : Nat) : AST.Definition := [llvm-definition| define i$(w) @f(i$(w) %x) { entry: %r = add i$(w) %x, 0 ret i$(w) %r } ]',
+    'open scoped LeanNanoLlvm.AST.Syntax in def tgt (w : Nat) : AST.Definition := [llvm-definition| define i$(w) @f(i$(w) %x) { entry: ret i$(w) %x } ]',
+    'def pre (w : Nat) : Prop := 8 ≤ w',
+  ]
+  for (const line of lines) {
+    await page.keyboard.insertText(line)
+    await page.keyboard.press('Enter')
+  }
+  await expect(results.getByText('Out of date', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(results.getByText('Proved', { exact: true })).toBeVisible({ timeout: 310_000 })
+  await expect(statement).toHaveText('theorem ∀ (w : Nat), 8 ≤ w → src w ⊒ tgt w')
+  // The infoview follows the cursor in the definitions, and Lean's hovers work there.
+  await definitions.getByText('Prop').click()
+  const infoview = page.frameLocator('iframe.infoview').locator('body')
+  await expect(infoview.getByText(/Rewrite\.lean:\d+:\d+/).first()).toBeVisible()
+  // The hover of `pre`, asked for at the cursor (the line is one piece of text to point at).
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Control+K')
+  await page.keyboard.press('Control+I')
+  await expect(page.locator('.monaco-hover').getByText('Prop', { exact: false }).first()).toBeVisible()
+
+  // Go to definition: from `tgt` in the proof to its definition, in the other editor.
+  const proofEditor = page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor')
+  await proofEditor.click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('#check tgt')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(results.getByText('Proved', { exact: true })).toBeVisible({ timeout: 310_000 })
+  await proofEditor.click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.press('F12')
+  await expect(definitions.locator('.monaco-editor.focused')).toBeVisible()
+
+  // A precondition nothing satisfies is said.
+  await definitions.getByText('8 ≤ w').click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' ∧ w < 3')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(results.getByText('found no values of the parameters', { exact: false })).toBeVisible({ timeout: 310_000 })
 })

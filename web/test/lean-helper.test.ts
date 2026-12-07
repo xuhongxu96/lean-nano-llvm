@@ -5,7 +5,7 @@ import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { WebSocket } from 'ws'
-import { certifyLine, defaultTactic, examples, proofFile, theoremHeader } from '../src/proof.ts'
+import { certificate, certifyLine, defaultProof, tacticProof, examples, proofFile, theoremHeader } from '../src/proof.ts'
 
 const script = fileURLToPath(new URL('../scripts/lean-helper.ts', import.meta.url))
 
@@ -83,20 +83,20 @@ test('the native Lean helper runs Lean\'s language server only for allowed pages
   assert.equal(initialized.capabilities.hoverProvider, true)
   lean.notify('initialized', {})
   const header = theoremHeader(examples.addZero.ir, { source: '@src', target: '@tgt' }, 'prove')
-  const tactic = defaultTactic('prove')
+  const tactic = defaultProof('prove')
   lean.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'lean4', version: 1, text: proofFile(header, tactic) } })
   await lean.call('textDocument/waitForDiagnostics', { uri, version: 1 })
   const diagnostics = () => lean.notifications.filter((message) => message.method === 'textDocument/publishDiagnostics').at(-1)!
     .params.diagnostics as { message: string; severity: number; isSilent?: boolean; range: { start: { line: number } } }[]
-  const certificate = diagnostics().find(({ message }) => message === 'LLVM_WEB_CERTIFIED')
-  assert.ok(certificate, JSON.stringify(diagnostics()))
+  const certified = diagnostics().find(({ message }) => certificate(message))
+  assert.ok(certified, JSON.stringify(diagnostics()))
   // The infoview leaves silent messages out.
-  assert.equal(certificate.isSilent, true)
-  assert.equal(certificate.range.start.line, certifyLine(header, tactic))
+  assert.equal(certified.isSilent, true)
+  assert.equal(certified.range.start.line, certifyLine(header, tactic))
   assert.ok(!diagnostics().some(({ severity }) => severity === 1))
 
   // An edit is checked from where it starts, and a wrong proof is not certified.
-  lean.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: proofFile(header, 'rfl') }] })
+  lean.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: proofFile(header, tacticProof('rfl')) }] })
   await lean.call('textDocument/waitForDiagnostics', { uri, version: 2 })
   assert.ok(diagnostics().some(({ severity }) => severity === 1))
   assert.ok(!diagnostics().some(({ message }) => message.startsWith('LLVM_WEB_CERTIFIED')))

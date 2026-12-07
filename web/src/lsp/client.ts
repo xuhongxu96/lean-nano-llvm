@@ -1,5 +1,5 @@
 // A client of Lean's language server for one document: the proof file the page generates.
-import type { Connect, Connection, Loading, Message } from './connection'
+import { browserStack, type Connect, type Connection, type Loading, type Message } from './connection'
 
 export interface Position {
   /** From 0. */
@@ -224,6 +224,18 @@ export class LeanClient {
    * Rejects with `Superseded` when another text replaces it first.
    */
   async check(text: string, onProgress: (label: string) => void = () => {}): Promise<Checked> {
+    try {
+      return await this.checkOnce(text, onProgress)
+    } catch (error) {
+      // The proof recursed deeper than the browser's stack, and Lean crashed. Check it once more
+      // with a new Lean that has a deeper stack, and keep that one for the checks that follow.
+      if (browserStack.deep || !(error instanceof Error) || !/call stack size/i.test(error.message)) throw error
+      browserStack.deep = true
+      return this.checkOnce(text, onProgress)
+    }
+  }
+
+  private async checkOnce(text: string, onProgress: (label: string) => void): Promise<Checked> {
     const loading = this.onLoading
     // While the server loads, the check's progress is what it loads.
     this.onLoading = (state) => { loading(state); if (state) onProgress(state.label) }

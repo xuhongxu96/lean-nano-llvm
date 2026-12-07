@@ -11,6 +11,7 @@ import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js'
 import 'monaco-editor/features/parameterHints/register.js'
 import 'monaco-editor/features/codeAction/register.js'
 import 'monaco-editor/features/wordHighlighter/register.js'
+import 'monaco-editor/features/gotoSymbol/register.js'
 import 'monaco-editor/features/semanticTokens/register.js'
 // Likewise, this is the part that asks for the tokens of a whole document.
 import 'monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticTokens.js'
@@ -83,6 +84,8 @@ export interface EditorServer {
   toEditorText(text: string): string
   /** Give the server the editor's text (what `text` returns) now, for a question asked while typing. */
   prepare(text: () => string): Promise<void>
+  /** Show a place of the file that this editor does not show: another editor may. */
+  reveal(range: Range): void
   /** Calls `changed` when the server's colors of names may have changed. */
   onRefresh(changed: () => void): () => void
 }
@@ -103,6 +106,8 @@ interface EditorProps {
   /** Called with the cursor position (from 1) when it moves. */
   onCursor?: (line: number, column: number) => void
   server?: EditorServer
+  /** The number shown for the first line: the text's line in the file Lean checks. Default 1. */
+  firstLine?: number
   handle?: MutableRefObject<EditorHandle | null>
 }
 
@@ -141,6 +146,24 @@ monaco.languages.registerHoverProvider('lean', {
     const lean = ask(model, position)
     const hover = await lean?.request<{ contents: Markup; range?: Range }>('textDocument/hover', { position: lean.at })
     return lean && hover ? { contents: [markdown(hover.contents)], range: lean.range(hover.range) } : null
+  },
+})
+
+// Go to definition (F12, or Ctrl+click), for what the checked file itself defines: a lemma, or
+// `src` and `tgt`. The page has no sources of the library to show.
+type Link = { uri: string; range: Range } | { targetUri: string; targetSelectionRange: Range }
+monaco.languages.registerDefinitionProvider('lean', {
+  async provideDefinition(model, position) {
+    const lean = ask(model, position)
+    const links = await lean?.request<Link[] | Link>('textDocument/definition', { position: lean.at })
+    const [link] = [links ?? []].flat()
+    if (!lean || !link) return null
+    const place = 'targetUri' in link ? { uri: link.targetUri, range: link.targetSelectionRange } : link
+    if (place.uri !== lean.uri) return null
+    const here = lean.range(place.range)
+    if (here) return { uri: model.uri, range: here }
+    lean.server.reveal(place.range)
+    return null
   },
 })
 
@@ -331,11 +354,17 @@ monaco.languages.registerDocumentSemanticTokensProvider('lean', {
   releaseDocumentSemanticTokens() {},
 })
 
-export function Editor({ label, language, value, onChange, markers, onCursor, server, handle }: EditorProps) {
+export function Editor({ label, language, value, onChange, markers, onCursor, server, firstLine, handle }: EditorProps) {
   const element = useRef<HTMLDivElement>(null)
   const model = useRef<monaco.editor.ITextModel | null>(null)
-  const current = useRef({ value, onChange, onCursor, server })
-  current.current = { value, onChange, onCursor, server }
+  // What the editor reported and the page has not yet given back as `value`.
+  const emitted = useRef<string[]>([])
+  const current = useRef({ value, onChange, onCursor, server, firstLine })
+  current.current = { value, onChange, onCursor, server, firstLine }
+  const shown = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
+  const lineNumbers = (line: number) => String(line + (current.current.firstLine ?? 1) - 1)
+  // The numbers are drawn again when the first one changes.
+  useEffect(() => shown.current?.updateOptions({ lineNumbers }), [firstLine])
 
   useEffect(() => {
     const text = monaco.editor.createModel(current.current.value, language === 'ir' ? LLVM_IR : 'lean')
@@ -346,10 +375,16 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
       'semanticHighlighting.enabled': true, lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
       // Monaco's own word list would hide Lean's completions among the words of the text.
       wordBasedSuggestions: 'off',
+      // The file's line numbers, which Lean's messages and the infoview name.
+      lineNumbers,
     })
+    shown.current = editor
     const subscription = text.onDidChangeContent(() => {
       const updated = text.getValue()
-      if (updated !== current.current.value) current.current.onChange(updated)
+      if (updated !== current.current.value) {
+        emitted.current.push(updated)
+        current.current.onChange(updated)
+      }
     })
     const cursor = editor.onDidChangeCursorPosition(({ position }) => {
       current.current.onCursor?.(position.lineNumber, position.column)
@@ -389,7 +424,16 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
 
   useEffect(() => {
     const text = model.current
-    if (text && text.getValue() !== value) text.setValue(value)
+    if (!text) return
+    if (text.getValue() === value) {
+      emitted.current = []
+    } else if (!emitted.current.includes(value)) {
+      // A value from outside, such as an example. A value the editor itself reported is an
+      // older state of a fast edit, which the page is still catching up with: writing it back
+      // would undo what was typed since.
+      emitted.current = []
+      text.setValue(value)
+    }
   }, [value])
 
   useEffect(() => {

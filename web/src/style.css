@@ -81,8 +81,8 @@ button.primary { color: var(--accent); font-weight: 650; }
 .handle { background: var(--border); flex: 0 0 4px; }
 .handle[data-resize-handle-active], .handle:hover { background: var(--accent); }
 .statement { flex: none; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .875rem; }
-.statement summary { cursor: pointer; color: var(--muted); }
-.statement pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.statement { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.statement span { color: var(--muted); }
 /* The page's verdict, beside the infoview's title, and what the page adds to it below. */
 .verdict {
   display: inline-flex;
@@ -123,3 +123,28 @@ button.primary { color: var(--accent); font-weight: 650; }
 .infoview { display: block; flex: 1; width: 100%; min-height: 0; border: 0; background: var(--background); }
 /* A Unicode abbreviation, such as \to, while it is typed (src/abbreviations.ts). */
 .abbreviation { text-decoration: underline; }
+.pane-title select { font: inherit; font-weight: 650; max-width: none; }
+
+/* The examples: a dialog with a search box and the tests, grouped by file. */
+.examples { width: min(46rem, 92vw); height: min(40rem, 86vh); padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text); }
+.examples[open] { display: flex; flex-direction: column; }
+.examples::backdrop { background: rgb(0 0 0 / .35); }
+.examples header { display: flex; align-items: center; gap: .5rem; padding: .6rem .75rem; border-bottom: 1px solid var(--border); background: var(--panel); }
+.examples input { flex: 1; min-width: 0; padding: .35rem .5rem; font: inherit; }
+.examples .count { color: var(--muted); font-size: .8125rem; white-space: nowrap; }
+.examples-list { flex: 1; overflow: auto; padding: 0 .75rem .75rem; }
+.examples h3 { position: sticky; top: 0; margin: 0; padding: .6rem 0 .3rem; background: var(--background); color: var(--muted); font-size: .75rem; font-weight: 650; letter-spacing: .02em; }
+.examples ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .25rem; }
+.examples li button { display: flex; align-items: center; gap: .4rem; width: 100%; padding: .3rem .5rem; text-align: left; font-size: .8125rem; }
+.example-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { padding: 0 .4rem; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: .6875rem; }
+.tag.disprove { color: var(--warning); }
+.tag.prove { color: var(--success); }
+
+/* The counterexample of a disproof: the arguments Lean found. */
+.witness { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .9rem; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .8125rem; }
+.witness h3 { margin: 0; font-size: inherit; font-weight: 650; }
+.witness dl { display: contents; }
+.witness div { display: flex; gap: .35rem; }
+.witness dt { color: var(--muted); font-family: var(--mono, ui-monospace, monospace); }
+.witness dd { margin: 0; font-family: var(--mono, ui-monospace, monospace); }

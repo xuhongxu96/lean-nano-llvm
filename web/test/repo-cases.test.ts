@@ -5,8 +5,8 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { leanMessages, proofFile, theoremHeader } from '../src/proof.ts'
-import { repoCases } from './repo-cases.ts'
+import { definitionsHeader, leanMessages, proofFile, theoremHeader } from '../src/proof.ts'
+import { repoCases } from '../scripts/repo-cases.ts'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -36,11 +36,11 @@ test('the page\'s proof file certifies the repository\'s refinement tests', asyn
   try {
     await Promise.all(Array.from({ length: Math.min(availableParallelism(), 32) }, async () => {
       for (let index = next++; index < cases.length; index = next++) {
-        const { name, mode, ir, pair, script } = cases[index]
+        const { name, mode, input, text: left, pair, proof } = cases[index]
         const file = join(dir, `case${index}.lean`)
-        writeFileSync(file, proofFile(theoremHeader(ir, pair, mode), script))
+        writeFileSync(file, proofFile(input === 'ir' ? theoremHeader(left, pair, mode) : definitionsHeader(left, mode), proof))
         const messages = leanMessages((await lean(file)).split('\n'))
-        const certified = messages.some(({ text }) => /^LLVM_WEB_CERTIFIED( compiler)?$/.test(text)) && !messages.some(({ error }) => error)
+        const certified = messages.some(({ text }) => /^LLVM_WEB_CERTIFIED( compiler)? \{/.test(text)) && !messages.some(({ error }) => error)
         if (!certified) failed.push(`${name}: ${(messages.find(({ error }) => error)?.text ?? 'not certified').slice(0, 300)}`)
       }
     }))

@@ -70,6 +70,12 @@ const capabilities = {
 // Not a `file:` URI: for a file, Lean's worker would start Lake to set the file up.
 export const browserUri = 'untitled:Rewrite.lean'
 
+/**
+ * A browser gives Lean a small stack. After a proof overflowed it, the page starts Lean with
+ * `deep` set: Lean then continues deep recursion on other threads, which is slower.
+ */
+export const browserStack = { deep: false }
+
 /** Lean in this page. It needs cross-origin isolation, for the threads Lean starts. */
 export const connectBrowser: Connect = ({ onMessage, onClose, onLoading }) => {
   let worker: Worker | null = null
@@ -137,6 +143,7 @@ export const connectBrowser: Connect = ({ onMessage, onClose, onLoading }) => {
     started.postMessage({
       // manifest.json comes with the page. Its build folder may live elsewhere (see VITE_LEAN_WASM_BUILDS).
       type: 'start', assetRoot, buildRoot: buildRoot(assetRoot), packWorker: new URL(packWorker, document.baseURI).href,
+      deepStack: browserStack.deep,
     } satisfies WorkerRequest)
   })
   return { connection, cancel: stop }

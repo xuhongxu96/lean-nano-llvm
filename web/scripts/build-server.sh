@@ -104,7 +104,7 @@ note "Link lean.js and lean.wasm"
 # The worker starts several relocation threads (lean-worker.ts) besides Lean's own two.
 # -Wno-pthreads-mem-growth: with threads, growing memory makes JS views of it slower to use.
 # Only the worker's file loading touches memory from JS, and Lean needs memory to grow.
-exports=_main,_malloc,_memalign,_free,_lean_web_post,_lean_web_register_file,_lean_web_files_complete
+exports=_main,_malloc,_memalign,_free,_lean_web_post,_lean_web_register_file,_lean_web_files_complete,_lean_web_deep_stack
 emcc "$work/web-host.o" "$work/LeanWebServer.o" "$work/symbols.o" "$work/libcadical.a" \
   "$runtime/libleancpp.a" "$runtime/libInit.a" "$runtime/libStd.a" "$runtime/libLean.a" "$runtime/libleanrt.a" \
   "$stage/libuv/src/libuv/libuv.a" -lstdc++ -lm -lnodefs.js \

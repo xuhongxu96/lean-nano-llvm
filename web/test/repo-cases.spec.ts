@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { LinkCodec, type CorpusEntry } from '../src/share/codec.ts'
-import { repoCases } from './repo-cases.ts'
+import { toShared } from '../src/share/inputs.ts'
+import { repoCases } from '../scripts/repo-cases.ts'
 
 // Every refinement test of the repository that the page can state (see repo-cases.ts), checked by
 // Lean in the browser. Each case is opened as a share link, as a user would open it, and run.
@@ -18,8 +19,8 @@ test('proves and disproves the repository\'s tests in the browser runtime', asyn
   const verdict = pane.locator('.verdict').getByText(/^(Proved|Disproved|Unresolved|Input error|Select functions)$/)
   const report: { name: string; expected: string; verdict: string; seconds: number; notes: string }[] = []
 
-  for (const [index, { name, mode, ir, pair, script }] of cases.entries()) {
-    const hash = '#1' + codec.encode({ mode, ir, script, source: pair.source, target: pair.target })
+  for (const [index, { name, mode, input, text, pair, proof }] of cases.entries()) {
+    const hash = '#2' + codec.encode(toShared({ mode, input, text, proof, source: pair.source, target: pair.target }))
     if (index === 0) {
       // Live checks would start on their own; each case is run once, with Run.
       await page.addInitScript(() => localStorage.setItem('live', 'off'))
