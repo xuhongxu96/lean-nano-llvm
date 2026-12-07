@@ -64,7 +64,7 @@ for (const example of Object.values(examples)) {
 test('checks the worker warm-up files', () => {
   const imports = lean(warmup.imports)
   assert.equal(imports.status, 0, imports.output)
-  const proof = lean(warmup.proof)
+  const proof = lean(warmup.proof())
   assert.equal(proof.status, 0, proof.output)
   assert.match(proof.output, /^LLVM_WEB_CERTIFIED \{/m)
 })
@@ -202,6 +202,19 @@ test('certifies a bv_decide proof as trusting the compiler', () => {
     'theorem lemma1 (x y : BitVec 8) : x * (y + 1) = x * y + x := by bv_decide\n\nllvm_theorem := by\n  have _h := lemma1\n  llvm_refine')
   assert.equal(result.status, 0, result.output)
   assert.match(result.output, /^LLVM_WEB_CERTIFIED compiler \{/m)
+})
+
+test('shows the programs in a goal as terms, or in LLVM syntax when asked', () => {
+  const proof = tacticProof('trace_state\nllvm_refine')
+  const shown = (llvmSyntax: boolean) => {
+    const result = lean(proofFile(theoremHeader(examples.addZero.ir, pair, 'prove'), proof, llvmSyntax))
+    assert.ok(result.messages.some(({ text }) => certificate(text)), result.output)
+    return result.output
+  }
+  assert.match(shown(false), /AST\.Instruction\.intBinaryOp/)
+  assert.doesNotMatch(shown(false), /\[llvm-definition\|/)
+  assert.match(shown(true), /\[llvm-definition\|/)
+  assert.doesNotMatch(shown(true), /AST\.Instruction\.intBinaryOp/)
 })
 
 test('maps Lean message positions to script lines', () => {

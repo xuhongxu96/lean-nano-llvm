@@ -101,6 +101,18 @@ function App() {
   const [dark, setDark] = useState(false)
   // Check a moment after each edit, as an editor does.
   const [live, setLive] = useState(() => localStorage.getItem('live') !== 'off')
+  // Whether Lean shows the programs in its goals in LLVM syntax, or as the terms they are.
+  const [llvmSyntax, setLlvmSyntax] = useState(() => localStorage.getItem('llvmSyntax') !== 'off')
+  const syntaxChosen = useRef(llvmSyntax)
+  useEffect(() => {
+    localStorage.setItem('llvmSyntax', llvmSyntax ? 'on' : 'off')
+    if (syntaxChosen.current === llvmSyntax) return
+    syntaxChosen.current = llvmSyntax
+    // The choice is the module the file imports. A running Lean does not take up a changed
+    // import, so Lean starts again, and the page checks the file again.
+    lean.stop(new Error('Lean was restarted.'))
+    void runLatest.current()
+  }, [llvmSyntax])
   const [revision, setRevision] = useState(0)
   const revisionRef = useRef(0)
   const runs = useRef(0)
@@ -144,7 +156,7 @@ function App() {
     localStorage.setItem('checker', checker)
     // Load the browser's Lean before the first check, and warm it up. Native Lean starts with the
     // first check: the helper may not be running.
-    if (checker === 'browser') lean.check(warmup.proof).catch(() => {})
+    if (checker === 'browser') lean.check(warmup.proof(llvmSyntax)).catch(() => {})
   }, [lean, checker])
 
   /** Give Lean's server a file, and wait for its messages about it. */
@@ -255,7 +267,7 @@ function App() {
       } else {
         inspected = currentAnalysis
         if (!inspected) {
-          const output = await check(inspectModule(ir))
+          const output = await check(inspectModule(ir, llvmSyntax))
           const prefix = 'LLVM_WEB_FUNCTIONS '
           const listed = output.find(({ text, error }) => !error && text.startsWith(prefix))
           if (!listed) {
@@ -276,7 +288,7 @@ function App() {
         checkedHeader = theoremHeader(ir, selected, mode)
       }
       const checkedScript = script
-      const output = await check(proofFile(checkedHeader, checkedScript), { header: checkedHeader, script: checkedScript, definitions: checkedDefinitions })
+      const output = await check(proofFile(checkedHeader, checkedScript, llvmSyntax), { header: checkedHeader, script: checkedScript, definitions: checkedDefinitions })
       // The certificate is Lean's message at the `#llvm_web_certify` command, after the script.
       const line = certifyLine(checkedHeader, checkedScript) + 1
       const certificates = output.flatMap(({ text, pos }) => pos?.line === line ? certificate(text) ?? [] : [])
@@ -432,7 +444,7 @@ function App() {
     : mode ? [] : ['Choose Prove or Disprove, then run Lean.']
 
   function download() {
-    const url = URL.createObjectURL(new Blob([proofFile(header, script)], { type: 'text/plain;charset=utf-8' }))
+    const url = URL.createObjectURL(new Blob([proofFile(header, script, llvmSyntax)], { type: 'text/plain;charset=utf-8' }))
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download = 'Rewrite.lean'
@@ -571,7 +583,12 @@ function App() {
             </Panel>
             <PanelResizeHandle className="handle" />
             <Panel defaultSize={50} minSize={15}>
-              <Pane label="Lean Infoview" controls={verdict()}>
+              <Pane label="Lean Infoview" controls={<div className="pane-actions">
+                <label className="live" title="Show the programs in Lean's goals in LLVM syntax ([llvm-definition| … ]). Without it, Lean shows them as the terms they are.">
+                  <input type="checkbox" checked={llvmSyntax} onChange={(event) => setLlvmSyntax(event.target.checked)} />LLVM syntax
+                </label>
+                {verdict()}
+              </div>}>
                 {notes.length > 0 && <div className={`notes ${tone}`} aria-live="polite">
                   {notes.map((note, index) => <p key={index}>{note}</p>)}
                 </div>}

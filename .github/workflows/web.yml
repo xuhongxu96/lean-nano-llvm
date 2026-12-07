@@ -60,7 +60,7 @@ jobs:
           build: false
           test: false
       - name: Build the Lean side natively
-        run: lake build +LeanNanoLlvm.Refinement.Web
+        run: lake build +LeanNanoLlvm.Refinement.WebSyntax
       - uses: actions/setup-node@v7
         with:
           node-version: 24

@@ -117,7 +117,7 @@ def main():
     parser.add_argument("lean_commit")
     args = parser.parse_args()
     core = args.core_library
-    for required in (core / "Init.olean", args.project_library / "LeanNanoLlvm/Refinement/Web.olean",
+    for required in (core / "Init.olean", args.project_library / "LeanNanoLlvm/Refinement/WebSyntax.olean",
                      args.runtime / "lean.js", args.runtime / "lean.wasm"):
         if not required.is_file():
             parser.error(f"Missing build artifact: {required}")
