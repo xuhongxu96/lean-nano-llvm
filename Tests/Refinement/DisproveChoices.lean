@@ -39,7 +39,7 @@ example : ¬ ([llvm-definition|
 
 /-- Case `002c816abcfcbb47`: `fcmp` of a denormal under the default (`ieee`) denormal mode makes no
 choice (the input is never flushed), so the source is certified by execution. -/
-example : ¬ ([llvm-definition|
+theorem fcmp_denormal_makes_no_choice : ¬ ([llvm-definition|
       define i1 @f(float %x) {
       entry:
         %cmp1 = fcmp olt float %x, 0x3800000000000000
@@ -55,7 +55,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove [.float .float (.value (IEEEFloat.ofNatBits 3))]
 
 /-- A vector result (compared by `notRefinesB`, no quoting). -/
-example : ¬ ([llvm-definition|
+theorem vector_result : ¬ ([llvm-definition|
       define <2 x i8> @f(<2 x i8> %x) {
       entry:
         %y = add <2 x i8> %x, <i8 1, i8 1>
@@ -77,7 +77,7 @@ def globalModule : AST.TopLevel := [llvm|
 
 /-- On empty memory `@g` is unknown (a static error on both sides); in the module's memory it
 holds 5, which the target does not return. -/
-example : ¬ ([llvm-definition|
+theorem global_read_in_module_memory : ¬ ([llvm-definition|
     define i32 @f() {
     entry:
       %v = load i32, ptr @g, align 4
@@ -95,7 +95,7 @@ example : ¬ ([llvm-definition|
 /-- The source's `fsub` of a NaN chooses the result's payload and sign (`nanPropagate`), so its
 runs differ; every one returns a NaN, which poison does not refine. Certified with the oracle
 sequence a free variable (`Config.IsRefinedBy.not_of_oracleRun`). -/
-example : ¬ ([llvm-definition|
+theorem fsub_nan_choices_vs_poison : ¬ ([llvm-definition|
     define half @f(half %x) {
     entry:
       %a = fsub half 0.0, %x
@@ -134,7 +134,7 @@ def externalGlobalModule : AST.TopLevel :=
 
 /-- Case `02c5aaf97308945a`: an external global's initial contents are any; Alive2's counterexample
 fills `@G16` with 74 (`i16`, so the bytes `[74, 0]` repeated), where the two comparisons differ. -/
-example : ¬ ([llvm-definition|
+theorem external_global_any_contents : ¬ ([llvm-definition|
     define i1 @f(i16 %X) {
     entry:
       %P = getelementptr inbounds [10 x i16], ptr @G16, i32 0, i16 %X

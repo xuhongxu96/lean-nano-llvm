@@ -1,18 +1,12 @@
 import { useEffect, useRef, type MutableRefObject } from 'react'
 import * as monaco from 'monaco-editor/editor/editor.api.js'
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-// editor.api.js is only the core editor. Each feature it lacks is a separate import. The proof
-// pane shows what Lean's language server answers: hovers, completions, signatures, quick fixes,
-// the other uses of a name, and the colors of names.
-import 'monaco-editor/features/hover/register.js'
-import 'monaco-editor/features/suggest/register.js'
+// editor.api.js is only the core editor. These are Monaco's own features: the context menu, the
+// command palette (F1), find, moving and deleting by word, multiple cursors, folding, and what
+// shows the answers of Lean's language server (hovers, completions, go to definition, …).
+import 'monaco-editor/features/register.all.js'
 // The suggest feature's own import registers only inline completions, not the list of suggestions.
 import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js'
-import 'monaco-editor/features/parameterHints/register.js'
-import 'monaco-editor/features/codeAction/register.js'
-import 'monaco-editor/features/wordHighlighter/register.js'
-import 'monaco-editor/features/gotoSymbol/register.js'
-import 'monaco-editor/features/semanticTokens/register.js'
 // Likewise, this is the part that asks for the tokens of a whole document.
 import 'monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticTokens.js'
 import { replaceAbbreviations } from './abbreviations'
@@ -47,6 +41,22 @@ for (const [name, base, colors] of [
     ],
   })
 }
+
+/** Where the editors put their hovers and lists: an element of the page itself, above all else. */
+let widgets: HTMLElement | undefined
+function overflowWidgets() {
+  if (!widgets) {
+    widgets = document.createElement('div')
+    // Monaco's styles and theme colors apply to what is inside a `.monaco-editor`.
+    widgets.className = 'monaco-editor editor-widgets'
+    document.body.append(widgets)
+  }
+  return widgets
+}
+
+/** `text` as HTML with the editors' colors, for showing code outside an editor. */
+export const colorize = (text: string, language: 'ir' | 'lean') =>
+  monaco.editor.colorize(text, language === 'ir' ? LLVM_IR : 'lean', { tabSize: 2 })
 
 export function setEditorTheme(dark: boolean) {
   monaco.editor.setTheme(dark ? 'lean-dark' : 'lean-light')
@@ -326,7 +336,11 @@ monaco.languages.registerDocumentSemanticTokensProvider('lean', {
   onDidChange: refreshTokens.event,
   async provideDocumentSemanticTokens(model) {
     const lean = ask(model)
-    const tokens = await lean?.request<{ data: number[] }>('textDocument/semanticTokens/full', {})
+    // Only the editor's part of the file is asked for. Lean answers once it has checked up to
+    // the end of what is asked, so the definitions get their colors before the proof is done.
+    const start = lean?.server.toFile({ line: 1, column: 1 })
+    const end = lean?.server.toFile({ line: model.getLineCount() + 1, column: 1 })
+    const tokens = start && end && await lean?.request<{ data: number[] }>('textDocument/semanticTokens/range', { range: { start, end } })
     if (!lean || !tokens) return null
     // Tokens are five numbers each: line and start (relative to the token before), length, type
     // and modifiers. Move the ones inside the editor's part to its positions.
@@ -373,6 +387,9 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
       model: text, ariaLabel: label, automaticLayout: true, minimap: { enabled: false },
       fontSize: 14, scrollBeyondLastLine: false, tabSize: 2, padding: { top: 8 },
       'semanticHighlighting.enabled': true, lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
+      // Hovers and lists may leave the editor, and are above the rest of the page: the pane
+      // would cut them off, and the bars above it would cover them.
+      fixedOverflowWidgets: true, overflowWidgetsDomNode: overflowWidgets(),
       // Monaco's own word list would hide Lean's completions among the words of the text.
       wordBasedSuggestions: 'off',
       // The file's line numbers, which Lean's messages and the infoview name.

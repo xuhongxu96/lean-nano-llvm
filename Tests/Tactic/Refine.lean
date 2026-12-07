@@ -92,7 +92,7 @@ example (w : Nat) (ids : List AllocId) (cX cY : Semantics.Config) (x : BitVec w)
 
 /-! ### `llvm_refine` and `llvm_refine?` on top-level definitions -/
 
-example (w : Nat) :
+theorem refine_add_zero (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x) {
       entry:
@@ -108,8 +108,11 @@ example (w : Nat) :
   llvm_refine
 
 -- `llvm_refine?` closes cleanly with 0 warnings (info suggestion dropped for quiet builds).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example (w : Nat) :
+theorem refine_suggest (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x, i$(w) %y) {
       entry:
@@ -162,7 +165,7 @@ example (x y : BitVec 8) : (x.slt y && y.slt x) = false := by
   llvm_bool_cases
 
 /-- Non-contradictory `Config.IsRefinedBy` goal is left open by `llvm_refine`. -/
-example :
+theorem refine_leaves_goal_open :
     [llvm-definition|
       define i32 @f() {
       entry:
@@ -180,8 +183,11 @@ example :
   exact Config.IsRefinedBy.refl _ _
 
 -- `llvm_refine?` when `llvm_bv` closes everything (`used.isEmpty` -> suggests `llvm_bv`).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example (w : Nat) :
+theorem refine_suggests_bv (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x) {
       entry:
@@ -196,8 +202,11 @@ example (w : Nat) :
   llvm_refine?
 
 -- `llvm_refine?` with an open leaf (`nOpen > 0` -> suggests `· sorry`), then closed manually.
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example :
+theorem refine_suggests_open_leaf :
     [llvm-definition|
       define i32 @f() {
       entry:
@@ -215,8 +224,11 @@ example :
   exact Config.IsRefinedBy.refl _ _
 
 -- `llvm_refine??` full script expansion (closing branch + poison splits).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example (w : Nat) :
+theorem refine_full_script (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i1 %c, i$(w) %a, i$(w) %b) {
       entry:
@@ -239,8 +251,11 @@ example (w : Nat) :
   llvm_refine??
 
 -- `llvm_refine??` with an open leaf (`nOpen > 0`).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example :
+theorem refine_full_script_open_leaf :
     [llvm-definition|
       define i32 @f() {
       entry:

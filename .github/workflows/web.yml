@@ -81,8 +81,14 @@ jobs:
       NANO_WASM_JOBS: 4
     outputs:
       version: ${{ steps.build.outputs.version }}
+      playwright: ${{ steps.playwright.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+
+      # The test jobs run in Playwright's image of the very version the page's tests use.
+      - name: Find the Playwright version
+        id: playwright
+        run: echo "version=$(jq -r '.packages["node_modules/@playwright/test"].version' web/package-lock.json)" >> "$GITHUB_OUTPUT"
 
       # The runner's preinstalled SDKs take space the build needs. Deleting them takes minutes,
       # so it runs in the background while the next steps restore caches.
@@ -174,11 +180,16 @@ jobs:
       matrix:
         browser: [chromium, firefox]
     name: page (${{ matrix.browser }})
+    # Playwright's image has the browsers and their system libraries. Installing them on the
+    # runner took minutes of downloads on some machines.
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.wasm.outputs.playwright }}-noble
+      options: --ipc=host --init
+    env:
+      HOME: /root  # Firefox does not start as root with another user's home directory.
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/browser-tests
-        with:
-          browser: ${{ matrix.browser }}
       - name: Run the browser tests, with real Lean
         working-directory: web
         env:
@@ -206,11 +217,14 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     name: cases (${{ matrix.part }} of 4)
+    container:
+      image: mcr.microsoft.com/playwright:v${{ needs.wasm.outputs.playwright }}-noble
+      options: --ipc=host --init
+    env:
+      HOME: /root
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/browser-tests
-        with:
-          browser: chromium
       - name: Check the repository's tests in the browser
         working-directory: web
         env:

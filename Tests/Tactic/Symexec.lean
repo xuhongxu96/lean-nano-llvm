@@ -26,7 +26,7 @@ example : True := by
 
 /-- 0-argument definition: introduces `initMem`, `ext`, `hwfMem`, `hmono`, `hids`, `hptrw`
 and leaves a `Config.IsRefinedBy` goal. -/
-example :
+theorem intro_no_arguments :
     [llvm-definition|
       define i32 @f() {
       entry:
@@ -46,7 +46,7 @@ example :
   exact Config.IsRefinedBy.refl _ _
 
 /-- Multi-argument parameterized-width definition: introduces `arg0`, `arg1` with `PoisonOr` types. -/
-example (w : Nat) :
+theorem intro_two_arguments (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %a, i$(w) %b) {
       entry:
@@ -73,7 +73,7 @@ private def idDef (w : Nat) : AST.Definition := [llvm-definition|
   }
 ]
 
-example (w : Nat) : idDef w ⊒ idDef w := by
+theorem intro_named_definition (w : Nat) : idDef w ⊒ idDef w := by
   llvm_intro
   have _ : PoisonOr (BitVec w) := arg0
   exact Config.IsRefinedBy.refl _ _
@@ -98,7 +98,7 @@ example :
 private def emptyEnv : RefinementEnv :=
   RefinementEnv.ofTopLevel ⟨[]⟩ .alive2
 
-example :
+theorem intro_explicit_env :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -116,7 +116,7 @@ example :
 /-! ### `llvm_symexec` -/
 
 /-- Source `unreachable` short-circuits immediately and closes the goal. -/
-example (w : Nat) :
+theorem source_unreachable (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x) {
       entry:
@@ -132,7 +132,7 @@ example (w : Nat) :
   llvm_symexec
 
 /-- Source `sdiv` by 0 is immediate UB and closes the goal. -/
-example :
+theorem source_sdiv_by_zero :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -149,7 +149,7 @@ example :
   llvm_symexec
 
 /-- Source `condBr poison` is immediate UB and closes the goal. -/
-example :
+theorem source_branch_on_poison :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -169,7 +169,7 @@ example :
   llvm_symexec
 
 /-- Straight-line arithmetic reduces `Config.IsRefinedBy` to `RegisterValue.IsRefinedBy .id`. -/
-example (w : Nat) :
+theorem straight_line_arithmetic (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x) {
       entry:
@@ -189,7 +189,7 @@ example (w : Nat) :
 
 /-- Symbolic `condBr` + `phi` splits on `arg0` and leaves `RegisterValue.IsRefinedBy` leaves
 with `h_br` in context. -/
-example (w : Nat) :
+theorem branch_and_phi (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i1 %c, i$(w) %a, i$(w) %b) {
       entry:
@@ -219,7 +219,7 @@ example (w : Nat) :
     exact RegisterValue.IsRefinedBy.refl _
 
 /-- `llvm_symexec` stops cleanly on `alloca` without failing, leaving a `Config.IsRefinedBy` goal. -/
-example :
+theorem stops_at_alloca :
     [llvm-definition|
       define i32 @f() {
       entry:

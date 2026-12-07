@@ -16,7 +16,7 @@ open scoped LeanNanoLlvm.AST.Syntax
 /-! ### Automatic witness search (`llvm_disprove`) -/
 
 /-- Straight-line arithmetic mismatch. -/
-example : ¬ ([llvm-definition|
+theorem arithmetic_mismatch : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         %y = add i8 %x, 1
@@ -32,7 +32,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove
 
 /-- Adding an unjustified `nsw` flag is refuted automatically. -/
-example : ¬ ([llvm-definition|
+theorem unjustified_nsw : ¬ ([llvm-definition|
       define i8 @f(i8 %x, i8 %y) {
       entry:
         %r = add i8 %x, %y
@@ -48,7 +48,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove
 
 /-- Target UB (`sdiv` by 0) cannot refine a well-defined source. -/
-example : ¬ ([llvm-definition|
+theorem target_sdiv_by_zero : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         ret i8 0
@@ -63,7 +63,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove
 
 /-- Source with `alloca` is refuted across all valid placements (`RelocRun`). -/
-example : ¬ ([llvm-definition|
+theorem source_alloca : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %a = alloca i8, align 1
@@ -82,7 +82,7 @@ example : ¬ ([llvm-definition|
 /-! ### Explicit witnesses and options (`module`, `globals`, `calls`) -/
 
 /-- Explicit scalar witness. -/
-example : ¬ ([llvm-definition|
+theorem explicit_scalar_witness : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         %y = add i8 %x, %x
@@ -101,7 +101,7 @@ private def constMod : AST.TopLevel := [llvm|
   @c = constant i8 9, align 1
 ]
 
-example : ¬ ([llvm-definition|
+theorem witness_module_constant_global : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %v = load i8, ptr @c, align 1
@@ -119,7 +119,7 @@ example : ¬ ([llvm-definition|
 private def extGlobalMod : AST.TopLevel :=
   ⟨[.global { name := .name "g", ty := .int 8, isConstant := false }]⟩
 
-example : ¬ ([llvm-definition|
+theorem witness_globals_contents : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %v = load i8, ptr @g, align 1
@@ -137,7 +137,7 @@ example : ¬ ([llvm-definition|
 private def extEnv : RefinementEnv :=
   RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare i8 @ext()]]⟩ .alive2
 
-example : ¬ ([llvm-definition|
+theorem witness_calls_result : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %r = call i8 @ext()
@@ -155,8 +155,11 @@ example : ¬ ([llvm-definition|
 /-! ### `llvm_disprove?` -/
 
 -- `llvm_disprove?` closes cleanly with 0 warnings (info suggestion dropped for quiet builds).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example : ¬ ([llvm-definition|
+theorem suggest_witness : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         ret i8 %x
@@ -208,7 +211,7 @@ example : True := by
 /-! ### Additional branch coverage for `Disprove.lean` -/
 
 /-- `(globalAddrs := ...)` witness placing a global at null. -/
-example : ¬ ([llvm-definition|
+theorem witness_global_at_null : ¬ ([llvm-definition|
       define i1 @f() {
       entry:
         %c = icmp eq ptr @w, null
@@ -223,7 +226,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [] (globalAddrs := [("w", Pointer.null AST.DataLayout.default64LE 0)])
 
 /-- `(hints := [...])` option for target choice ordering. -/
-example : ¬ ([llvm-definition|
+theorem option_hints : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         ret i8 %x
@@ -237,7 +240,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 8 (.value 1#8)] (hints := [0, 1])
 
 /-- `(heartbeats := ...)` and `(timeout := ...)` search configuration options. -/
-example : ¬ ([llvm-definition|
+theorem option_heartbeats_and_timeout : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         ret i8 %x
@@ -251,8 +254,11 @@ example : ¬ ([llvm-definition|
   llvm_disprove (heartbeats := 400000) (timeout := 5000)
 
 -- `llvm_disprove?` formatting: `.bv w .poison` and `.anonymous` arg `%0`.
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
-example : ¬ ([llvm-definition|
+theorem suggest_poison_and_unnamed_argument : ¬ ([llvm-definition|
       define i8 @f(i8 %0) {
       entry:
         ret i8 0
@@ -266,7 +272,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove?
 
 /-- Explicit float value and float poison witnesses. -/
-example : ¬ ([llvm-definition|
+theorem witness_float_value : ¬ ([llvm-definition|
       define float @f(float %x) {
       entry:
         ret float %x
@@ -279,7 +285,7 @@ example : ¬ ([llvm-definition|
     ]) := by
   llvm_disprove [.float .float (.value ⟨0x3f800000#32⟩)]
 
-example : ¬ ([llvm-definition|
+theorem witness_float_poison : ¬ ([llvm-definition|
       define float @f(float %x) {
       entry:
         ret float 0.0
@@ -329,7 +335,7 @@ example : True := by
   trivial
 
 /-- Nondeterministic `freeze poison` on source exercises `Config.Avoids` / `stepAvoids` in `Symexec.lean`. -/
-example : ¬ ([llvm-definition|
+theorem source_freeze_poison : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %x = freeze i8 poison
@@ -345,7 +351,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Nondeterministic `freeze` + `condBr` on source exercises `stepAvoids` `trySplitBranchValue`. -/
-example : ¬ ([llvm-definition|
+theorem source_freeze_then_branch : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %c = freeze i1 poison
@@ -364,7 +370,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Nondeterministic `freeze` + `ptrtoint` on source exercises `stepAvoids` `stepByExec "avoid"`. -/
-example : ¬ ([llvm-definition|
+theorem source_freeze_then_ptrtoint : ¬ ([llvm-definition|
       define i8 @f(ptr %p) {
       entry:
         %x = freeze i8 poison
@@ -420,7 +426,7 @@ theorem exposedMem_wf : exposedMem.WellFormed := by
 
 /-- The source's `inbounds` narrows the wildcard pointer to the object; the target's pointer is
 not narrowed, so it does not refine. -/
-example : ¬ ([llvm-definition|
+theorem inbounds_narrows_source_pointer : ¬ ([llvm-definition|
       define ptr @f(ptr %p) {
       entry:
         %a = getelementptr inbounds i8, ptr %p, i64 8

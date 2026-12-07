@@ -59,7 +59,7 @@ example : (1 : Nat) = 1 := by
   rfl
 
 /-- `trySplitSwitch` with an empty case list (`cases.isEmpty`) still steps cleanly. -/
-example :
+theorem switch_empty_cases :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -81,7 +81,7 @@ example :
 
 /-- `trySubstClosedEqs`: a `switch` branch (`h_sw : arg0 = 0#8`) followed by `ptrtoint`
 substitutes `arg0` in the `stepLastResort` path. -/
-example :
+theorem switch_then_ptrtoint :
     [llvm-definition|
       define i8 @f(i8 %x, ptr %p) {
       entry:
@@ -117,7 +117,7 @@ example : True := by
   trivial
 
 /-- `trySplitSwitch` with duplicate case values hits the `already` skip branch. -/
-example :
+theorem switch_duplicate_cases :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -142,7 +142,7 @@ example :
   all_goals exact RegisterValue.IsRefinedBy.refl _
 
 /-- `trySplitStoredBit1` / `trySplitOneBoolBv`: `alloca i1` + `store` + `load` + `br i1`. -/
-example :
+theorem stored_bit_branch :
     [llvm-definition|
       define i8 @f(i1 %c) {
       entry:
@@ -174,7 +174,7 @@ example :
 
 /-- `trySplitOneBoolBv`: `freeze` on a `select` of a `BitVec 1` local (after `PoisonOr` is
 already split) triggers `trySplitOneBoolBv`. -/
-example :
+theorem freeze_select_of_bit :
     [llvm-definition|
       define i8 @f(i1 %c) {
       entry:

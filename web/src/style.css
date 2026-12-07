@@ -80,7 +80,7 @@ button.primary { color: var(--accent); font-weight: 650; }
 .editor { flex: 1; min-height: 0; min-width: 0; }
 .handle { background: var(--border); flex: 0 0 4px; }
 .handle[data-resize-handle-active], .handle:hover { background: var(--accent); }
-.statement { flex: none; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .875rem; }
+.statement { flex: none; box-sizing: border-box; height: 2.1rem; line-height: 1.3rem; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .875rem; }
 .statement { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .statement span { color: var(--muted); }
 /* The page's verdict, beside the infoview's title, and what the page adds to it below. */
@@ -126,13 +126,20 @@ button.primary { color: var(--accent); font-weight: 650; }
 .pane-title select { font: inherit; font-weight: 650; max-width: none; }
 
 /* The examples: a dialog with a search box and the tests, grouped by file. */
-.examples { width: min(46rem, 92vw); height: min(40rem, 86vh); padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text); }
+.examples { width: min(60rem, 94vw); height: min(40rem, 86vh); padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text); }
 .examples[open] { display: flex; flex-direction: column; }
 .examples::backdrop { background: rgb(0 0 0 / .35); }
 .examples header { display: flex; align-items: center; gap: .5rem; padding: .6rem .75rem; border-bottom: 1px solid var(--border); background: var(--panel); }
 .examples input { flex: 1; min-width: 0; padding: .35rem .5rem; font: inherit; }
 .examples .count { color: var(--muted); font-size: .8125rem; white-space: nowrap; }
-.examples-list { flex: 1; overflow: auto; padding: 0 .75rem .75rem; }
+.examples-body { flex: 1; min-height: 0; display: flex; }
+/* The table of contents: the test files, each a jump to its examples. */
+.examples-contents { flex: none; width: 15rem; overflow: auto; padding: .4rem; border-right: 1px solid var(--border); background: var(--panel); }
+.examples-contents button { display: flex; align-items: center; gap: .4rem; width: 100%; padding: .25rem .5rem; border: 0; border-radius: 4px; background: none; color: inherit; text-align: left; font-size: .8125rem; cursor: pointer; }
+.examples-contents button:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.examples-contents button[aria-current] { background: color-mix(in srgb, var(--text) 14%, transparent); font-weight: 600; }
+@media (max-width: 800px) { .examples-contents { display: none; } }
+.examples-list { position: relative; flex: 1; min-width: 0; overflow: auto; padding: 0 .75rem .75rem; }
 .examples h3 { position: sticky; top: 0; margin: 0; padding: .6rem 0 .3rem; background: var(--background); color: var(--muted); font-size: .75rem; font-weight: 650; letter-spacing: .02em; }
 .examples ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .25rem; }
 .examples li button { display: flex; align-items: center; gap: .4rem; width: 100%; padding: .3rem .5rem; text-align: left; font-size: .8125rem; }
@@ -140,6 +147,31 @@ button.primary { color: var(--accent); font-weight: 650; }
 .tag { padding: 0 .4rem; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: .6875rem; }
 .tag.disprove { color: var(--warning); }
 .tag.prove { color: var(--success); }
+
+/* The editors' hovers and lists (src/editor.tsx), above everything else in the page. */
+.editor-widgets { position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 1000; }
+
+/* The tip of an example: its two sides and its proof. It does not take the pointer. */
+.example-preview {
+  position: fixed; z-index: 1; display: flex; flex-direction: column; gap: .5rem; box-sizing: border-box;
+  width: max-content; max-width: min(52rem, calc(100vw - 16px)); padding: .65rem .75rem; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text);
+  box-shadow: 0 8px 28px rgb(0 0 0 / .22); pointer-events: none; animation: preview-in .12s ease-out;
+}
+@keyframes preview-in { from { opacity: 0; transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { .example-preview { animation: none; } }
+.preview-head { flex: none; display: flex; align-items: baseline; gap: .5rem; font-size: .8125rem; }
+.preview-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-file { flex: 1; color: var(--muted); white-space: nowrap; }
+.preview-pair { flex: 0 1 auto; min-height: 3rem; display: flex; align-items: stretch; gap: .5rem; overflow: hidden; }
+.preview-relation { align-self: center; color: var(--muted); font-size: 1.1rem; }
+.example-preview figure { flex: 1 1 0; min-width: 0; margin: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.example-preview figure.preview-rest, .example-preview figure.preview-proof { flex: none; max-height: 7.5rem; }
+.example-preview figcaption { flex: none; display: flex; gap: .4rem; padding: .2rem .5rem; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .6875rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.example-preview figcaption code { font-weight: 400; letter-spacing: 0; text-transform: none; }
+/* Long code is cut off, and fades out where it is. */
+.example-preview pre { flex: 1; min-height: 0; margin: 0; padding: .4rem .5rem; overflow: hidden; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; max-height: 22rem;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2rem), transparent), linear-gradient(to right, #000 calc(100% - 1.2rem), transparent); mask-composite: intersect; }
 
 /* The counterexample of a disproof: the arguments Lean found. */
 .witness { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .9rem; padding: .4rem .75rem; border-bottom: 1px solid var(--border); font-size: .8125rem; }

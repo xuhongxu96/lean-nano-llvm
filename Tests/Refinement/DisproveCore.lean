@@ -103,7 +103,7 @@ example : True := by
     ]) := by llvm_disprove (heartbeats := 1)
   trivial
 
-example : ¬ ([llvm-definition|
+theorem mul_operands_changed : ¬ ([llvm-definition|
       define i32 @f(i32 %x, i32 %y, i32 %z) {
       entry:
         %a = mul i32 %x, %y
@@ -125,7 +125,7 @@ certified ("could not close refutation goal"). The target's behaviour is now cer
 running the executable interpreter in the kernel (`runSteps_sound`), and the source side has
 lemmas for intrinsic calls, `extractvalue`, `fcmp` and `ret void`. Pair `0076a63f65e69b99`
 (InstCombine, an `assume` on the exit count; `%n = 3` makes the target's `assume` false). -/
-example : ¬ ([llvm-definition|
+theorem loop_assume_on_exit_count : ¬ ([llvm-definition|
       define void @f(i32 %n) {
       entry:
         br label %loop
@@ -160,7 +160,7 @@ example : ¬ ([llvm-definition|
 
 /-- T3, source side: an intrinsic call (`llvm.umax`) on the source, a different result on the
 target. -/
-example : ¬ ([llvm-definition|
+theorem source_intrinsic_umax : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
       entry:
         %m = call i8 @llvm.umax.i8(i8 %x, i8 10)
@@ -177,7 +177,7 @@ example : ¬ ([llvm-definition|
 /-- Parameter attributes in `llvm_refine`: `noundef` and `range` on parameters are evaluated at
 function entry (`applySingleAttrPure_*` in the symbolic executor's simp set). These pairs, which
 Alive2 proves, used to leave `applySingleAttrPure` unreduced. -/
-example : [llvm-definition|
+theorem param_noundef_add_zero : [llvm-definition|
       define i8 @f(i8 noundef %x) {
       entry:
         %r = add i8 %x, 0
@@ -190,7 +190,7 @@ example : [llvm-definition|
       }
     ] := by llvm_refine
 
-example : [llvm-definition|
+theorem param_range_icmp_true : [llvm-definition|
       define i1 @f(i8 range(0, 10) %x) {
       entry:
         %c = icmp ult i8 %x, 10
@@ -203,7 +203,7 @@ example : [llvm-definition|
       }
     ] := by llvm_refine
 
-example : [llvm-definition|
+theorem param_noundef_range_select : [llvm-definition|
       define i8 @f(i8 noundef range(0, 10) %x) {
       entry:
         %c = icmp ult i8 %x, 10
@@ -223,7 +223,7 @@ takes no choice is its only step (`Step.det_of_exec`: the relational semantics i
 interpreter's on choice-free steps), so a kernel-checked run (`DetRun`) stands for all of the
 source's behaviours, whatever its instructions: here `fcmp` on a converted float, `fsub` on
 `half`, and a loop through an intrinsic call, none of which the deterministic-step lemmas cover. -/
-example : ¬ ([llvm-definition|
+theorem source_fcmp_of_converted_float : ¬ ([llvm-definition|
       define i1 @f(i32 %x) {
       entry:
         %y = sitofp i32 %x to float
@@ -237,7 +237,7 @@ example : ¬ ([llvm-definition|
       }
     ]) := by llvm_disprove [.bv 32 (.value 5#32)]
 
-example : ¬ ([llvm-definition|
+theorem source_fsub_half : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %y = fsub half %x, 1.0
@@ -250,7 +250,7 @@ example : ¬ ([llvm-definition|
       }
     ]) := by llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x4200))]
 
-example : ¬ ([llvm-definition|
+theorem source_loop_then_umax : ¬ ([llvm-definition|
       define i32 @f(i32 %n) {
       entry:
         br label %loop

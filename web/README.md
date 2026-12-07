@@ -33,6 +33,8 @@ define i32 @tgt(i32 %x) {
 
 **Examples** opens the repository's own tests, about 400 of them.
 Search by name, by instruction, or by `prove`, `disprove` or `definitions`.
+The list on the left has the test files. Select one to jump to its examples.
+Point at an example to preview it: its source, its target and its proof.
 Lean certifies every one of them in the page.
 
 ### Choosing functions
@@ -190,8 +192,12 @@ The page talks to Lean's own language server, the one editors use.
 - **Completion.** Lean completes names as you type. For example, type `exact Nat.add_` .
 - **Quick fixes.** A light bulb offers Lean's code actions, such as "Try this".
 - **Colors.** Lean colors the names in the script by what they are.
-- **Go to definition.** Press F12, or Ctrl+click, on a name the file defines, such as a lemma or `src`.
+- **Go to definition.** Press F12, Ctrl+click, or right-click and choose **Go to Definition**,
+  on a name the file defines, such as a lemma or `src`.
   It also jumps between the two panes. The library's own sources are not in the page.
+- **Editor commands.** The editors have Monaco's own menu and keys, as in VS Code.
+  For example: right-click for the menu, F1 for all commands, Ctrl+F to find,
+  and Ctrl+Left (Option+Left on a Mac) to move by a word.
 - **Unicode.** Type an abbreviation as in VS Code. For example, `\to` gives `→`, and `\<>` gives `⟨⟩`.
 
 The label beside the infoview's title is the page's verdict: **Proved**, **Disproved**, or **Unresolved**.
@@ -338,6 +344,9 @@ For example, CaDiCaL is compiled without the build time it would otherwise embed
 2. **wasm**: the browser build. It passes the build on to the next jobs as an artifact.
 3. **page**: the page's tests with real Lean. Two jobs side by side: Chromium and Firefox.
 4. **cases**: the examples, checked in Chromium. Four jobs side by side, each with a quarter of them.
+   The **page** and **cases** jobs run in Playwright's container image, `mcr.microsoft.com/playwright`.
+   It has the browsers and their system libraries, so the jobs install neither.
+   The image's version is the one of `@playwright/test` in `package-lock.json`.
 5. **deploy**: the Lean build and Pages, after all of these pass, on `main` only.
 
 Each browser job runs on a machine of its own.
@@ -347,8 +356,7 @@ The jobs cache:
 
 - the builder image, by its Dockerfile (`build-wasm.sh --image` names it);
 - Lean's WASM toolchain and runtime, by the Lean version and the build scripts;
-- this project's 32-bit build, by its Lean code;
-- each test browser.
+- this project's 32-bit build, by its Lean code.
 
 The steps that the browser jobs share are in `.github/actions/browser-tests/action.yml`.
 
@@ -510,6 +518,9 @@ How a test becomes an example:
 |---|---|
 | `ll_refines% "<module>"`, or two fixed `[llvm-definition| … ]` | The **LLVM IR** pane |
 | Any other `A ⊒ B` or `A ⊒⟨env⟩ B`, with parameters and a hypothesis | The **Definitions** pane: `src`, `tgt`, `env`, `pre` |
+
+Each test needs a name, because the list shows it by its name.
+So write `theorem add_zero : …`, not `example : …`. The build fails on a test without a name.
 
 What the test uses from the test files comes with it:
 definitions go with the input, and lemmas go above the proof.
