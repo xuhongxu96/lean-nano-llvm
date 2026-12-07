@@ -138,6 +138,35 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   await expect(page.locator('.suggest-widget').getByText('add_comm', { exact: false }).first()).toBeVisible({ timeout: 60_000 })
 })
 
+test('states the theorem when the mode is chosen after Lean has loaded', async ({ page }) => {
+  test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
+  test.setTimeout(400_000)
+  await page.goto('./')
+  // The page loads Lean before a mode is chosen. Lean then has the file before the check asks.
+  await expect(page.getByRole('progressbar', { name: 'Loading Lean' })).toBeHidden({ timeout: 300_000 })
+  await page.waitForTimeout(3000)
+  await page.getByLabel('Proof mode').selectOption('prove')
+  await expect(page.getByRole('region', { name: 'Lean Infoview' }).locator('.verdict').getByText('Proved')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('region', { name: 'Lean Proof', exact: true }).locator('.statement')).toHaveText('theorem @src ⊒ @tgt')
+})
+
+test('restarts Lean from the infoview and checks again, as often as asked', async ({ page }) => {
+  test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
+  test.setTimeout(400_000)
+  await page.goto('./')
+  await page.getByLabel('Proof mode').selectOption('prove')
+  const proved = page.getByRole('region', { name: 'Lean Infoview' }).locator('.verdict').getByText('Proved')
+  await expect(proved).toBeVisible({ timeout: 300_000 })
+  const infoview = page.frameLocator('iframe.infoview')
+  // Twice: after the first restart the infoview must show the file again, with its button.
+  for (let time = 0; time < 2; time++) {
+    await infoview.getByRole('button', { name: 'Restart File' }).click()
+    await expect(proved).toBeHidden()
+    await expect(proved).toBeVisible({ timeout: 120_000 })
+    await expect(infoview.getByText('Lean is not running.')).toBeHidden()
+  }
+})
+
 test('proves with bv_decide in the browser runtime', async ({ page }) => {
   test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
   test.setTimeout(650_000)

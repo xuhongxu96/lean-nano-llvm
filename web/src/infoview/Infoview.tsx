@@ -18,6 +18,8 @@ interface InfoviewProps {
   onEdit: (edits: FileEdit[]) => void
   /** Show a place of the proof file: a message's location, for example. */
   onReveal: (range: Range) => void
+  /** The infoview's **Restart File**: start Lean again and check the file again. */
+  onRestart: () => void
 }
 
 const stored = (key: string) => `infoview:${key}`
@@ -27,11 +29,11 @@ const stored = (key: string) => `infoview:${key}`
  * their types and documentation when pointed at. It runs in a frame (see frame.ts); this
  * component is the editor it talks to.
  */
-export function Infoview({ client, position, dark, onEdit, onReveal }: InfoviewProps) {
+export function Infoview({ client, position, dark, onEdit, onReveal, onRestart }: InfoviewProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const ready = useRef(false)
-  const current = useRef({ position, dark, onEdit, onReveal })
-  current.current = { position, dark, onEdit, onReveal }
+  const current = useRef({ position, dark, onEdit, onReveal, onRestart })
+  current.current = { position, dark, onEdit, onReveal, onRestart }
   const post = (message: PageMessage) => frame.current?.contentWindow?.postMessage(message, location.origin)
   const api = (method: string, ...args: unknown[]) => { if (ready.current) post({ kind: 'api', method, args }) }
   const location_ = (at: Position | undefined) => at && client.uri
@@ -77,7 +79,7 @@ export function Infoview({ client, position, dark, onEdit, onReveal }: InfoviewP
       },
       applyEdit: (edit: unknown) => current.current.onEdit(fileEdits(edit)),
       showDocument: (show: { selection?: Range }) => { if (show.selection) current.current.onReveal(show.selection) },
-      restartFile: () => client.stop(new Error('Lean was restarted.')),
+      restartFile: () => current.current.onRestart(),
       createRpcSession: async (uri: string) => {
         const { sessionId } = await client.request('$/lean/rpc/connect', { uri }) as { sessionId: string }
         sessions.set(sessionId, setInterval(() => client.notify('$/lean/rpc/keepAlive', { uri, sessionId }), 10_000))
@@ -121,6 +123,8 @@ export function Infoview({ client, position, dark, onEdit, onReveal }: InfoviewP
       notification: (method, params) => { if (server.has(method)) api('gotServerNotification', method, params) },
       sent: (method, params) => { if (sent.has(method)) api('sentClientNotification', method, params) },
       start: (initialized) => {
+        // The infoview keeps showing the last stop ("Lean is not running") until it is taken back.
+        api('serverStopped', undefined)
         api('serverRestarted', initialized)
         api('changedCursorLocation', location_(current.current.position))
       },
