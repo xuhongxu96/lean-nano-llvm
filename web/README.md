@@ -402,6 +402,7 @@ Step by step:
 4. Check that a browser on `github.io` may download it (CORS).
 5. Build the page again, now with `VITE_LEAN_WASM_BUILDS` set.
 6. Remove the build folder from `web/dist/`, and deploy the rest to Pages.
+7. Delete the older build folders from the bucket.
 
 The bucket is shared with other sites.
 So this project keeps to its own folder:
@@ -416,13 +417,13 @@ lean-nano-llvm/
       ...
 ```
 
-A build folder never changes after upload, and old ones stay.
-So pages that are still open keep working.
-To free space, delete old folders by hand:
+A build folder never changes after upload.
+CI deletes the older folders only after Pages serves the new page.
+So the live page always finds its build.
 
-```sh
-hf buckets rm xuhongxu96/webasm/lean-nano-llvm/lean-wasm/<old hash> --recursive
-```
+- It deletes only folders under `lean-nano-llvm/lean-wasm/` that are named like a build hash.
+- It deletes nothing if the new build is missing from the bucket.
+- A page that was opened before the deploy, and has not loaded Lean yet, needs a reload.
 
 The setting `VITE_LEAN_WASM_BUILDS` tells the page where the build folders are.
 Without it, the page loads them from `./lean-wasm/`, next to `manifest.json`.

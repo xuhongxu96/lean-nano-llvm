@@ -57,6 +57,8 @@ jobs:
       HF_BUCKET: xuhongxu96/webasm
       HF_BUCKET_PREFIX: lean-nano-llvm/lean-wasm
       LEAN_WASM_BUILDS: https://huggingface.co/buckets/xuhongxu96/webasm/resolve/lean-nano-llvm/lean-wasm/
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v5
 
@@ -105,11 +107,14 @@ jobs:
             wasm-project-${{ hashFiles('lean-toolchain') }}-
 
       - name: Build Lean for the browser
+        id: build
         run: |
           df -h /
           web/scripts/build-wasm.sh "$WASM_BUILD_DIR"
           du -sh web/public/lean-wasm
-          echo "LEAN_WASM_VERSION=$(jq -r .version web/public/lean-wasm/manifest.json)" >> "$GITHUB_ENV"
+          version="$(jq -r .version web/public/lean-wasm/manifest.json)"
+          echo "LEAN_WASM_VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Save even when a later step fails, so the next run skips the work.
       - name: Save the Lean WASM toolchain
@@ -168,7 +173,7 @@ jobs:
             web/test-results
 
       # Each build folder is named by a hash of its files, so a file already in the bucket never
-      # changes. Old builds stay, so pages that are still open keep working.
+      # changes. Old builds stay until the deploy job has published the page that uses this one.
       - name: Upload the Lean build to Hugging Face
         if: env.DEPLOY == 'true'
         env:
@@ -219,3 +224,25 @@ jobs:
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      # The live page now names the new build, so the older ones in the bucket are unused.
+      # A page that was opened before this and has not finished loading needs a reload.
+      # Only this site's own build folders are touched: the bucket is shared.
+      - name: Delete older Lean builds from Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_BUCKET: xuhongxu96/webasm
+          HF_BUCKET_PREFIX: lean-nano-llvm/lean-wasm
+          VERSION: ${{ needs.wasm.outputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9a-f]{24}$ ]] || { echo "No build version: '$VERSION'"; exit 1; }
+          pip install -U huggingface_hub
+          hf buckets list "$HF_BUCKET/$HF_BUCKET_PREFIX" --quiet > builds.txt
+          cat builds.txt
+          # The build that is live must be there, or something is wrong: delete nothing.
+          grep -qx "$HF_BUCKET_PREFIX/$VERSION/" builds.txt
+          grep -xE "$HF_BUCKET_PREFIX/[0-9a-f]{24}/" builds.txt | grep -vx "$HF_BUCKET_PREFIX/$VERSION/" \
+            | while IFS= read -r old; do
+                echo "Deleting $old"
+                hf buckets rm "$HF_BUCKET/$old" --recursive --yes
+              done
