@@ -514,6 +514,8 @@ Checks:
   It opens each one as a share link and selects **Run**.
   This takes about 15 minutes for each browser.
 - `LEAN_WASM_CASES=Rewrites/Disprove npm run test:browser` runs only the cases whose names contain that text.
+- The cases run in 4 pages side by side, each with its own Lean (up to 4 GB of memory each).
+  `LEAN_WASM_SHARDS=2` uses 2 pages. With 4 pages, Chromium takes about 5 minutes.
 
 Tests that are left out:
 

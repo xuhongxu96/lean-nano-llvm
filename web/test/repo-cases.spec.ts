@@ -8,10 +8,16 @@ import { repoCases } from '../scripts/repo-cases.ts'
 // Lean in the browser. Each case is opened as a share link, as a user would open it, and run.
 // Slow (minutes), so it runs only when asked: LEAN_WASM_CASES=1, after building the runtime.
 // LEAN_WASM_CASES=<text> runs only the cases whose names contain the text.
-test('proves and disproves the repository\'s tests in the browser runtime', async ({ page }, info) => {
-  const filter = process.env.LEAN_WASM_CASES
+// A case takes Lean about two seconds, so the cases are dealt to LEAN_WASM_SHARDS pages (4 unless
+// set) that run side by side, each with a Lean of its own. Each one takes up to 4 GB of memory.
+const filter = process.env.LEAN_WASM_CASES
+const shards = Math.max(1, Number(process.env.LEAN_WASM_SHARDS) || 4)
+test.describe.configure({ mode: 'parallel' })
+
+for (let shard = 0; shard < shards; shard++) test(`proves and disproves the repository's tests in the browser runtime (part ${shard + 1} of ${shards})`, async ({ page }, info) => {
   test.skip(!filter, 'Set LEAN_WASM_CASES=1 after building the browser runtime.')
   const cases = repoCases().cases.filter(({ name }) => filter === '1' || name.includes(filter!))
+    .filter((_, index) => index % shards === shard)
   test.setTimeout(120_000 + cases.length * 60_000)
   const corpus = JSON.parse(readFileSync(new URL('../src/share/corpus-v1.json', import.meta.url), 'utf8')) as CorpusEntry[]
   const codec = new LinkCodec(corpus)
@@ -44,6 +50,6 @@ test('proves and disproves the repository\'s tests in the browser runtime', asyn
   writeFileSync(info.outputPath('repo-cases.json'), JSON.stringify(report, null, 1))
   await info.attach('repo-cases.json', { path: info.outputPath('repo-cases.json') })
   const failed = report.filter((result) => result.verdict !== result.expected)
-  console.log(`${report.length - failed.length} of ${report.length} cases as expected (${info.project.name})`)
+  console.log(`${report.length - failed.length} of ${report.length} cases as expected (${info.project.name}, part ${shard + 1})`)
   expect(failed.map(({ name, verdict: got, notes }) => `${name}: ${got}: ${notes}`)).toEqual([])
 })

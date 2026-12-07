@@ -8,6 +8,8 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   timeout: 60_000,
   use: { baseURL },
+  // In CI, a failure also shows as an annotation on the run.
+  reporter: process.env.CI ? [['list'], ['github']] : 'list',
   // Browsers differ in how they run workers, for example their stack sizes, so test both engines.
   projects: [
     {

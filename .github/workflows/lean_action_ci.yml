@@ -3,7 +3,9 @@ name: Lean Action CI
 # Not for changes to the web playground alone, which has its own workflow (web.yml), or to
 # documentation.
 on:
+  # A branch is checked by its pull request.
   push:
+    branches: [main]
     paths-ignore:
       - web/**
       - .github/workflows/web.yml
@@ -20,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: leanprover/lean-action@v1
       - name: Run CLI smoke test
         run: lake exe lean-nano-llvm
