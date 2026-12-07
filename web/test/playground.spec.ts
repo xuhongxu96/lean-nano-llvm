@@ -194,7 +194,7 @@ test('shows why the native Lean helper refuses the page', async ({ page }) => {
 
 test('shows loading progress, caches the runtime, and drops the caches of other versions', async ({ page }) => {
   test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
-  test.setTimeout(300_000)
+  test.setTimeout(600_000)
   const downloads: string[] = []
   page.context().on('request', (request) => {
     if (/\/lean-wasm\/[0-9a-f]+\//.test(request.url())) downloads.push(request.url())
@@ -205,7 +205,11 @@ test('shows loading progress, caches the runtime, and drops the caches of other 
   const bar = page.getByRole('progressbar', { name: 'Loading Lean' })
   await expect(bar).toBeVisible()
   await expect(bar).toHaveAttribute('aria-valuenow', /\d+/, { timeout: 120_000 })
-  await expect(bar).toBeHidden({ timeout: 120_000 })
+  // Loading takes about 20 seconds. On CI's machine it once stood still for two minutes while the
+  // library was unpacked, so wait long, and say what the page was loading if that is not enough.
+  await expect(bar).toBeHidden({ timeout: 300_000 }).catch(async (error: unknown) => {
+    throw new Error(`Lean did not finish loading: ${await page.getByRole('region', { name: 'Lean Infoview' }).getByRole('status').innerText()}`, { cause: error })
+  })
   expect(downloads.some((url) => url.endsWith('/lean.wasm'))).toBe(true)
   // Copies are written once Lean is ready.
   const version = (await (await page.request.get('lean-wasm/manifest.json')).json()).version as string

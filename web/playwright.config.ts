@@ -7,8 +7,11 @@ export default defineConfig({
   testDir: './test',
   testMatch: '**/*.spec.ts',
   timeout: 60_000,
-  use: { baseURL },
+  use: { baseURL, trace: 'on-first-retry' },
   // CI's machines are slow, and run two pages side by side.
+  // CI's machine sometimes stalls for minutes. A test that passes on a second try is reported as
+  // flaky, with a trace of the first try in the report.
+  retries: process.env.CI ? 1 : 0,
   expect: { timeout: process.env.CI ? 20_000 : 5_000 },
   // In CI, a failure also shows as an annotation on the run.
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
