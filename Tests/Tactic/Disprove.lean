@@ -155,6 +155,9 @@ theorem witness_calls_result : ¬ ([llvm-definition|
 /-! ### `llvm_disprove?` -/
 
 -- `llvm_disprove?` closes cleanly with 0 warnings (info suggestion dropped for quiet builds).
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
 theorem suggest_witness : ¬ ([llvm-definition|
       define i8 @f(i8 %x) {
@@ -251,6 +254,9 @@ theorem option_heartbeats_and_timeout : ¬ ([llvm-definition|
   llvm_disprove (heartbeats := 400000) (timeout := 5000)
 
 -- `llvm_disprove?` formatting: `.bv w .poison` and `.anonymous` arg `%0`.
+-- A theorem's proof is checked on another thread, where `#guard_msgs` would also take the
+-- coverage probes' output (scripts/tactic_coverage.py). So this one is checked in place.
+set_option Elab.async false in
 #guard_msgs (drop info) in
 theorem suggest_poison_and_unnamed_argument : ¬ ([llvm-definition|
       define i8 @f(i8 %0) {
