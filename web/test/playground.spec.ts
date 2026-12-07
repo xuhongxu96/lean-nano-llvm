@@ -49,6 +49,21 @@ test('lists the examples by test file, with names, and jumps to a file', async (
   await expect(tip).toBeHidden()
 })
 
+test('puts the infoview below the proof or beside it, and remembers which', async ({ page }) => {
+  await page.goto('./')
+  const top = async (name: string) => (await page.getByRole('region', { name, exact: true }).boundingBox())!.y
+  const left = async (name: string) => (await page.getByRole('region', { name, exact: true }).boundingBox())!.x
+  expect(await top('Lean Infoview')).toBeGreaterThan(await top('Lean Proof'))
+  await page.getByRole('button', { name: 'Infoview beside' }).click()
+  await expect.poll(async () => await top('Lean Infoview') === await top('Lean Proof')).toBe(true)
+  expect(await left('Lean Infoview')).toBeGreaterThan(await left('Lean Proof'))
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Infoview below' })).toBeVisible()
+  expect(await top('Lean Infoview')).toBe(await top('Lean Proof'))
+  await page.getByRole('button', { name: 'Infoview below' }).click()
+  await expect.poll(async () => await top('Lean Infoview') > await top('Lean Proof')).toBe(true)
+})
+
 test('cancels a waiting worker and recovers on a later run', async ({ page }) => {
   await page.route('**/lean-wasm/manifest.json', () => {})
   await page.goto('./')

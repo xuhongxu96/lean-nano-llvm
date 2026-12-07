@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
+import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelGroupHandle } from 'react-resizable-panels'
 import { Editor, setEditorTheme, type EditorHandle, type EditorMarker, type EditorServer } from './editor'
 import { Infoview, type FileEdit } from './infoview/Infoview'
 import { LeanClient, Superseded, type Diagnostic, type Range } from './lsp/client'
@@ -474,6 +474,22 @@ function App() {
     return () => media.removeEventListener('change', resize)
   }, [])
 
+  // Where the infoview is: below the proof, or beside it as a third column.
+  const [layout, setLayout] = useState<'below' | 'beside'>(() => localStorage.getItem('layout') === 'beside' ? 'beside' : 'below')
+  const beside = layout === 'beside' && !narrow
+  const columns = useRef<ImperativePanelGroupHandle>(null)
+  const proofAndInfoview = useRef<ImperativePanelGroupHandle>(null)
+  const firstLayout = useRef(true)
+  useEffect(() => {
+    localStorage.setItem('layout', layout)
+    // The panels stay (so do the editors and the infoview); only their directions and sizes
+    // change. With three columns, each gets a third. A size the user chose is kept until then.
+    if (firstLayout.current && !beside) { firstLayout.current = false; return }
+    firstLayout.current = false
+    columns.current?.setLayout(beside ? [34, 66] : [47, 53])
+    proofAndInfoview.current?.setLayout([50, 50])
+  }, [layout, beside])
+
   return <div className="app">
     <header className="toolbar">
       <h1>Lean Nano LLVM</h1>
@@ -514,13 +530,24 @@ function App() {
         : progress && <ProgressBar label="Running Lean" />}
     </header>
     <main className={narrow ? 'workspace workspace-narrow' : 'workspace'}>
-      <PanelGroup direction={narrow ? 'vertical' : 'horizontal'} key={narrow ? 'narrow' : 'wide'}>
+      <PanelGroup direction={narrow ? 'vertical' : 'horizontal'} key={narrow ? 'narrow' : 'wide'} ref={columns}>
         <Panel defaultSize={47} minSize={24}>{inputPane()}</Panel>
         <PanelResizeHandle className="handle" />
         <Panel defaultSize={53} minSize={24}>
-          <PanelGroup direction="vertical">
+          <PanelGroup direction={beside ? 'horizontal' : 'vertical'} ref={proofAndInfoview}>
             <Panel defaultSize={50} minSize={15}>
               <Pane label="Lean Proof" controls={<div className="pane-actions">
+                {/* A narrow window has one column, with the infoview below. */}
+                {!narrow && <button className="icon-button" onClick={() => setLayout(beside ? 'below' : 'beside')}
+                  aria-label={beside ? 'Infoview below' : 'Infoview beside'}
+                  title={beside ? 'Move Lean\'s infoview below the proof' : 'Move Lean\'s infoview beside the proof, as a third column'}>
+                  {/* The layout this gives: a window split in two, the infoview's half filled. */}
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" />
+                    {beside ? <rect x="2" y="8" width="12" height="5" fill="currentColor" opacity=".55" />
+                      : <rect x="8" y="3" width="6" height="10" fill="currentColor" opacity=".55" />}
+                  </svg>
+                </button>}
                 <button disabled={!mode || script === defaultProof(mode)} onClick={() => {
                   if (mode) { setScript(defaultProof(mode)); invalidate() }
                 }}>Restore default</button>

@@ -75,7 +75,11 @@ button.primary { color: var(--accent); font-weight: 650; }
   padding: .35rem .75rem;
   border-bottom: 1px solid var(--border);
 }
-.pane-header h2 { margin: 0; font-size: .875rem; font-weight: 650; }
+.pane-header h2 { margin: 0; font-size: .875rem; font-weight: 650; white-space: nowrap; }
+/* In a narrow pane (three columns), the buttons keep to one line and the last ones are cut off. */
+.pane-actions { min-width: 0; overflow: hidden; }
+.pane-actions button { flex: none; white-space: nowrap; }
+.icon-button { display: inline-flex; align-items: center; padding: .3rem .4rem; }
 .pane-header select { max-width: 65%; }
 .editor { flex: 1; min-height: 0; min-width: 0; }
 .handle { background: var(--border); flex: 0 0 4px; }
@@ -85,9 +89,10 @@ button.primary { color: var(--accent); font-weight: 650; }
 .statement span { color: var(--muted); }
 /* The page's verdict, beside the infoview's title, and what the page adds to it below. */
 .verdict {
-  display: inline-flex;
-  align-items: center;
-  gap: .35rem;
+  /* A long status (loading progress) is cut off with "…" where the pane is narrow. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: .1rem .6rem;
   border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
   border-radius: 999px;
@@ -97,7 +102,7 @@ button.primary { color: var(--accent); font-weight: 650; }
   font-weight: 600;
   white-space: nowrap;
 }
-.verdict::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
+.verdict::before { content: ""; display: inline-block; margin-right: .35rem; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 .verdict.pending { font-weight: 400; }
 .pending { --tone: var(--muted); }
 .certified { --tone: var(--success); }

@@ -188,6 +188,8 @@ The page talks to Lean's own language server, the one editors use.
   - It shows Lean's messages: the ones at the cursor, and all of them under **All Messages**.
   - Point at a part of a goal to see its type and documentation. Click to keep that open.
   - Click a suggestion, such as the one of `simp?`, to put it into the script.
+- **Layout.** The small button left of **Restore default** moves the infoview beside the proof, as a third column.
+  Select it again to move the infoview back below. The page remembers your choice.
 - **Hover.** Hover over a tactic or a name in the script to see its type and documentation.
 - **Completion.** Lean completes names as you type. For example, type `exact Nat.add_` .
 - **Quick fixes.** A light bulb offers Lean's code actions, such as "Try this".
