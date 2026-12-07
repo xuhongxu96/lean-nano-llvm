@@ -18,20 +18,35 @@ claim names the code that implements it.
 
 ## 0. Quick start
 
+You can either **download the pre-built benchmark** from Hugging Face (`xuhongxu96/lean-nano-llvm-benchmark`, stored as Zstd-compressed Parquet) or **collect it from scratch** from pinned LLVM/Alive2 checkouts:
+
 ```bash
-difftest/tools/build_oracles.sh                     # llubi, alive-tv, opt, ... at the pins (~1-2 h)
+difftest/tools/build_oracles.sh                     # llubi, alive-tv, opt, Z3 at pins.env (~1-2 h)
 lake build                                          # lean-nano-llvm itself
+
+# Option A: Download pre-built corpus, mutants, pairs, and execution cases from Hugging Face
+uv run --with pyarrow --with huggingface_hub python3 \
+  difftest/tools/hf_dataset.py download --out difftest/work --stages inputs
+# (Pass `--stages all` to also download and materialize the llubi/Alive2/Lean result JSONLs.)
+
+# Option B: Collect corpus, mutants, pairs, and execution cases from scratch
+difftest/tools/collect_dataset.sh --work difftest/work -j 32
+
+# Or invoke individual pipeline stages directly:
 DT=difftest/bin/dt
 $DT provenance                                      # record versions and pins
 $DT collect --llvm-src difftest/.oracles/src/llvm-project --alive2-src difftest/.oracles/src/alive2
 $DT mutate --per-unit 10 --max-order 1              # seeded mutants
 $DT pairs  --origins alive2-test,opt,mutation       # refinement pairs
 $DT cases  --args-per-function 4                    # execution cases
-$DT run-llubi  --seeds 0,1                          # phase 2: large-scale runs
+
+# Phase 2: run oracles and Lean verifier (see tools/run_shards.sh for sharded parallel execution)
+$DT run-llubi  --seeds 0,1
 $DT run-alive2 --config no-undef-input
 $DT run-alive2 --config default
 $DT run-alive2 --config test-args                   # Alive2 tests with their own TEST-ARGS (sanity check)
 $DT run-lean
+$DT triage
 $DT report                                          # tables in difftest/work/report/
 ```
 
@@ -43,12 +58,13 @@ smoke tests.
 ## 1. Reproducibility
 
 * **Pinned inputs.** [`tools/pins.env`](tools/pins.env) fixes the llvm-project commit (the same
-  one `scripts/run_llubi_tests.sh` uses) and the Alive2 commit. `build_oracles.sh` builds llubi,
-  `alive-tv` and the LLVM utilities from one LLVM build at that commit (Release, assertions on,
-  RTTI and EH on, X86 target), so both oracles and every corpus filter use the same IR parser and
-  verifier. It writes the exact revisions, the Z3 version and the compiler to
-  `.oracles/versions.json`. `collect` refuses checkouts that differ from the pins unless
-  `--allow-unpinned` is given, and records the revisions it used in `corpus/corpus.json`.
+  one `scripts/run_llubi_tests.sh` uses), the Alive2 commit and `Z3_TAG`. `build_oracles.sh`
+  builds llubi, `alive-tv`, the LLVM utilities from one LLVM build at that commit (Release,
+  assertions on, RTTI and EH on, X86 target) and Z3 from source at `Z3_TAG` (linked via RPATH),
+  so both oracles and every corpus filter use the same IR parser and verifier. It writes the exact
+  revisions, the Z3 version and the compiler to `.oracles/versions.json`. `collect` refuses
+  checkouts that differ from the pins unless `--allow-unpinned` is given, and records the
+  revisions it used in `corpus/corpus.json`.
 * **Provenance.** `dt provenance` writes `work/provenance.json`: pins, oracle build record, tool
   `--version` strings, the lean-nano-llvm commit and whether the tree was dirty, host and time.
 * **Seeds.** All randomness comes from `random.Random(derive_seed(global_seed, unit_id, purpose,
@@ -273,8 +289,23 @@ in configuration (undef inputs, data layout), and each needs a written root caus
 `dt report` (`dt/report.py`) derives every table from these files only, and writes each as CSV,
 a booktabs LaTeX table and Markdown (`report/summary.md`): `corpus_funnel`, `corpus_features`,
 `mutation_operators`, `llubi_verdicts`, `llubi_mismatch_channels`, `alive2_verdicts`,
-`alive2_sanity`, `lean_obligations`, `refinement_confusion`, `refinement_summary` and `cost`. Each record carries its
-unit's feature classes, so any table can be broken down by feature.
+`alive2_sanity`, `lean_obligations`, `refinement_confusion`, `refinement_summary`,
+`refinement_confusion_by_origin` and `cost`. Each record carries its unit's feature classes, so
+any table can be broken down by feature.
+
+Helper scripts in `tools/`:
+
+* `tools/build_oracles.sh` — build pinned `opt`, `llubi`, `alive-tv`, and Z3 into `.oracles/` ([`pins.env`](tools/pins.env)).
+* `tools/collect_dataset.sh` — end-to-end collection pipeline (`provenance`, `collect`, `mutate`, `pairs`, `cases`).
+* `tools/update_alive2_dataset.py` — incrementally refresh the `alive2-tests` slice without re-running `llubi` or `llvm-transforms`.
+* `tools/run_shards.sh` / `tools/campaign.sh` — launch sharded `dt` campaign stages in parallel across cores.
+* `tools/figures.py` — generate all summary figures including `refinement_full_overview` (supports `--only`).
+* `tools/hf_dataset.py` — `export`, `verify`, `upload`, and `download` for the Hugging Face native Zstd-Parquet benchmark (`xuhongxu96/lean-nano-llvm-benchmark`).
+* `tools/materialize_work.py` — standalone reconstructor converting the HF Parquet dataset back into a standard `dtwork/` tree (mirrored at `scripts/materialize_work.py` in the HF repository).
+
+Campaign tables, figures, full results, and the pre-built benchmark are published on Hugging Face at
+[`xuhongxu96/lean-nano-llvm-benchmark`](https://huggingface.co/datasets/xuhongxu96/lean-nano-llvm-benchmark)
+(`report/summary.md`, `report/tables/`, `report/figures/`).
 
 ## 7. Threats to validity (to address in the paper)
 
@@ -298,11 +329,13 @@ per unit, 4 argument vectors per function and per mutant) produces:
 
 | Stage | Count |
 |---|---|
-| Corpus candidates / accepted units | 58,604 / 49,054 (48,093 functions, 717 Alive2 tests, 244 programs) |
-| Rejected / duplicates | 7,544 (7,441 target-specific) / 2,006 |
-| Mutants drawn / valid | 344,924 / 340,570 |
-| Refinement pairs | 378,039 (714 Alive2 tests, 37,300 `opt`, 340,025 mutation) |
+| Corpus candidates / accepted units | 58,645 / 49,087 (48,093 functions, 750 Alive2 tests, 244 programs) |
+| Rejected / duplicates | 7,552 (7,441 target-specific) / 2,006 |
+| Mutants drawn / valid | 344,987 / 340,633 |
+| Refinement pairs | 378,135 (747 Alive2 tests, 37,300 `opt`, 340,088 mutation) |
 | Execution cases | 1,524,148 (5,843 subjects without a driver) |
 
 Generating the dataset takes about 3 hours on 4 cores. Findings and bugs discovered by running this
-dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md).
+dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md), and the published tables,
+figures, and full results live in
+[`xuhongxu96/lean-nano-llvm-benchmark`](https://huggingface.co/datasets/xuhongxu96/lean-nano-llvm-benchmark).

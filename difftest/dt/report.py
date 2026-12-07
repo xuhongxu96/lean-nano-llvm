@@ -29,8 +29,8 @@ from typing import Any
 from .common import read_jsonl, read_results, write_jsonl
 
 COMPARISON = {
-    ("correct", "proved"): "agree",
-    ("incorrect", "disproved"): "agree",
+    ("correct", "proved"): "agree: proved",
+    ("incorrect", "disproved"): "agree: disproved",
     ("correct", "disproved"): "DISAGREE: we refute an Alive2-verified pair",
     ("incorrect", "proved"): "DISAGREE: we prove an Alive2-refuted pair",
     ("correct", "unknown"): "gap: proof not found",
@@ -88,24 +88,81 @@ def _pct(a: int, b: int) -> str:
     return f"{100.0 * a / b:.1f}%" if b else "-"
 
 
+def _pct2(a: int, b: int) -> str:
+    return f"{100.0 * a / b:.2f}%" if b else "-"
+
+
+def _expected_from_error(msg: str) -> str:
+    """Map an Alive2 ``; ERROR:`` expectation string to our oracle verdict taxonomy."""
+    m = msg.strip()
+    if (
+        "Couldn't prove the correctness of the transformation" in m
+        or m.startswith(("Timeout", "Out of memory", "SMT Error"))
+        or "Timeout" in m
+        or "program doesn't reach a return instruction" in m
+    ):
+        return "inconclusive"
+    if (
+        "Unsupported" in m
+        or "unsupported" in m
+        or "Signature mismatch" in m
+        or m.startswith("program doesn't type check")
+    ):
+        return "unsupported"
+    if m.startswith((
+        "Vector type is too large",
+        "integer type too large",
+        "Function is too large",
+        "Too many constants",
+        "Could not translate",
+    )):
+        return "error"
+    return "incorrect"
+
+
+def _src_tgt_section(text: str) -> str:
+    """For multi-pair Alive2 tests (defining ``@src``/``@tgt`` alongside ``@src2``/``@tgt2``, ...),
+    return the file header plus only the ``@src``/``@tgt`` pair's slice (matching
+    ``oracle_alive2.select_section(out, 'src')``). Single-pair files are returned unchanged."""
+    matches = list(re.finditer(r"^define\s+[^\n]*@((?:src|tgt)[-\w.$]*)\(", text, re.M))
+    others = [m for m in matches if m.group(1) not in ("src", "tgt")]
+    own = [m for m in matches if m.group(1) in ("src", "tgt")]
+    if not others or not own:
+        return text
+    header = text[:matches[0].start()]
+    next_other = next((m.start() for m in others if m.start() > own[-1].end()), len(text))
+    return header + text[own[0].start():next_other]
+
+
 def alive2_expectation(unit: dict[str, Any], recorded: str, alive2_src: Path | None) -> str:
     """The verdict an Alive2 test asserts, from the test file at the pinned Alive2 checkout:
-    ``xfail`` (a known Alive2 failure), ``incorrect`` (an ``; ERROR:`` line or a CHECK for
-    "Transformation doesn't verify!"), ``correct`` (a CHECK for "seems to be correct", or no
-    CHECK lines at all, which is lit's convention for these tests), or ``unasserted`` (CHECK
-    lines that test something other than the verdict). Phase 1 recorded only the ``; ERROR:``
-    rule (``recorded``), which misreads CHECK-based and unasserted tests."""
+    ``xfail`` (a known Alive2 failure), ``inconclusive`` / ``unsupported`` / ``error`` / ``incorrect``
+    (from an ``; ERROR:`` directive classified by Alive2's output taxonomy, or a CHECK / comment
+    for "Transformation doesn't verify!"), ``correct`` (a CHECK / comment for "seems to be correct",
+    or no CHECK lines at all, which is lit's convention for these tests), or ``unasserted`` (CHECK
+    lines that test something other than the verdict). Phase 1 recorded only whether ``; ERROR:``
+    was present (``recorded``), which misreads CHECK-based, unasserted, multi-pair, and
+    non-refutation ``; ERROR:`` tests."""
     f = (unit.get("origin") or {}).get("file")
     if unit.get("xfail"):
         return "xfail"
     if not f or alive2_src is None or not (alive2_src / f).exists():
+        err_msg = (unit.get("expected") or {}).get("error")
+        if err_msg:
+            return _expected_from_error(err_msg)
         return recorded
     text = (alive2_src / f).read_text(errors="replace")
-    if re.search(r"^; ERROR:", text, re.M) or re.search(r"^; CHECK: Transformation doesn't verify", text, re.M):
+    sec = _src_tgt_section(text)
+    if re.search(r"^;\s*XFAIL:", sec, re.M):
+        return "xfail"
+    err = re.search(r"^;\s*ERROR:\s*(.*)$", sec, re.M)
+    if err:
+        return _expected_from_error(err.group(1))
+    if re.search(r"^;\s*(?:CHECK:\s*)?Transformation doesn't verify", sec, re.M):
         return "incorrect"
-    if re.search(r"^; CHECK: Transformation seems to be correct", text, re.M):
+    if re.search(r"^;\s*(?:CHECK:\s*)?Transformation seems to be correct", sec, re.M):
         return "correct"
-    if re.search(r"^; CHECK(-NOT)?:", text, re.M):
+    if re.search(r"^;\s*CHECK(-NOT)?:", sec, re.M):
         return "unasserted"
     return "correct"
 
@@ -196,7 +253,7 @@ def build(work: Path, out: Path, alive_config: str = "no-undef-input", alive2_sr
         if exp:
             t = Table("alive2_sanity", "Oracle sanity check: Alive2 verdicts (each test's TEST-ARGS) against the tests' own expectations",
                       ["expected", "tests", "correct", "incorrect", "inconclusive", "unsupported", "error"])
-            for e in ("correct", "incorrect", "unasserted", "xfail"):
+            for e in ("correct", "incorrect", "inconclusive", "unsupported", "error", "unasserted", "xfail"):
                 c = Counter(v for x, v in exp if x == e)
                 if c:
                     t.add(e, sum(c.values()), *[c.get(v, 0) for v in t.header[2:]])
@@ -221,9 +278,10 @@ def build(work: Path, out: Path, alive_config: str = "no-undef-input", alive2_sr
             obls[r["pair"]].append(r)
         alive = {r["pair"]: r for r in al}
         ours_cols = ["proved", "disproved", "unknown", "translation-error", "inconsistent"]
-        t = Table("refinement_confusion", "Our verdicts (columns) against Alive2's (rows), all origins",
-                  ["Alive2 \\ ours", *ours_cols])
+        t_all = Table("refinement_confusion", "Our verdicts (columns) against Alive2's (rows), all origins (cells: count (row % / global %))",
+                      ["Alive2 \\ ours", "total", *ours_cols])
         cells: Counter = Counter()
+        cells_by_origin: dict[str, Counter] = defaultdict(Counter)
         triage = []
         for pid, os_ in obls.items():
             a = alive.get(pid)
@@ -231,19 +289,80 @@ def build(work: Path, out: Path, alive_config: str = "no-undef-input", alive2_sr
                 continue
             ov = our_verdict(os_)
             cells[(a["verdict"], ov)] += 1
+            cells_by_origin[a["origin"]][(a["verdict"], ov)] += 1
             cls = COMPARISON.get((a["verdict"], ov))
             if ov == "inconsistent" or (cls and cls.startswith("DISAGREE")):
                 triage.append({"pair": pid, "origin": a["origin"], "alive2": a["verdict"], "ours": ov,
                                "class": cls or "inconsistent", "alive2_error": a.get("error"),
                                "obligations": os_})
-        for av in ("correct", "incorrect", "inconclusive", "unsupported", "error"):
-            t.add(av, *[cells.get((av, ov), 0) for ov in ours_cols])
+        alive2_rows = ("correct", "incorrect", "inconclusive", "unsupported", "error")
+        known_origins = ("alive2-test", "opt", "mutation", "mutation-opt")
+        origin_order = (
+            [o for o in known_origins if o in cells_by_origin]
+            + sorted(o for o in cells_by_origin if o not in known_origins)
+            + ["all"]
+        )
+        origin_cells = {**cells_by_origin, "all": cells}
+
+        def _add_confusion_rows(tbl: Table, oc: Counter, prefix: tuple[str, ...] = ()) -> None:
+            oc_total = sum(oc.values())
+            for av in alive2_rows:
+                row_total = sum(oc.get((av, ov), 0) for ov in ours_cols)
+                row_cells = [
+                    f"{oc.get((av, ov), 0)} ({_pct2(oc.get((av, ov), 0), row_total)} / {_pct2(oc.get((av, ov), 0), oc_total)})"
+                    for ov in ours_cols
+                ]
+                tbl.add(*prefix, av, f"{row_total} ({_pct2(row_total, oc_total)})", *row_cells)
+            col_totals = [sum(oc.get((av, ov), 0) for av in alive2_rows) for ov in ours_cols]
+            tbl.add(*prefix, "total", f"{oc_total} ({_pct2(oc_total, oc_total)})",
+                    *[f"{c} ({_pct2(c, oc_total)})" for c in col_totals])
+
+        _add_confusion_rows(t_all, cells)
+        tables.append(t_all)
+
+        cls_by_origin: dict[str, Counter] = {}
+        orig_totals: dict[str, int] = {}
+        a2_correct: dict[str, int] = {}
+        a2_incorrect: dict[str, int] = {}
+        for orig in origin_order:
+            oc = origin_cells[orig]
+            cls_by_origin[orig] = Counter(COMPARISON.get(k, "other") for k, n in oc.items() for _ in range(n))
+            orig_totals[orig] = sum(oc.values())
+            a2_correct[orig] = sum(oc.get(("correct", ov), 0) for ov in ours_cols)
+            a2_incorrect[orig] = sum(oc.get(("incorrect", ov), 0) for ov in ours_cols)
+        class_meta = {
+            "agree: proved": ("agree: proved (A2 correct)", "correct"),
+            "agree: disproved": ("agree: disproved (A2 incorrect)", "incorrect"),
+            "DISAGREE: we prove an Alive2-refuted pair": ("DISAGREE: we prove an Alive2-refuted pair (A2 incorrect)", "incorrect"),
+            "DISAGREE: we refute an Alive2-verified pair": ("DISAGREE: we refute an Alive2-verified pair (A2 correct)", "correct"),
+            "gap: proof not found": ("gap: proof not found (A2 correct)", "correct"),
+            "gap: disproof not found": ("gap: disproof not found (A2 incorrect)", "incorrect"),
+            "other": ("other (A2 undecided + parse error)", None),
+        }
+        ordered_cls = list(class_meta.keys()) + [k for k in sorted(cls_by_origin["all"]) if k not in class_meta]
+        t = Table("refinement_summary",
+                  "Agreement classes between our verdicts and Alive2's, by pair origin and all (cells: count (local % vs Alive2 / origin %))",
+                  ["class (local basis)", *origin_order])
+        for k in ordered_cls:
+            if cls_by_origin["all"].get(k, 0) == 0:
+                continue
+            label, basis_key = class_meta.get(k, (k, None))
+            row_cells = []
+            for orig in origin_order:
+                n = cls_by_origin[orig].get(k, 0)
+                denom = a2_correct[orig] if basis_key == "correct" else a2_incorrect[orig] if basis_key == "incorrect" else 0
+                local_s = _pct2(n, denom) if denom else "-"
+                row_cells.append(f"{n} ({local_s} / {_pct2(n, orig_totals[orig])})")
+            t.add(label, *row_cells)
+        t.add("total", *[f"{orig_totals[orig]} ({_pct2(orig_totals[orig], orig_totals[orig])})" for orig in origin_order])
         tables.append(t)
-        cls_counts = Counter(COMPARISON.get(k, "other") for k, n in cells.items() for _ in range(n))
-        t = Table("refinement_summary", "Agreement classes between our verdicts and Alive2's", ["class", "pairs"])
-        for k, n in sorted(cls_counts.items()):
-            t.add(k, n)
-        tables.append(t)
+
+        t_orig = Table("refinement_confusion_by_origin",
+                       "Our verdicts (columns) against Alive2's (rows), by pair origin (cells: count (row % / origin %))",
+                       ["origin", "Alive2 \\ ours", "total", *ours_cols])
+        for orig in [o for o in origin_order if o != "all"]:
+            _add_confusion_rows(t_orig, origin_cells[orig], prefix=(orig,))
+        tables.append(t_orig)
         write_jsonl(out / "refinement-triage.jsonl", triage)
 
     # T7: triage (dt triage) ----------------------------------------------------------------------

@@ -49,7 +49,8 @@ from typing import Any
 from . import ir, oracle_alive2
 from .common import REPO, run, sha256
 
-PRELUDE = '''import LeanNanoLlvm.Refinement
+PRELUDE = '''import LeanNanoLlvm.Tactic.Refine
+import LeanNanoLlvm.Tactic.Disprove
 import Std.Tactic.BVDecide  -- `bv_decide` on the goals `llvm_refine` and `llvm_disprove` leave
 import LeanNanoLlvm.AST.Parser
 import LeanNanoLlvm.AST.Syntax  -- `ToExpr` instances for the AST
