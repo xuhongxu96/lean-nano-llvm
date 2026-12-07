@@ -7,7 +7,9 @@ import type { Example } from '../src/Examples.tsx'
 
 const examples = repoCases().cases.map(({ name, mode, input, text, pair, proof }): Example => {
   const [, file, line, theorem] = /^Tests\/(.*)\.lean:(\d+)(?: (.*))?$/.exec(name)!
-  return { file, title: theorem ?? `line ${line}`, mode, input, text, source: pair.source, target: pair.target, proof }
+  // The list shows a test by its name, so each one has to have one.
+  if (!theorem) throw new Error(`Tests/${file}.lean:${line}: name this test (\`theorem some_name\`, not \`example\`)`)
+  return { file, title: theorem, mode, input, text, source: pair.source, target: pair.target, proof }
 })
 writeFileSync(new URL('../src/examples.generated.json', import.meta.url), JSON.stringify(examples))
 console.log(`${examples.length} examples from the repository's tests`)

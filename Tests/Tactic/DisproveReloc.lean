@@ -19,7 +19,7 @@ private def extEnv : RefinementEnv :=
 /-! ### Relocation (`RelocRun` & `RelocRunE`) -/
 
 /-- `alloca` + `getelementptr` + `store` + `load` + `icmp` (vs null and within one object). -/
-example : ¬ ([llvm-definition|
+theorem reloc_gep_store_load_icmp : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         %a = alloca [2 x i32], align 4
@@ -42,7 +42,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 32 (.value 5#32)]
 
 /-- `icmpFar` on disjoint `alloca` objects with negative offsets. -/
-example : ¬ ([llvm-definition|
+theorem reloc_icmp_disjoint_objects : ¬ ([llvm-definition|
       define i1 @f() {
       entry:
         %a = alloca i8, i32 4, align 1
@@ -61,7 +61,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- `alloca` on source vs target `.ub` (`not_of_relocRun_ub`). -/
-example : ¬ ([llvm-definition|
+theorem reloc_target_ub : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %a = alloca i8, align 1
@@ -99,7 +99,7 @@ example : True := by
   trivial
 
 /-- `alloca` + external call (`RelocRunE`, dropped call on target). -/
-example : ¬ ([llvm-definition|
+theorem reloc_call_dropped : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         %p = alloca i32, align 4
@@ -117,7 +117,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- `alloca` + external call vs target `.ub` after an event (`abortsEvented` + `RelocRunE`). -/
-example : ¬ ([llvm-definition|
+theorem reloc_target_ub_after_event : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         %p = alloca i32, align 4
@@ -137,7 +137,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- Source aborts after an event whose prefix differs from target's trace (`RelocRunE` abort). -/
-example : ¬ ([llvm-definition|
+theorem reloc_source_aborts_after_event : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %r = call i32 @ext(i32 1)
@@ -154,7 +154,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Target adds an event (`evented` target, silent source). -/
-example : ¬ ([llvm-definition|
+theorem target_adds_event : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         ret i32 0
@@ -169,7 +169,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- Both sides make the same event, then return different values (`RelocRunE` same-trace). -/
-example : ¬ ([llvm-definition|
+theorem same_event_different_values : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         %r = call i32 @ext(i32 %x)
@@ -223,7 +223,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.bv 4 (.value 0#4)]
 
 /-- Nondeterministic NaN propagation on source (`OracleRun`, halted vs poison). -/
-example : ¬ ([llvm-definition|
+theorem oracle_nan_vs_poison : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %a = fsub half 0.0, %x
@@ -238,7 +238,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7E40))]
 
 /-- Nondeterministic NaN propagation on source vs target `.ub` (`OracleRun`, ub target). -/
-example : ¬ ([llvm-definition|
+theorem oracle_nan_vs_target_ub : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %a = fsub half 0.0, %x
@@ -254,7 +254,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7E40))]
 
 /-- Nondeterministic NaN propagation on source + external call (`OracleRunE`). -/
-example : ¬ ([llvm-definition|
+theorem oracle_nan_and_call : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %a = fsub half 0.0, %x
@@ -293,7 +293,7 @@ example : True := by
   trivial
 
 /-- `freeze poison` on source vs target `.ub` (`Avoids` ub path). -/
-example : ¬ ([llvm-definition|
+theorem avoids_freeze_poison_vs_target_ub : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %x = freeze i8 poison
@@ -328,7 +328,7 @@ example : True := by
 
 set_option llvm_disprove.leaveGoals true in
 /-- `llvm_disprove.leaveGoals` leaves the remaining `Avoids` goal open when closers fail. -/
-example : ¬ ([llvm-definition|
+theorem avoids_goal_left_open : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %x = freeze i8 poison

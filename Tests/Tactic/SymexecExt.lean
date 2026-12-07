@@ -35,7 +35,7 @@ example : Definition.IsRefinedBy zeroDef zeroDef := by
   exact Config.IsRefinedBy.refl _ _
 
 /-- `trySplitOneBoolBv`: `condBr` on a `BitVec 1` local after `PoisonOr` is already split. -/
-example :
+theorem branch_on_split_bit :
     [llvm-definition|
       define i8 @f(i1 %c) {
       entry:
@@ -64,7 +64,7 @@ example :
 
 /-- External call whose return value is used in arithmetic exercises `trySplitExtResult` and
 `splitExtResultCase`. -/
-example :
+theorem call_result_in_arithmetic :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -87,7 +87,7 @@ example :
 
 /-- Refined external call (`add i8 %x, 0` vs `%x` argument) exercises `stepByExec "event-refined"`
 and `tryFinishHalted` refined writes (`ExtEnv.Monotone`). -/
-example :
+theorem call_refined_argument :
     [llvm-definition|
       define void @f(i8 %x) {
       entry:
@@ -111,7 +111,7 @@ example :
 
 /-- `ptrtoint` on source exercises `stepByExec "left"` and `tryFinishHalted`
 (`of_halted_same_objects` / `MemoryState.exposeProvenance_objects`). -/
-example :
+theorem source_ptrtoint :
     [llvm-definition|
       define i64 @f(ptr %p) {
       entry:

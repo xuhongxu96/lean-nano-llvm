@@ -57,7 +57,7 @@ example : ¬ Definition.IsRefinedBy namedSrc namedTgt := by
 /-! ### Static error on source (`not_of_static_halted`, `not_of_static_ub`) -/
 
 /-- Source hits a static error (unknown global) while target halts (`not_of_static_halted`). -/
-example : ¬ ([llvm-definition|
+theorem static_error_vs_halted : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %v = load i8, ptr @missing_global, align 1
@@ -72,7 +72,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Source hits a static error while target hits `.ub` (`not_of_static_ub`). -/
-example : ¬ ([llvm-definition|
+theorem static_error_vs_ub : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %v = load i8, ptr @missing_global, align 1
@@ -177,7 +177,7 @@ example : True := by
 /-! ### Evented `RelocRunE` aborts, `OracleRunE`, and evented `Avoids` -/
 
 /-- Source allocates, emits event, then aborts; target emits a different event and aborts (`tgtBehaviour_aborts`). -/
-example : ¬ ([llvm-definition|
+theorem alloca_event_abort_vs_other_event : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %a = alloca i32, align 4
@@ -198,7 +198,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Source emits event then aborts; silent target halts (`tgtBehaviour_terminates` nil trace). -/
-example : ¬ ([llvm-definition|
+theorem event_abort_vs_silent_halt : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %a = alloca i32, align 4
@@ -215,7 +215,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Source emits event then aborts; silent target aborts (`tgtBehaviour_aborts` nil trace). -/
-example : ¬ ([llvm-definition|
+theorem event_abort_vs_silent_abort : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %a = alloca i32, align 4
@@ -252,7 +252,7 @@ example : True := by
   trivial
 
 /-- Source with choice (`fsub` NaN) + event vs evented target (`OracleRunE` `evented`). -/
-example : ¬ ([llvm-definition|
+theorem nan_choice_event_vs_evented : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %a = fsub half 0.0, %x
@@ -269,7 +269,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7E40))]
 
 /-- Source with choice (`fsub` NaN) + event vs aborting evented target (`OracleRunE` `abortsEvented`). -/
-example : ¬ ([llvm-definition|
+theorem nan_choice_event_vs_evented_abort : ¬ ([llvm-definition|
       define half @f(half %x) {
       entry:
         %a = fsub half 0.0, %x
@@ -287,7 +287,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.float .half (.value (IEEEFloat.ofNatBits 0x7E40))]
 
 /-- Evented target vs `freeze poison` source exercises `attemptAvoids` `.evented` branch. -/
-example : ¬ ([llvm-definition|
+theorem freeze_poison_vs_evented : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %x = freeze i8 poison
@@ -308,7 +308,7 @@ private def ptrMod : AST.TopLevel := [llvm|
   @g = constant i8 5, align 1
 ]
 
-example : ¬ ([llvm-definition|
+theorem pointer_argument_with_module : ¬ ([llvm-definition|
       define i8 @f(ptr %p) {
       entry:
         %v = load i8, ptr @g, align 1
@@ -358,7 +358,7 @@ example : True := by
   trivial
 
 /-- Instruction before `alloca` exercises `RelocRule` `"unmoved"` (`choiceFreeUnmoved` / `stepUnmoved`). -/
-example : ¬ ([llvm-definition|
+theorem instruction_before_alloca : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %y = add i8 1, 2
@@ -376,7 +376,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove []
 
 /-- Dangling pointer witness (`allocId = 5 ≥ nextAllocId`) exercises `MemoryState.coverIds`. -/
-example : ¬ ([llvm-definition|
+theorem dangling_pointer_witness : ¬ ([llvm-definition|
       define i8 @f(ptr %p) {
       entry:
         ret i8 1
@@ -390,7 +390,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove [.ptr 0 (.value { prov := .concrete 5, addrWidth := 64, addr := 16 })]
 
 /-- Evented source vs silent `.ub` target exercises `buildRelocClosing` `cYw.isAppOf Config.ub` (`events = true`). -/
-example : ¬ ([llvm-definition|
+theorem evented_source_vs_silent_ub : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %r = call i32 @ext(i32 1)
@@ -561,7 +561,7 @@ example : True := by
   trivial
 
 /-- `freeze i8 poison` where `x + x ≠ 1` is not closed by `llvm_simp` but IS closed by `bv_omega` (`runAvoidsRest` `if closed then continue`). -/
-example : ¬ ([llvm-definition|
+theorem freeze_poison_closed_by_bv_omega : ¬ ([llvm-definition|
       define i8 @f() {
       entry:
         %x = freeze i8 poison

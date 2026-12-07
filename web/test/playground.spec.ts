@@ -24,6 +24,31 @@ test('renders the editors and reports missing runtime assets without inventing a
   await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeEnabled()
 })
 
+test('lists the examples by test file, with names, and jumps to a file', async ({ page }) => {
+  await page.goto('./')
+  // The theorem's bar is there before Lean states the theorem, so the proof does not move later.
+  await expect(page.getByRole('region', { name: 'Lean Proof', exact: true }).locator('.statement')).toBeVisible()
+  await page.getByRole('button', { name: 'Examples' }).click()
+  const examples = page.getByRole('dialog', { name: 'Examples' })
+  const contents = examples.getByRole('navigation', { name: 'Test files' })
+  await expect(contents.getByRole('button').first()).toHaveAttribute('aria-current', 'true')
+  await contents.getByRole('button', { name: /^Tactic\/Symexec\s*\d/ }).click()
+  await expect(contents.locator('[aria-current]')).toHaveText(/^Tactic\/Symexec\s*\d/)
+  await expect(examples.getByRole('heading', { name: 'Tactic/Symexec', exact: true })).toBeInViewport()
+  // Every test has a name; none is listed by its line.
+  await expect(examples.getByRole('button', { name: 'source_unreachable' })).toBeVisible()
+  await expect(examples.locator('.example-title').filter({ hasText: /^line \d+$/ })).toHaveCount(0)
+  // Pointing at an example shows its two sides and its proof.
+  await examples.getByRole('button', { name: 'source_unreachable' }).hover()
+  const tip = examples.getByRole('tooltip')
+  await expect(tip).toContainText('source_unreachable')
+  await expect(tip.locator('figure').filter({ hasText: 'Source' })).toContainText('unreachable')
+  await expect(tip.locator('figure').filter({ hasText: 'Target' })).toContainText('def tgt')
+  await expect(tip.locator('figure').filter({ hasText: 'Proof' })).toContainText('llvm_theorem')
+  await examples.getByLabel('Search examples').hover()
+  await expect(tip).toBeHidden()
+})
+
 test('cancels a waiting worker and recovers on a later run', async ({ page }) => {
   await page.route('**/lean-wasm/manifest.json', () => {})
   await page.goto('./')

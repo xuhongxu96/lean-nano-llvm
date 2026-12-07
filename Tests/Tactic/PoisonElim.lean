@@ -79,7 +79,7 @@ example (w : Nat) (c : PoisonOr (BitVec 1)) (a : PoisonOr (BitVec w)) :
 
 /-- `llvm_bv` on a top-level definition runs `llvm_intro; llvm_symexec` and extracts the pure
 `BitVec` leaf with named poison guard `h`. -/
-example (w : Nat) :
+theorem bv_on_definition (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x, i$(w) %y) {
       entry:
@@ -98,7 +98,7 @@ example (w : Nat) :
   exact BitVec.add_comm arg0 arg1
 
 /-- `llvm_bv` leaves an unfinished `Config.IsRefinedBy` goal intact. -/
-example :
+theorem bv_leaves_unfinished_goal :
     [llvm-definition|
       define i32 @f() {
       entry:
@@ -182,7 +182,7 @@ example (c : Bool) (x y : BitVec 8) :
   exact BitVec.add_comm x y
 
 /-- `llvm_bv` directly on a `Config.IsRefinedBy` goal runs `llvm_symexec` first. -/
-example (w : Nat) :
+theorem bv_on_config_goal (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i$(w) %x) {
       entry:

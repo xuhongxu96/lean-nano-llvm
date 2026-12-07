@@ -22,7 +22,7 @@ open scoped LeanNanoLlvm.AST.Syntax
 /-! ### Instruction & terminator branches (`stepSourceAction` & `stepTargetAction`) -/
 
 /-- `icmp` on both source and target. -/
-example (w : Nat) :
+theorem icmp_both_sides (w : Nat) :
     [llvm-definition|
       define i1 @f(i$(w) %x) {
       entry:
@@ -41,7 +41,7 @@ example (w : Nat) :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `select` on both source and target. -/
-example (w : Nat) :
+theorem select_both_sides (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i1 %c, i$(w) %a, i$(w) %b) {
       entry:
@@ -60,7 +60,7 @@ example (w : Nat) :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `conversionOp` (`zext` + `trunc`) on both source and target. -/
-example :
+theorem zext_trunc_both_sides :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -81,7 +81,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `floatUnaryOp` (`fneg` without `nsz`) on both source and target. -/
-example :
+theorem fneg_both_sides :
     [llvm-definition|
       define float @f(float %x) {
       entry:
@@ -100,7 +100,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `freeze` on symbolic value (splits `PoisonOr`, steps both `freeze_bv_val` and `tryStepFreezePoison`). -/
-example :
+theorem freeze_symbolic :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -120,7 +120,7 @@ example :
   · exact RegisterValue.IsRefinedBy.refl _
 
 /-- `retVoid` and unconditional `br` on both source and target. -/
-example :
+theorem ret_void_and_br :
     [llvm-definition|
       define void @f() {
       entry:
@@ -141,7 +141,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `condBr` on both source and target with a computed `icmp` condition (`trySplitBranchValue`). -/
-example :
+theorem branch_on_icmp :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -169,7 +169,7 @@ example :
   · exact RegisterValue.IsRefinedBy.refl _
 
 /-- `switch` on poison (UB short-circuit). -/
-example :
+theorem switch_on_poison :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -189,7 +189,7 @@ example :
   llvm_symexec
 
 /-- Symbolic `switch` on both source and target (`trySplitSwitch` + `h_sw*`). -/
-example :
+theorem switch_symbolic :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -222,7 +222,7 @@ example :
 /-! ### Value attributes, `trySplitIte`, external calls, and `tryFinishHalted` -/
 
 /-- `noundef` parameter attribute (`simpValueAttrs`). -/
-example :
+theorem param_noundef :
     [llvm-definition|
       define i8 @f(i8 noundef %x) {
       entry:
@@ -239,7 +239,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- Symbolic `sdiv` hits `trySplitOnePoisonOr` and `trySplitIte`. -/
-example :
+theorem sdiv_symbolic :
     [llvm-definition|
       define i8 @f(i8 %x, i8 %y) {
       entry:
@@ -259,7 +259,7 @@ example :
 
 /-- External call exercises `stepByExec` (`event-refined`), `trySplitExtResult`,
 `llvm_norm_nocapture`, and `tryFinishHalted` (refined writes). -/
-example :
+theorem external_call :
     [llvm-definition|
       define i8 @f() {
       entry:

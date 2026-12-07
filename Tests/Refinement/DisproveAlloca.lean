@@ -20,7 +20,7 @@ placement. `llvm_disprove` certifies them all at once (`Disprove/Reloc.lean`): e
 interpreter's run with the objects moved, as long as no step observes where they are. -/
 
 /-- An unused `alloca`. -/
-example : ¬ ([llvm-definition|
+theorem alloca_unused : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %a = alloca i32
@@ -34,7 +34,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove
 
 /-- Two objects, stores and loads through both. -/
-example : ¬ ([llvm-definition|
+theorem alloca_two_objects : ¬ ([llvm-definition|
       define i32 @f(i32 %x) {
       entry:
         %a = alloca i32
@@ -57,7 +57,7 @@ example : ¬ ([llvm-definition|
 
 /-- `getelementptr` into an array object, an `alloca` with a count operand, and pointer comparisons
 that no placement changes (against null, and within one object). -/
-example : ¬ ([llvm-definition|
+theorem alloca_gep_array_and_compares : ¬ ([llvm-definition|
       define i32 @f(i32 %n, i32 %x) {
       entry:
         %a = alloca [4 x i32], align 4
@@ -106,7 +106,7 @@ example : True := by
 /-- Out-of-bounds pointers into two objects (case `0c69d8363a0481ea`): `a - 3` and `b - 2` meet
 only if `b` starts one byte before `a`, which disjoint objects cannot (`icmpFar`), so `ne` holds on
 every placement. -/
-example : ¬ ([llvm-definition|
+theorem alloca_out_of_bounds_pointers_never_meet : ¬ ([llvm-definition|
       define i1 @f() {
       entry:
         %a = alloca i8, i32 4, align 1
@@ -147,7 +147,7 @@ example : True := by
 /-- A longer certified run over an `alloca` (case `2937c0cac4f083ce`): certification is not bounded
 by the witness search's heartbeat budget, and the closing step does not unfold the configurations
 (both used to time out). -/
-example : ¬ ([llvm-definition|
+theorem alloca_long_run : ¬ ([llvm-definition|
       define i32 @f() {
       entry:
         %r = alloca i32, align 4

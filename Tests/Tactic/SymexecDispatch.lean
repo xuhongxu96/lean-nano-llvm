@@ -30,7 +30,7 @@ example (dl : AST.DataLayout) (cfg : SemanticsConfig) (regs : AssocMap AST.Ident
 
 /-! ### `condBrValue?` on `poison` and concrete `1#1` -/
 
-example :
+theorem branch_on_poison :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -52,7 +52,7 @@ example :
     unless r.isNone do throwError "expected none on condBr poison"
   llvm_symexec
 
-example :
+theorem branch_on_true :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -85,7 +85,7 @@ example : True := by
   trivial
 
 /-- `switchValue?` on `poison` scrutinee. -/
-example :
+theorem switch_on_poison :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -108,7 +108,7 @@ example :
   llvm_symexec
 
 /-- `switchValue?` on concrete `0#8` scrutinee. -/
-example :
+theorem switch_on_constant :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -132,7 +132,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- `trySplitSwitch` on empty case list (`cases = []`). -/
-example :
+theorem switch_without_cases :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -297,7 +297,7 @@ example (st : MachineState) (fn : AST.Definition) (x : BitVec 8) :
 
 /-- External call passing `poison` (from `arg0`) on source and `freeze`d value on target exercises
     `stepByExec "event-refined"` via `stepLastResort` both-calls path. -/
-example :
+theorem call_poison_vs_frozen_argument :
     [llvm-definition|
       define void @f(i8 %x) {
       entry:

@@ -35,7 +35,7 @@ private def defWithAllConstForms : AST.Definition := [llvm-definition|
 #guard (collectDefInts defWithAllConstForms).contains 3
 
 /-- `w > 64` candidate generation (`i128`) in `buildCandidatesForWidth`. -/
-example : ¬ ([llvm-definition|
+theorem search_i128_candidates : ¬ ([llvm-definition|
       define i128 @f(i128 %x) {
       entry:
         %y = add i128 %x, 1
@@ -50,7 +50,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove
 
 /-- Float value vs float value counterexample (`isCounterexampleConfig` float-value branch). -/
-example : ¬ ([llvm-definition|
+theorem search_float_value : ¬ ([llvm-definition|
       define float @f() {
       entry:
         ret float 1.0
@@ -64,7 +64,7 @@ example : ¬ ([llvm-definition|
   llvm_disprove
 
 /-- Float value vs float poison counterexample (`isCounterexampleConfig` float-poison branch). -/
-example : ¬ ([llvm-definition|
+theorem search_float_poison : ¬ ([llvm-definition|
       define float @f() {
       entry:
         ret float 1.0

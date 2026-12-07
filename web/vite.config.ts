@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 
@@ -23,6 +24,9 @@ const infoviewCss = {
 export default defineConfig({
   plugins: [infoviewCss],
   base: './',
+  // The infoview's package names a development build of its loader, which it does not ship. So
+  // `npm run dev` could not resolve it. Its production build is the only one there is.
+  resolve: { alias: { '@leanprover/infoview/loader': fileURLToPath(new URL('node_modules/@leanprover/infoview/dist/loader.production.min.js', import.meta.url)) } },
   define: { __LEAN_VERSION__: JSON.stringify(leanVersion) },
   server: { headers },
   preview: { headers },

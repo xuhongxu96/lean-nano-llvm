@@ -319,6 +319,10 @@ function App() {
   const latest = useRef({ current, synced, live, script, definitions })
   latest.current = { current, synced, live, script, definitions }
   const revealLatest = useRef<(range: Range) => void>(() => {})
+  // An editor asks for Lean's colors when it opens, and gets none if Lean does not have its
+  // text yet (a newly opened Definitions pane). So it is told to ask again once Lean has it.
+  const recolor = useRef(new Set<() => void>())
+  useEffect(() => { if (current) for (const changed of recolor.current) changed() }, [current])
   const servers = useMemo(() => {
     const server = (part: Part): EditorServer => {
       const shown = (file?: Synced) => file && region(file, part)
@@ -345,7 +349,12 @@ function App() {
           for (let waited = 0; waited < 2000 && !latest.current.current; waited += 20) await pause()
         },
         reveal: (range) => revealLatest.current(range),
-        onRefresh: (changed) => lean.listen({ refresh: changed, start: changed }),
+        // Lean asks for other things to be read again too (inlay hints), far more often.
+        onRefresh: (changed) => {
+          recolor.current.add(changed)
+          const stop = lean.listen({ refresh: (method) => { if (method.includes('semanticTokens')) changed() }, start: changed })
+          return () => { recolor.current.delete(changed); stop() }
+        },
       }
     }
     return { proof: server('proof'), definitions: server('definitions') }
@@ -358,6 +367,9 @@ function App() {
       return place ? diagnostics.flatMap((diagnostic) => {
         const message = diagnosticMessage(diagnostic)
         const range = regionRange(message, place)
+        // Lean says this at the end of a finished proof. The infoview shows it; underlining
+        // the proof for it would look like a remark about the proof.
+        if (message.text.trim() === 'Goals accomplished!') return []
         return range ? [{ ...range, message: message.text, severity: message.severity }] : []
       }) : []
     }
@@ -514,9 +526,11 @@ function App() {
                 }}>Restore default</button>
                 <button disabled={!header} onClick={download}>Download .lean</button>
               </div>}>
-                {statement && <div className="statement" title="The theorem the page states. `llvm_theorem := …` proves it.">
-                  <span>theorem</span> <code>{statement}</code>
-                </div>}
+                {/* Always there, so the editor below does not move when Lean states the theorem. */}
+                <div className="statement" title={statement ? 'The theorem the page states. `llvm_theorem := …` proves it.'
+                  : 'The theorem the page states is shown here once Lean has checked the inputs.'}>
+                  <span>theorem</span> {statement ? <code>{statement}</code> : <span>…</span>}
+                </div>
                 <Editor label="Lean proof" language="lean" value={script} markers={markers.proof}
                   onChange={(value) => { setScript(value); invalidate() }}
                   onCursor={(line, column) => { setPart('proof'); setCursor({ line, column }) }}

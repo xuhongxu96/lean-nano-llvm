@@ -20,7 +20,7 @@ open scoped LeanNanoLlvm.AST.Syntax
 /-! ### Target-only splits (`symexecLoop` L1934, L1936, L1938, L1940 & `switchValue?` target) -/
 
 /-- Target-only `condBr`: source is straight-line `select`, target branches on `noundef %c`. -/
-example (w : Nat) :
+theorem target_only_branch (w : Nat) :
     [llvm-definition|
       define i$(w) @f(i1 noundef %c, i$(w) %a, i$(w) %b) {
       entry:
@@ -46,7 +46,7 @@ example (w : Nat) :
   · exact RegisterValue.IsRefinedBy.refl _
 
 /-- Target-only `switch`: source returns constant 10, target switches on `noundef %x`. -/
-example :
+theorem target_only_switch :
     [llvm-definition|
       define i8 @f(i8 noundef %x) {
       entry:
@@ -68,7 +68,7 @@ example :
   · exact RegisterValue.IsRefinedBy.refl _
 
 /-- Target-only `freeze`: source returns `%x`, target freezes `%x`. -/
-example :
+theorem target_only_freeze :
     [llvm-definition|
       define i8 @f(i8 %x) {
       entry:
@@ -87,7 +87,7 @@ example :
   · exact RegisterValue.IsRefinedBy.refl _
 
 /-- Target-only `ptrtoint` exercises `stepByExec "right"` (`stepLastResort` L1835). -/
-example :
+theorem target_only_ptrtoint :
     [llvm-definition|
       define i64 @f(ptr %p) {
       entry:
@@ -109,7 +109,7 @@ example :
 
 /-- `fneg nsz` fails `evalFloatUnaryExec_fneg_no_nsz` on both source & target, hitting catch
 branches and falling back to `stepByExec`. -/
-example :
+theorem fneg_nsz_falls_back :
     [llvm-definition|
       define float @f() {
       entry:
@@ -129,7 +129,7 @@ example :
 
 /-- `extractvalue` is outside the O(1) fast-path dispatch, exercising `else return false` on both
 sides and falling back to `stepByExec "left"` and `"right"`. -/
-example :
+theorem extractvalue_falls_back :
     [llvm-definition|
       define i8 @f() {
       entry:
@@ -148,7 +148,7 @@ example :
   exact RegisterValue.IsRefinedBy.refl _
 
 /-- Repeated `udiv` with the same symbolic divisor exercises `trySplitIte` reuse of `h_ite_sym`. -/
-example :
+theorem repeated_udiv_same_divisor :
     [llvm-definition|
       define i8 @f(i8 %x, i8 %y) {
       entry:
@@ -169,7 +169,7 @@ example :
   all_goals exact RegisterValue.IsRefinedBy.refl _
 
 /-- Pointer-returning external call exercises `splitExtResultCase` non-`bv` / `nullOf` branch. -/
-example :
+theorem call_returning_pointer :
     [llvm-definition|
       define i1 @f() {
       entry:

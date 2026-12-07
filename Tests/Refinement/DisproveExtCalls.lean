@@ -24,7 +24,7 @@ def extEnv : RefinementEnv :=
   RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare i32 @ext(i32)]]⟩ .alive2
 
 /-- A dropped call: the values agree (zero), the events do not. -/
-example : ¬ ([llvm-definition|
+theorem call_dropped : ¬ ([llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       %r = call i32 @ext(i32 %x)
@@ -38,7 +38,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- An added call (the target's run has events, the source's none). -/
-example : ¬ ([llvm-definition|
+theorem call_added : ¬ ([llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       ret i32 0
@@ -52,7 +52,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- A call with a different argument (both runs have events). -/
-example : ¬ ([llvm-definition|
+theorem call_argument_changed : ¬ ([llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       %r = call i32 @ext(i32 %x)
@@ -68,7 +68,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- The same calls, different values afterwards. -/
-example : ¬ ([llvm-definition|
+theorem same_calls_different_values : ¬ ([llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       %r = call i32 @ext(i32 %x)
@@ -83,7 +83,7 @@ example : ¬ ([llvm-definition|
     ]) := by llvm_disprove [.bv 32 (.value 7#32)]
 
 /-- A call and an allocation: the relocated run with events. -/
-example : ¬ ([llvm-definition|
+theorem call_and_alloca : ¬ ([llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       %p = alloca i32
@@ -105,7 +105,7 @@ results (`%x = 0`, `%y = 2`), the environment of the refutation. -/
 def gen4Env : RefinementEnv :=
   RefinementEnv.ofTopLevel ⟨[.declaration [llvm-declaration| declare i4 @gen4()]]⟩ .alive2
 
-example : ¬ ([llvm-definition|
+theorem call_results_witness : ¬ ([llvm-definition|
     define i4 @f(i4 %m) {
     entry:
       %im = xor i4 %m, 15
@@ -167,7 +167,7 @@ def extVoidEnv : RefinementEnv :=
 
 /-- The source calls `@ext` and then has UB; a target that skips the call is not a refinement
 (it was, before: a source that can abort was refined by every target). -/
-example : ¬ ([llvm-definition|
+theorem call_skipped_before_source_ub : ¬ ([llvm-definition|
     define void @f(i32 %x) {
     entry:
       call void @ext(i32 %x)
@@ -203,7 +203,7 @@ set_option maxHeartbeats 1000000 in
 /-- Both sides make the same external call (no pointer argument): the calls are stepped together
 (`Config.IsRefinedBy.of_event_step_both`, by the interpreter's step on each side), and the
 continuations are compared under the environment's answer. -/
-example : [llvm-definition|
+theorem same_call_both_sides : [llvm-definition|
     define i32 @f(i32 %x) {
     entry:
       %y = add i32 %x, 0
@@ -219,7 +219,7 @@ example : [llvm-definition|
     ] := by llvm_refine
 
 /-- A source with UB before any event is refined by every target, also one that makes calls. -/
-example : [llvm-definition|
+theorem source_ub_before_any_event : [llvm-definition|
     define void @f(i32 %x) {
     entry:
       unreachable
