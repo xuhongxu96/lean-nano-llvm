@@ -31,6 +31,9 @@ test('cancels a waiting worker and recovers on a later run', async ({ page }) =>
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByText('Check cancelled.')).toBeVisible()
+  // A live check was due for the same inputs: it must not start the cancelled check again.
+  await page.waitForTimeout(600)
+  await expect(page.getByText('Check cancelled.')).toBeVisible()
   await page.unrouteAll()
   await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.getByRole('button', { name: 'Run', exact: true }).click()

@@ -104,6 +104,8 @@ function App() {
   const [revision, setRevision] = useState(0)
   const revisionRef = useRef(0)
   const runs = useRef(0)
+  // The revision of the inputs that the last run checked, or checks now.
+  const ran = useRef(-1)
   const clients = useRef({ browser: new LeanClient(connectBrowser), native: new LeanClient(connectNative) }).current
   const [checker, setChecker] = useState<Checker>(() => localStorage.getItem('checker') === 'native' ? 'native' : 'browser')
   const lean = clients[checker]
@@ -234,7 +236,7 @@ function App() {
     if (!mode) return
     // A newer run replaces this one: Lean's server stops checking the older text.
     const id = ++runs.current
-    const checkedRevision = revisionRef.current
+    const checkedRevision = ran.current = revisionRef.current
     const respond = (status: Result['status'], messages: string[]) => {
       if (revisionRef.current === checkedRevision) setResult({ status, messages, revision: checkedRevision })
     }
@@ -305,7 +307,9 @@ function App() {
   runLatest.current = run
   useEffect(() => {
     if (!live || !mode || result?.revision === revision) return
-    const timer = setTimeout(() => void runLatest.current(), 400)
+    // Not when a run of these inputs started meanwhile, by hand: it would run them again, even
+    // after that run was cancelled.
+    const timer = setTimeout(() => { if (ran.current !== revisionRef.current) void runLatest.current() }, 400)
     return () => clearTimeout(timer)
   }, [live, mode, revision])
 
