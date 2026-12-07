@@ -14,6 +14,7 @@ import 'monaco-editor/features/wordHighlighter/register.js'
 import 'monaco-editor/features/semanticTokens/register.js'
 // Likewise, this is the part that asks for the tokens of a whole document.
 import 'monaco-editor/editor/contrib/semanticTokens/browser/documentSemanticTokens.js'
+import { replaceAbbreviations } from './abbreviations'
 import { LLVM_IR, registerLlvmIr } from './llvmIr.js'
 import type { Position, Range } from './lsp/client'
 import { semanticTokens } from './lsp/connection'
@@ -354,6 +355,7 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
       current.current.onCursor?.(position.lineNumber, position.column)
     })
     servers.set(text, () => current.current.server)
+    const stopAbbreviations = language === 'lean' ? replaceAbbreviations(editor) : () => {}
     const position = ({ line, column }: EditorPosition) => text.validatePosition({ lineNumber: line, column })
     if (handle) handle.current = {
       edit(edits) {
@@ -373,6 +375,7 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
     return () => {
       if (handle) handle.current = null
       servers.delete(text)
+      stopAbbreviations()
       cursor.dispose()
       subscription.dispose()
       editor.dispose()

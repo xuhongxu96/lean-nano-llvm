@@ -42,7 +42,7 @@ test('certifies both default examples in the real browser runtime and invalidate
   expect(await terminal.innerText(), await results.innerText()).toBe('Proved')
   await expect(page.getByRole('button', { name: 'Download .lean' })).toBeEnabled()
   await page.getByLabel('Example').selectOption('addNsw')
-  await expect(results.getByText('Run again to check', { exact: false })).toBeVisible()
+  await expect(results.getByText('Out of date', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(terminal).toBeVisible({ timeout: 310_000 })
   expect(await terminal.innerText(), await results.innerText()).toBe('Disproved')
@@ -233,4 +233,25 @@ test('links to the repository', async ({ page }) => {
   await page.goto('./')
   await expect(page.getByRole('link', { name: 'Lean Nano LLVM on GitHub' }))
     .toHaveAttribute('href', 'https://github.com/xuhongxu96/lean-nano-llvm')
+})
+
+test('replaces Lean\'s Unicode abbreviations as they are typed', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('live', 'off'))
+  await page.goto('./')
+  const proof = page.getByRole('region', { name: 'Lean Proof' })
+  await proof.locator('.view-lines').click()
+  await page.keyboard.press('Control+A')
+  // The abbreviation is underlined while it is typed; the character after it finishes it.
+  await page.keyboard.type('\\to', { delay: 30 })
+  await expect(proof.locator('.abbreviation')).toHaveText('\\to')
+  await page.keyboard.type(' x', { delay: 30 })
+  await expect(proof.locator('.view-lines')).toHaveText('→ x')
+  // `\<>` puts the cursor between the brackets.
+  await page.keyboard.type(' \\<>a', { delay: 30 })
+  await expect(proof.locator('.view-lines')).toHaveText('→ x ⟨a⟩')
+  // The IR editors are not Lean: nothing is replaced there.
+  await page.getByRole('region', { name: 'LLVM IR' }).first().locator('.view-lines').click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.type('\\to x', { delay: 30 })
+  await expect(page.getByRole('region', { name: 'LLVM IR' }).first().locator('.view-lines')).toHaveText('\\to x')
 })

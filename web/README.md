@@ -401,6 +401,27 @@ They also start the native Lean helper and check a file through its language ser
 The browser tests use a production build served under a subpath.
 `LEAN_WASM_E2E=1` needs the WASM assets from `build-wasm.sh`.
 
+### The repository's own tests, in the page
+
+The repository's refinement tests (`Tests/**/*.lean`) are also inputs for the page.
+`test/repo-cases.ts` reads each test that the page can state, and makes it an IR module, a mode, and a script.
+
+- `npm test` checks all of them with native Lean, in the file the page generates.
+- `LEAN_WASM_CASES=1 npm run test:browser` checks all of them in the browser.
+  It opens each one as a share link and selects **Run**.
+  This takes several minutes for each browser.
+- `LEAN_WASM_CASES=Rewrites/Disprove npm run test:browser` runs only the cases whose names contain that text.
+
+The page can state a test when it compares two fixed functions:
+`ll_refines% "<module>"`, or `[llvm-definition| … ] ⊒ [llvm-definition| … ]`.
+
+It cannot state these, so they are left out:
+
+- A test about every bit width, such as `i$(w)`. The page's IR is LLVM text, which has no such width.
+- A test about definitions or modules built in Lean.
+- A proof that is a term, not a tactic script.
+- A proof that uses a lemma or a definition of the test files. The page's library does not have those.
+
 CI runs all of these on every pull request, with `LEAN_WASM_E2E=1`
 (`.github/workflows/web.yml`).
 If the browser tests fail, the run uploads the Playwright report.

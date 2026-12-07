@@ -342,6 +342,19 @@ function App() {
     if (place) scriptEditor.current?.reveal(place.start, place.end)
   }
 
+  // The page's verdict, beside the infoview's title: Lean's goals and messages are below it.
+  const tone = progress || !currentResult ? 'pending'
+    : ['Proved', 'Disproved'].includes(currentResult.status) ? 'certified'
+      : currentResult.status === 'Unresolved' ? 'unresolved' : 'invalid'
+  function verdict() {
+    const text = status || currentResult?.status || (result ? 'Out of date' : mode ? 'Not checked' : '')
+    return text && <span className={`verdict ${tone}`} role="status"
+      title={!progress && !currentResult && result ? 'Run again to check the current inputs and script.' : undefined}>{text}</span>
+  }
+  // What the page adds to the verdict, such as what a proof trusts, or why Lean did not run.
+  const notes = progress ? [] : currentResult ? currentResult.messages
+    : mode ? [] : ['Choose Prove or Disprove, then run Lean.']
+
   function download() {
     const url = URL.createObjectURL(new Blob([proofFile(header, script)], { type: 'text/plain;charset=utf-8' }))
     const anchor = document.createElement('a')
@@ -399,9 +412,7 @@ function App() {
         <input type="checkbox" checked={live} onChange={(event) => setLive(event.target.checked)} />Live
       </label>
       {progress && <button onClick={cancel}>Cancel</button>}
-      <div className="toolbar-status" role="status">
-        {status || currentResult?.status || (result ? 'Result out of date' : '')}
-      </div>
+      <div className="toolbar-status" />
       <button onClick={() => void share()} disabled={!!shareState}
         title="Copy a link to this IR, mode and proof">{shareState || 'Share'}</button>
       <label className="theme">Theme
@@ -444,16 +455,10 @@ function App() {
             </Panel>
             <PanelResizeHandle className="handle" />
             <Panel defaultSize={50} minSize={15}>
-              <Pane label="Lean Infoview">
-                {/* The page's own verdict; Lean's goals and messages are in the infoview below it. */}
-                <div className="results" aria-live="polite">
-                  {progress ? <p>{progress}</p> : currentResult ? <p
-                    className={['Proved', 'Disproved'].includes(currentResult.status) ? 'certified' : undefined}>
-                    {currentResult.status}
-                  </p> : <p>{result ? 'Run again to check the current inputs and script.'
-                    : 'Choose Prove or Disprove, then run Lean.'}</p>}
-                  {!progress && currentResult?.messages.map((message, index) => <pre key={index}>{message}</pre>)}
-                </div>
+              <Pane label="Lean Infoview" controls={verdict()}>
+                {notes.length > 0 && <div className={`notes ${tone}`} aria-live="polite">
+                  {notes.map((note, index) => <p key={index}>{note}</p>)}
+                </div>}
                 <Infoview client={lean} position={position} dark={dark} onEdit={applyEdits} onReveal={reveal} />
               </Pane>
             </Panel>
