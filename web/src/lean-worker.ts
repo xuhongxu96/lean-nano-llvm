@@ -287,10 +287,12 @@ function loadingProgress(packs: Pack[], runtimeSize: number) {
   let stored = 0
   let storedPacks = 0
   let reported = 0
+  let finished = false
   const library = () => compressed
     ? received < compressed ? `library ${megabytes(received)} of ${megabytes(compressed)} MB` : 'unpacking library'
     : `library ${storedPacks}/${packs.length}`
   const report = (force: boolean) => {
+    if (finished) return
     const now = performance.now()
     if (!force && now - reported < 100) return
     reported = now
@@ -318,6 +320,9 @@ function loadingProgress(packs: Pack[], runtimeSize: number) {
     stored: (pack: Pack) => { stored += pack.size; storedPacks++; report(storedPacks === packs.length) },
     runtimeReceived: (bytes: number) => { runtime += bytes; report(false) },
     phase: (next: Phase) => { phase = next; report(true) },
+    // Loading is over. A pack worker still reports the last bytes it counted, up to 100 ms late:
+    // a report after `ready` would put the loading label back on the page, over the verdict.
+    finish: () => { finished = true },
   }
 }
 
@@ -353,6 +358,7 @@ async function start(assetRoot: string, buildRoot: string, packWorker: string, d
   const loading = loadPacks(runtimeReady, packWorker, root, cache, packs, progress)
   booted(boot(root, cache, progress))
   const [runtime] = await Promise.all([runtimeReady, loading])
+  progress.finish()
   runtime._lean_web_files_complete()
   void dropOtherVersions(cache)
   return runtime

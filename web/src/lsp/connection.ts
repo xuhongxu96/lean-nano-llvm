@@ -97,6 +97,7 @@ export const connectBrowser: Connect = ({ onMessage, onClose, onLoading }) => {
     const post = (message: Message) => started.postMessage({ type: 'lsp', message: JSON.stringify(message) } satisfies WorkerRequest)
     let initialize: Message | null = null
     let opened = false
+    let ready = false
     const send = (message: Message) => {
       if (message.method === 'initialize') {
         initialize = message
@@ -119,8 +120,10 @@ export const connectBrowser: Connect = ({ onMessage, onClose, onLoading }) => {
     started.onmessage = ({ data }: MessageEvent<WorkerEvent>) => {
       if (worker !== started) return
       if (data.type === 'progress') {
-        onLoading({ label: data.label, fraction: data.fraction })
+        // Nothing loads once Lean is ready; a late report must not bring the loading label back.
+        if (!ready) onLoading({ label: data.label, fraction: data.fraction })
       } else if (data.type === 'ready') {
+        ready = true
         onLoading(null)
         resolve({ uri: browserUri, send, close: () => stop(new Error('Lean was stopped.')) })
       } else if (data.type === 'lsp') {
