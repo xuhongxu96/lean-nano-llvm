@@ -43,12 +43,13 @@ smoke tests.
 ## 1. Reproducibility
 
 * **Pinned inputs.** [`tools/pins.env`](tools/pins.env) fixes the llvm-project commit (the same
-  one `scripts/run_llubi_tests.sh` uses) and the Alive2 commit. `build_oracles.sh` builds llubi,
-  `alive-tv` and the LLVM utilities from one LLVM build at that commit (Release, assertions on,
-  RTTI and EH on, X86 target), so both oracles and every corpus filter use the same IR parser and
-  verifier. It writes the exact revisions, the Z3 version and the compiler to
-  `.oracles/versions.json`. `collect` refuses checkouts that differ from the pins unless
-  `--allow-unpinned` is given, and records the revisions it used in `corpus/corpus.json`.
+  one `scripts/run_llubi_tests.sh` uses), the Alive2 commit and `Z3_TAG`. `build_oracles.sh`
+  builds llubi, `alive-tv`, the LLVM utilities from one LLVM build at that commit (Release,
+  assertions on, RTTI and EH on, X86 target) and Z3 from source at `Z3_TAG` (linked via RPATH),
+  so both oracles and every corpus filter use the same IR parser and verifier. It writes the exact
+  revisions, the Z3 version and the compiler to `.oracles/versions.json`. `collect` refuses
+  checkouts that differ from the pins unless `--allow-unpinned` is given, and records the
+  revisions it used in `corpus/corpus.json`.
 * **Provenance.** `dt provenance` writes `work/provenance.json`: pins, oracle build record, tool
   `--version` strings, the lean-nano-llvm commit and whether the tree was dirty, host and time.
 * **Seeds.** All randomness comes from `random.Random(derive_seed(global_seed, unit_id, purpose,
@@ -273,8 +274,15 @@ in configuration (undef inputs, data layout), and each needs a written root caus
 `dt report` (`dt/report.py`) derives every table from these files only, and writes each as CSV,
 a booktabs LaTeX table and Markdown (`report/summary.md`): `corpus_funnel`, `corpus_features`,
 `mutation_operators`, `llubi_verdicts`, `llubi_mismatch_channels`, `alive2_verdicts`,
-`alive2_sanity`, `lean_obligations`, `refinement_confusion`, `refinement_summary` and `cost`. Each record carries its
-unit's feature classes, so any table can be broken down by feature.
+`alive2_sanity`, `lean_obligations`, `refinement_confusion`, `refinement_summary`,
+`refinement_confusion_by_origin` and `cost`. Each record carries its unit's feature classes, so
+any table can be broken down by feature.
+
+Helper scripts in `tools/` support multi-core sharded runs (`tools/run_shards.sh`), refreshing the
+`alive2-tests` slice without re-running `llubi` (`tools/update_alive2_dataset.py`), and plotting
+all summary figures including `refinement_full_overview` (`tools/figures.py`, supporting `--only`).
+Curated tables, figures and provenance for the latest campaign snapshot live under
+[`results/README.md`](results/README.md) and [`results/summary.md`](results/summary.md).
 
 ## 7. Threats to validity (to address in the paper)
 
@@ -298,11 +306,12 @@ per unit, 4 argument vectors per function and per mutant) produces:
 
 | Stage | Count |
 |---|---|
-| Corpus candidates / accepted units | 58,604 / 49,054 (48,093 functions, 717 Alive2 tests, 244 programs) |
-| Rejected / duplicates | 7,544 (7,441 target-specific) / 2,006 |
-| Mutants drawn / valid | 344,924 / 340,570 |
-| Refinement pairs | 378,039 (714 Alive2 tests, 37,300 `opt`, 340,025 mutation) |
+| Corpus candidates / accepted units | 58,645 / 49,087 (48,093 functions, 750 Alive2 tests, 244 programs) |
+| Rejected / duplicates | 7,552 (7,441 target-specific) / 2,006 |
+| Mutants drawn / valid | 344,987 / 340,633 |
+| Refinement pairs | 378,135 (747 Alive2 tests, 37,300 `opt`, 340,088 mutation) |
 | Execution cases | 1,524,148 (5,843 subjects without a driver) |
 
 Generating the dataset takes about 3 hours on 4 cores. Findings and bugs discovered by running this
-dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md).
+dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md), and the latest curated
+tables and figures are archived in [`results/`](results/README.md).
