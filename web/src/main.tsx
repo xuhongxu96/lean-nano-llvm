@@ -151,7 +151,11 @@ function App() {
   async function check(text: string, proof?: Synced) {
     setSynced(proof)
     setDiagnostics([])
-    return (await lean.check(text, setProgress)).diagnostics.map(diagnosticMessage)
+    const checked = await lean.check(text, setProgress)
+    // Lean sends its messages as it finds them. It sends none for a text it has already: a
+    // second check of the same file. So the messages it has are taken here as well.
+    setDiagnostics(checked.diagnostics)
+    return checked.diagnostics.map(diagnosticMessage)
   }
 
   function cancel() {
@@ -575,7 +579,12 @@ function App() {
                   <h3>Counterexample</h3>
                   <dl>{witness.map(([name, value], index) => <div key={index}><dt>{name} =</dt><dd>{value}</dd></div>)}</dl>
                 </div>}
-                <Infoview client={lean} position={position} dark={dark} onEdit={applyEdits} onReveal={reveal} />
+                <Infoview client={lean} position={position} dark={dark} onEdit={applyEdits} onReveal={reveal}
+                  onRestart={() => {
+                    // As in VS Code: a new Lean for the file. Then the page checks it again, as **Run** does.
+                    lean.stop(new Error('Lean was restarted.'))
+                    void runLatest.current()
+                  }} />
               </Pane>
             </Panel>
           </PanelGroup>

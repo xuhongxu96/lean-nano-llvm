@@ -188,6 +188,7 @@ The page talks to Lean's own language server, the one editors use.
   - It shows Lean's messages: the ones at the cursor, and all of them under **All Messages**.
   - Point at a part of a goal to see its type and documentation. Click to keep that open.
   - Click a suggestion, such as the one of `simp?`, to put it into the script.
+  - **Restart File** starts Lean again and checks the file again, as **Run** does.
 - **Layout.** The small button left of **Restore default** moves the infoview beside the proof, as a third column.
   Select it again to move the infoview back below. The page remembers your choice.
 - **Hover.** Hover over a tactic or a name in the script to see its type and documentation.
