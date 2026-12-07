@@ -67,6 +67,15 @@ syntax "(" &"memory" " := " term ", " term ")" : disproveWitnessOpt
 values in the counterexample. A heuristic only: the run they give is checked like any other. -/
 syntax "(" &"hints" " := " "[" num,* "]" ")" : disproveWitnessOpt
 
+/-- Tell an editor the counterexample: a silent message at the tactic, which the web playground
+shows as a table. The language server passes it on; the command line does not print it. -/
+private def reportCounterexample (stx : Syntax) (args : List AST.RawId) (values : List String) : TacticM Unit := do
+  let names := args.map fun
+    | .name s => s!"%{s}"
+    | .anonymous n => s!"%{n}"
+  let record := Json.mkObj [("args", toJson ((names.zip values).map fun (n, v) => #[n, v]))]
+  logAt stx ("LLVM_WEB_COUNTEREXAMPLE " ++ record.compress) (severity := .information) (isSilent := true)
+
 /-- Disprove an unsound LLVM IR refinement `¬ (src ⊒ tgt)` by a witness: the arguments, and
 optionally the results of the calls of external functions in the order they are made
 (`ExtEnv.ofResults`; default: every call returns zero) and a module whose initialized memory (its
@@ -108,7 +117,10 @@ elab_rules : tactic
       | `(disproveWitnessOpt| (hints := [$ns,*])) =>
         hints := ns.getElems.toList.map (·.getNat)
       | _ => throwUnsupportedSyntax
+    let (_, srcExpr, _) ← extractNotDefRefines
     proveDisproofWithExpr argsExpr extExpr? modExpr? globalsExpr? hints placementsExpr? memory?
+    reportCounterexample (← getRef) (← evalDef srcExpr).args
+      (args.getElems.toList.map fun arg => (arg.raw.reprint.getD "").trimAscii.toString)
 
 /-- A setting of `llvm_disprove`'s search: `(heartbeats := N)` (thousands; deterministic) or
 `(timeout := ms)` (wall clock; a safety net, not deterministic). -/
@@ -150,6 +162,7 @@ private def runDisproveSearch (stx : Syntax) (hbBudget : Nat) (timeoutMs? : Opti
   | .ok witness =>
     let argsExpr := quoteRegisterValueList witness
     proveDisproofWithExpr argsExpr
+    reportCounterexample stx srcDef.args (witness.map formatRegisterValue)
     if suggest then
       let elemTerms ← witness.toArray.mapM fun v =>
         Lean.PrettyPrinter.delab (quoteRegisterValue v)

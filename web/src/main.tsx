@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels'
-import { Editor, setEditorTheme, type EditorHover, type EditorMarker } from './editor'
+import { Editor, setEditorTheme, type EditorHandle, type EditorMarker, type EditorServer } from './editor'
+import { Infoview, type FileEdit } from './infoview/Infoview'
+import { LeanClient, Superseded, type Diagnostic, type Range } from './lsp/client'
+import { connectBrowser, connectNative, type Loading } from './lsp/connection'
 import {
-  defaultTactic, examples, inspectModule, leanMessages, proofFile, scriptIndent, scriptRange, scriptStart, selectPair,
-  theoremHeader, warmup, type LeanMessage, type Mode, type Pair,
+  certificate, certifyLine, counterexample, definitionsFromIr, definitionsHeader, definitionsRegion, proofRegion, regionRange, toEditor, toFile, type Region, defaultProof, diagnosticMessage, goalStatement,  examples, filePosition, inspectModule, proofFile,
+  selectPair, theoremHeader, warmup, type Mode, type Pair,
 } from './proof'
-import type { GoalsAnswer, HoverAnswer, Position } from './protocol'
-import { NativeLean } from './native'
 import { ProgressBar } from './ProgressBar'
-import { LeanWorker, type Loading } from './runtime'
-import { readShareHash, shareHash, type Shared } from './share/link'
+import { Examples } from './Examples'
+import { readShareHash, shareHash, type Inputs } from './share/link'
 import './style.css'
 
 type Side = keyof Pair
 type Theme = 'system' | 'light' | 'dark'
-// Where Lean runs: in this page (WASM), or natively through scripts/lean-helper.ts.
+// Where Lean's language server runs: in this page (WASM), or natively through scripts/lean-helper.ts.
 type Checker = 'browser' | 'native'
 type ModuleInfo = { functions: string[]; hasGlobals: boolean } | { error: string }
 interface Result {
@@ -23,14 +24,17 @@ interface Result {
   messages: string[]
   revision: number
 }
-/** The last check of a proof file: its theorem, script, and Lean's messages about it. */
-interface Checked {
+/** The proof file Lean's server has: its theorem and script. */
+interface Synced {
   header: string
   script: string
-  messages: LeanMessage[]
-  /** Checked by the browser runtime, whose last file the goal view asks about. */
-  browser: boolean
+  /** The definitions in the header, in the Definitions mode. */
+  definitions?: string
 }
+/** The editors that show a part of the proof file. */
+type Part = 'definitions' | 'proof'
+const region = (file: Synced, part: Part): Region | undefined => part === 'proof' ? proofRegion(file.header, file.script)
+  : file.definitions === undefined ? undefined : definitionsRegion(file.definitions)
 
 const sideNames: Record<Side, string> = { source: 'Source', target: 'Target' }
 const sides: Side[] = ['source', 'target']
@@ -43,20 +47,10 @@ function parseMarkers(result?: ModuleInfo): EditorMarker[] {
   return [{ line: line ? Number(line[1]) : 1, message: result.error }]
 }
 
-/** The proof file position of a script position (lines and columns from 1, as in the editor). */
-function filePosition(header: string, script: string, line: number, column: number): Position {
-  // proofFile indents the lines that are not empty.
-  const indent = script.split('\n')[line - 1] ? scriptIndent : 0
-  return { line: scriptStart(header) + line - 1, character: column - 1 + indent }
-}
-
-/** The script position (from 1) of a proof file position, clamped to the script's start. */
-function editorPosition(header: string, position: Position) {
-  return { line: position.line - scriptStart(header) + 1, column: Math.max(position.character - scriptIndent, 0) + 1 }
-}
-
 const repository = 'https://github.com/xuhongxu96/lean-nano-llvm'
 
+const preNote = 'The page found no values of the parameters that satisfy the precondition (pre). ' +
+  'If there are none, the theorem says nothing: check the precondition.'
 const compilerNote = 'This proof uses bv_decide or native_decide, so it also trusts Lean\'s compiler ' +
   '(the axiom Lean.ofReduceBool), not only Lean\'s kernel.'
 
@@ -77,9 +71,10 @@ function useElapsed(text: string) {
   return text && seconds >= 3 ? `${text} ${seconds} s` : text
 }
 
-function Pane({ label, controls, children }: { label: string; controls?: ReactNode; children: ReactNode }) {
+/** A titled panel. `title` stands in place of the label as the visible title, such as a menu. */
+function Pane({ label, title, controls, children }: { label: string; title?: ReactNode; controls?: ReactNode; children: ReactNode }) {
   return <section className="pane" aria-label={label}>
-    <header className="pane-header"><h2>{label}</h2>{controls}</header>
+    <header className="pane-header">{title ? <h2 className="pane-title">{title}</h2> : <h2>{label}</h2>}{controls}</header>
     {children}
   </section>
 }
@@ -87,6 +82,11 @@ function Pane({ label, controls, children }: { label: string; controls?: ReactNo
 function App() {
   const [ir, setIr] = useState(examples.addZero.ir)
   const [mode, setMode] = useState<Mode | ''>('')
+  // What the left panel holds: an LLVM module, or Lean definitions of `src` and `tgt`.
+  const [input, setInput] = useState<Inputs['input']>('ir')
+  const [definitions, setDefinitions] = useState('')
+  // The editor the infoview follows: the one the cursor moved in last.
+  const [part, setPart] = useState<Part>('proof')
   const [script, setScript] = useState('')
   const [pair, setPair] = useState<Pair>({ source: '', target: '' })
   const [analysis, setAnalysis] = useState<{ ir: string; value: ModuleInfo }>({ ir: examples.addZero.ir, value: exampleModule })
@@ -94,45 +94,66 @@ function App() {
   const [progress, setProgress] = useState('')
   const [loading, setLoading] = useState<Loading | null>(null)
   const [result, setResult] = useState<Result>()
-  const [checked, setChecked] = useState<Checked>()
+  const [synced, setSynced] = useState<Synced>()
+  // Lean's messages about the file it has, as they arrive.
+  const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [cursor, setCursor] = useState({ line: 1, column: 1 })
-  const [goals, setGoals] = useState<{ checked: Checked; answer: GoalsAnswer }>()
+  const [dark, setDark] = useState(false)
   // Check a moment after each edit, as an editor does.
   const [live, setLive] = useState(() => localStorage.getItem('live') !== 'off')
   const [revision, setRevision] = useState(0)
   const revisionRef = useRef(0)
-  const lean = useRef(new LeanWorker(warmup)).current
-  const native = useRef(new NativeLean()).current
+  const runs = useRef(0)
+  const clients = useRef({ browser: new LeanClient(connectBrowser), native: new LeanClient(connectNative) }).current
   const [checker, setChecker] = useState<Checker>(() => localStorage.getItem('checker') === 'native' ? 'native' : 'browser')
+  const lean = clients[checker]
+  const editors = { proof: useRef<EditorHandle | null>(null), definitions: useRef<EditorHandle | null>(null) }
   const currentAnalysis = analysis.ir === ir ? analysis.value : undefined
   const selection = currentAnalysis ? selectPair(available(currentAnalysis), pair) : undefined
-  const header = mode && selection?.source && selection.target ? theoremHeader(ir, selection, mode) : ''
+  const header = !mode ? '' : input === 'definitions' ? definitionsHeader(definitions, mode)
+    : selection?.source && selection.target ? theoremHeader(ir, selection, mode) : ''
   const currentResult = result?.revision === revision ? result : undefined
   const status = useElapsed(progress || loading?.label || '')
 
   useEffect(() => {
-    lean.onProgress = setProgress
     lean.onLoading = setLoading
-    return () => lean.stop()
+    const stopListening = lean.listen({
+      notification: (method, params) => {
+        if (method === 'textDocument/publishDiagnostics' && (params as { uri: string }).uri === lean.uri) {
+          setDiagnostics((params as { diagnostics: Diagnostic[] }).diagnostics)
+        }
+      },
+      stop: () => {
+        setSynced(undefined)
+        setDiagnostics([])
+      },
+    })
+    return () => {
+      stopListening()
+      lean.onLoading = () => {}
+      lean.stop()
+      setLoading(null)
+    }
   }, [lean])
 
   useEffect(() => localStorage.setItem('live', live ? 'on' : 'off'), [live])
 
   useEffect(() => {
     localStorage.setItem('checker', checker)
-    // Native checks do not need the browser runtime, so only load it when it is chosen.
-    if (checker === 'browser') lean.warm()
+    // Load the browser's Lean before the first check, and warm it up. Native Lean starts with the
+    // first check: the helper may not be running.
+    if (checker === 'browser') lean.check(warmup.proof).catch(() => {})
   }, [lean, checker])
 
-  function compile(code: string) {
-    if (checker === 'browser') return lean.compile(code)
-    setProgress('Running native Lean…')
-    return native.compile(code)
+  /** Give Lean's server a file, and wait for its messages about it. */
+  async function check(text: string, proof?: Synced) {
+    setSynced(proof)
+    setDiagnostics([])
+    return (await lean.check(text, setProgress)).diagnostics.map(diagnosticMessage)
   }
 
   function cancel() {
     lean.stop()
-    native.stop()
   }
 
   useEffect(() => {
@@ -141,6 +162,7 @@ function App() {
       const dark = theme === 'dark' || (theme === 'system' && media.matches)
       document.documentElement.dataset.theme = dark ? 'dark' : 'light'
       setEditorTheme(dark)
+      setDark(dark)
     }
     apply()
     media.addEventListener('change', apply)
@@ -152,18 +174,31 @@ function App() {
   }
 
   function chooseMode(next: Mode | '') {
-    const pristine = !mode || script === defaultTactic(mode)
+    const pristine = !mode || script === defaultProof(mode)
     setMode(next)
-    if (pristine) setScript(next ? defaultTactic(next) : '')
+    if (pristine) setScript(next ? defaultProof(next) : '')
     invalidate()
   }
 
   /** Open the inputs of a share link. */
-  function openShared(shared: Shared) {
-    setIr(shared.ir)
-    setPair({ source: shared.source, target: shared.target })
+  function openShared(shared: Inputs) {
+    setInput(shared.input)
+    if (shared.input === 'definitions') setDefinitions(shared.text)
+    else {
+      setIr(shared.text)
+      setPair({ source: shared.source, target: shared.target })
+    }
     setMode(shared.mode)
-    setScript(shared.script)
+    setScript(shared.proof)
+    invalidate()
+  }
+
+  /** Change what the left panel holds. Each kind keeps its text. */
+  function chooseInput(next: Inputs['input']) {
+    // The definitions start as what the IR states, to be changed by hand.
+    if (next === 'definitions' && !definitions.trim()) setDefinitions(definitionsFromIr(ir, selection ?? pair))
+    setInput(next)
+    setPart('proof')
     invalidate()
   }
 
@@ -180,7 +215,9 @@ function App() {
   async function share() {
     setShareState('Making link…')
     try {
-      const hash = await shareHash({ mode, ir, script, source: pair.source, target: pair.target })
+      const hash = await shareHash({
+        mode, input, text: input === 'definitions' ? definitions : ir, proof: script, source: pair.source, target: pair.target,
+      })
       const url = new URL(location.href)
       url.hash = hash
       history.replaceState(null, '', url)
@@ -193,19 +230,10 @@ function App() {
     setTimeout(() => setShareState(''), 2000)
   }
 
-  function loadExample(key: string) {
-    const example = examples[key]
-    if (!example) return
-    setIr(example.ir)
-    setAnalysis({ ir: example.ir, value: exampleModule })
-    setPair({ source: '', target: '' })
-    setMode(example.mode)
-    setScript(defaultTactic(example.mode))
-    invalidate()
-  }
-
   async function run() {
-    if (!mode || progress) return
+    if (!mode) return
+    // A newer run replaces this one: Lean's server stops checking the older text.
+    const id = ++runs.current
     const checkedRevision = revisionRef.current
     const respond = (status: Result['status'], messages: string[]) => {
       if (revisionRef.current === checkedRevision) setResult({ status, messages, revision: checkedRevision })
@@ -213,115 +241,175 @@ function App() {
     setProgress('Preparing check…')
     setResult(undefined)
     try {
-      let inspected = currentAnalysis
-      if (!inspected) {
-        // The goal view asks about the runtime's last file, which this check replaces.
-        setChecked(undefined)
-        const { lines, exitCode } = await compile(inspectModule(ir))
-        const output = leanMessages(lines)
-        const prefix = 'LLVM_WEB_FUNCTIONS '
-        const listed = output.find(({ text, error }) => !error && text.startsWith(prefix))
-        if (exitCode !== 0 || !listed) {
-          const diagnostics = output.map(({ text }) => text).filter((text) => !text.startsWith(prefix))
-          throw new Error(diagnostics.join('\n') || 'Lean did not return the parsed functions.')
+      let inspected: ModuleInfo | undefined
+      let checkedHeader: string
+      const checkedDefinitions = input === 'definitions' ? definitions : undefined
+      if (checkedDefinitions !== undefined) {
+        checkedHeader = definitionsHeader(checkedDefinitions, mode)
+      } else {
+        inspected = currentAnalysis
+        if (!inspected) {
+          const output = await check(inspectModule(ir))
+          const prefix = 'LLVM_WEB_FUNCTIONS '
+          const listed = output.find(({ text, error }) => !error && text.startsWith(prefix))
+          if (!listed) {
+            throw new Error(output.map(({ text }) => text).join('\n') || 'Lean did not return the parsed functions.')
+          }
+          if (revisionRef.current !== checkedRevision) return
+          inspected = (JSON.parse(listed.text.slice(prefix.length)) as { result: ModuleInfo }).result
+          setAnalysis({ ir, value: inspected })
         }
-        if (revisionRef.current !== checkedRevision) return
-        inspected = (JSON.parse(listed.text.slice(prefix.length)) as { result: ModuleInfo }).result
-        setAnalysis({ ir, value: inspected })
+        if ('error' in inspected) return respond('Input error', [inspected.error])
+        if (!inspected.functions.length) return respond('Input error', ['The IR has no function definitions.'])
+        const selected = selectPair(inspected.functions, pair)
+        if (!selected.source || !selected.target) {
+          return respond('Select functions', [
+            'Choose the source and target functions above the IR. ' +
+            'By default, they are the first functions whose names start with src and tgt.'])
+        }
+        checkedHeader = theoremHeader(ir, selected, mode)
       }
-      if ('error' in inspected) return respond('Input error', [inspected.error])
-      if (!inspected.functions.length) return respond('Input error', ['The IR has no function definitions.'])
-      const selected = selectPair(inspected.functions, pair)
-      if (!selected.source || !selected.target) {
-        return respond('Select functions', [
-          'Choose the source and target functions above the IR. ' +
-          'By default, they are the first functions whose names start with src and tgt.'])
-      }
-      const checkedHeader = theoremHeader(ir, selected, mode)
       const checkedScript = script
-      setChecked(undefined)
-      const { lines, exitCode } = await compile(proofFile(checkedHeader, checkedScript))
-      const output = leanMessages(lines)
-      setChecked({ header: checkedHeader, script: checkedScript, messages: output, browser: checker === 'browser' })
-      const certificate = 'LLVM_WEB_CERTIFIED'
-      const certificates = output.filter(({ text }) => text === certificate || text === `${certificate} compiler`)
-      const certified = exitCode === 0 && certificates.length > 0 && !output.some(({ error }) => error)
-      const messages = output.filter((message) => !certificates.includes(message)).map((message) => {
-        const range = scriptRange(message, checkedHeader, checkedScript)
-        return range ? `Line ${range.line}: ${message.text}` : message.text
-      })
+      const output = await check(proofFile(checkedHeader, checkedScript), { header: checkedHeader, script: checkedScript, definitions: checkedDefinitions })
+      // The certificate is Lean's message at the `#llvm_web_certify` command, after the script.
+      const line = certifyLine(checkedHeader, checkedScript) + 1
+      const certificates = output.flatMap(({ text, pos }) => pos?.line === line ? certificate(text) ?? [] : [])
+      const certified = certificates.length > 0 && !output.some(({ error }) => error)
+      // Lean's own messages are in the infoview and the editor; these are the page's.
+      const messages: string[] = []
       if (certified) {
-        if (certificates.some(({ text }) => text.endsWith(' compiler'))) messages.push(compilerNote)
-        if (inspected.hasGlobals) {
+        if (certificates.some(({ compiler }) => compiler)) messages.push(compilerNote)
+        if (certificates.some(({ pre }) => pre === null)) messages.push(preNote)
+        if (inspected && 'hasGlobals' in inspected && inspected.hasGlobals) {
           messages.push('This theorem compares both functions under the same well-formed caller memory.')
         }
         if (checker === 'native') messages.push('Checked with native Lean.')
         respond(mode === 'prove' ? 'Proved' : 'Disproved', messages)
       } else {
-        respond('Unresolved', messages.length ? messages : ['Lean did not certify the theorem.'])
+        const errors = output.filter(({ error }) => error)
+        const shown = [proofRegion(checkedHeader, checkedScript), ...(checkedDefinitions === undefined ? [] : [definitionsRegion(checkedDefinitions)])]
+        const outside = errors.filter((message) => !shown.some((part) => regionRange(message, part))).map(({ text }) => text)
+        // Lean's errors in the script are in the infoview below; only the others need saying here.
+        respond('Unresolved', errors.length ? outside : ['Lean did not certify the theorem.'])
       }
     } catch (error) {
-      respond('Unresolved', [error instanceof Error ? error.message : String(error)])
+      if (!(error instanceof Superseded)) respond('Unresolved', [error instanceof Error ? error.message : String(error)])
     } finally {
-      setProgress('')
+      if (runs.current === id) setProgress('')
     }
   }
 
-  // Live checks: run once the input has not changed for a moment and no check is running. A run
-  // records the revision it checked, so this also re-runs after edits made during a check.
+  // Live checks: run once the input has not changed for a moment. A run records the revision it
+  // checked, and a newer run replaces a running one.
   const runLatest = useRef(run)
   runLatest.current = run
   useEffect(() => {
-    if (!live || !mode || progress || result?.revision === revision) return
-    const timer = setTimeout(() => void runLatest.current(), 700)
+    if (!live || !mode || result?.revision === revision) return
+    const timer = setTimeout(() => void runLatest.current(), 400)
     return () => clearTimeout(timer)
-  }, [live, mode, progress, result, revision])
+  }, [live, mode, revision])
 
-  // The goal view: the goals at the cursor, asked of the runtime's last check while it matches the
-  // editor. Lean's server answers from that check, as an editor's goal view does.
-  const current = checked?.browser && checked.header === header && checked.script === script ? checked : undefined
-  const latestChecked = useRef(checked)
-  latestChecked.current = checked
-  useEffect(() => {
-    if (!current) return
-    let stale = false
-    const timer = setTimeout(async () => {
-      const answer = await lean.query('goals', filePosition(current.header, current.script, cursor.line, cursor.column))
-      if (!stale) setGoals({ checked: current, answer: answer as GoalsAnswer })
-    }, 100)
-    return () => { stale = true; clearTimeout(timer) }
-  }, [lean, current, cursor])
+  // The Lean editors show parts of the proof file. While the server has this very text, an
+  // editor asks it for hovers, completions and so on, at the file's positions.
+  const current = synced && synced.header === header && synced.script === script ? synced : undefined
+  const latest = useRef({ current, synced, live, script, definitions })
+  latest.current = { current, synced, live, script, definitions }
+  const revealLatest = useRef<(range: Range) => void>(() => {})
+  const servers = useMemo(() => {
+    const server = (part: Part): EditorServer => {
+      const shown = (file?: Synced) => file && region(file, part)
+      return {
+        uri: () => shown(latest.current.current) && lean.uri,
+        request: (method, params) => lean.request(method, params),
+        toFile: ({ line, column }) => {
+          const place = shown(latest.current.current)
+          return place ? toFile(place, line, column) : null
+        },
+        toEditor: (position) => {
+          const place = shown(latest.current.current)
+          return place ? toEditor(place, position) : null
+        },
+        toEditorText: (text) => text,
+        // Completions are asked for while typing, before the live check has sent the new text.
+        prepare: async (text) => {
+          const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
+          const mine = () => part === 'proof' ? latest.current.script : latest.current.definitions
+          // First the page's state catches up with the editor, then the server with the page.
+          for (let waited = 0; waited < 500 && mine() !== text(); waited += 20) await pause()
+          if (latest.current.current || !latest.current.live) return
+          void runLatest.current()
+          for (let waited = 0; waited < 2000 && !latest.current.current; waited += 20) await pause()
+        },
+        reveal: (range) => revealLatest.current(range),
+        onRefresh: (changed) => lean.listen({ refresh: changed, start: changed }),
+      }
+    }
+    return { proof: server('proof'), definitions: server('definitions') }
+  }, [lean])
 
-  async function hover(line: number, column: number): Promise<EditorHover | null> {
-    if (!current) return null
-    const answer = await lean.query('hover', filePosition(current.header, current.script, line, column)) as HoverAnswer
-    // The text may have changed while Lean answered.
-    if (!answer || latestChecked.current !== current) return null
-    const start = editorPosition(current.header, answer.range.start)
-    const end = editorPosition(current.header, answer.range.end)
-    const inScript = start.line >= 1 && end.line >= 1
-    return {
-      contents: answer.contents,
-      range: inScript ? { line: start.line, column: start.column, endLine: end.line, endColumn: end.column } : undefined,
+  // Lean's messages about each part, shown in its editor until the next check of this theorem.
+  const markers = useMemo(() => {
+    const of = (part: Part) => {
+      const place = synced && synced.header === header ? region(synced, part) : undefined
+      return place ? diagnostics.flatMap((diagnostic) => {
+        const message = diagnosticMessage(diagnostic)
+        const range = regionRange(message, place)
+        return range ? [{ ...range, message: message.text, severity: message.severity }] : []
+      }) : []
+    }
+    return { proof: of('proof'), definitions: of('definitions') }
+  }, [diagnostics, synced, header])
+
+  // The theorem, as Lean stated it for the file it has.
+  const statement = useMemo(() => synced && synced.header === header
+    ? diagnostics.flatMap(({ message }) => goalStatement(message) ?? [])[0] : undefined, [diagnostics, synced, header])
+
+  // The counterexample of the disproof Lean has checked.
+  const witness = useMemo(() => synced && synced.header === header && currentResult?.status === 'Disproved'
+    ? diagnostics.flatMap(({ message }) => counterexample(message) ?? []) : [], [diagnostics, synced, header, currentResult])
+
+  // The infoview follows the cursor, at its position in the file the server has.
+  const followed = synced && (region(synced, part) ?? region(synced, 'proof'))
+  const position = followed ? toFile(followed, cursor.line, cursor.column) : undefined
+
+  /** A place of the proof file in the editor that shows it; `null` if none does. */
+  function inEditor(range: Range) {
+    const file = latest.current.synced
+    for (const part of ['proof', 'definitions'] as const) {
+      const place = file && region(file, part)
+      const start = place && toEditor(place, range.start)
+      const end = place && toEditor(place, range.end)
+      if (start && end) return { editor: editors[part].current, start, end }
+    }
+    return null
+  }
+
+  // The infoview changes the text: it inserts a suggested tactic, for example.
+  function applyEdits(edits: FileEdit[]) {
+    for (const { range, newText } of edits) {
+      const place = inEditor(range)
+      place?.editor?.edit([{ start: place.start, end: place.end, text: newText }])
     }
   }
 
-  // Lean's messages about the script, shown in the editor until the next check of this theorem.
-  const proofMarkers = useMemo(() => checked && checked.header === header ? checked.messages.flatMap((message) => {
-    const range = scriptRange(message, checked.header, checked.script)
-    return range ? [{ ...range, message: message.text, severity: message.severity }] : []
-  }) : [], [checked, header])
-
-  // The goals at the cursor, shown in Results between the status and Lean's messages.
-  function goalView() {
-    if (progress || !current || goals?.checked !== current) return null
-    if (!goals.answer) return <p className="hint">Place the cursor in the proof to see its goals.</p>
-    if (!goals.answer.length) return <p>No goals</p>
-    return <>
-      <p>{goals.answer.length === 1 ? '1 goal' : `${goals.answer.length} goals`}</p>
-      {goals.answer.map((goal, index) => <pre className="goal" key={index}>{goal}</pre>)}
-    </>
+  function reveal(range: Range) {
+    const place = inEditor(range)
+    place?.editor?.reveal(place.start, place.end)
   }
+  revealLatest.current = reveal
+
+  // The page's verdict, beside the infoview's title: Lean's goals and messages are below it.
+  const tone = progress || !currentResult ? 'pending'
+    : ['Proved', 'Disproved'].includes(currentResult.status) ? 'certified'
+      : currentResult.status === 'Unresolved' ? 'unresolved' : 'invalid'
+  function verdict() {
+    const text = status || currentResult?.status || (result ? 'Out of date' : mode ? 'Not checked' : '')
+    return text && <span className={`verdict ${tone}`} role="status"
+      title={!progress && !currentResult && result ? 'Run again to check the current inputs and script.' : undefined}>{text}</span>
+  }
+  // What the page adds to the verdict, such as what a proof trusts, or why Lean did not run.
+  const notes = progress ? [] : currentResult ? currentResult.messages
+    : mode ? [] : ['Choose Prove or Disprove, then run Lean.']
 
   function download() {
     const url = URL.createObjectURL(new Blob([proofFile(header, script)], { type: 'text/plain;charset=utf-8' }))
@@ -332,9 +420,22 @@ function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  function irPane() {
+  function inputPane() {
     const names = available(currentAnalysis)
-    return <Pane label="LLVM IR" controls={<div className="pane-actions">
+    const kind = <select aria-label="Input" value={input} title="What to compare: functions of an LLVM module, or Lean definitions with parameters such as a bit width"
+      onChange={(event) => chooseInput(event.target.value as Inputs['input'])}>
+      <option value="ir">LLVM IR</option>
+      <option value="definitions">Definitions</option>
+    </select>
+    if (input === 'definitions') {
+      return <Pane label="Definitions" title={kind}>
+        <Editor label="Lean definitions" language="lean" value={definitions} markers={markers.definitions}
+          onChange={(value) => { setDefinitions(value); invalidate() }}
+          onCursor={(line, column) => { setPart('definitions'); setCursor({ line, column }) }}
+          server={servers.definitions} handle={editors.definitions} firstLine={definitionsRegion(definitions).start + 1} />
+      </Pane>
+    }
+    return <Pane label="LLVM IR" title={kind} controls={<div className="pane-actions">
       {sides.map((side) => <label className="function" key={side}>{sideNames[side]}
         <select aria-label={`${sideNames[side]} function`} value={selection?.[side] ?? ''} disabled={!names.length}
           onChange={(event) => { setPair({ ...pair, [side]: event.target.value }); invalidate() }}>
@@ -360,29 +461,24 @@ function App() {
   return <div className="app">
     <header className="toolbar">
       <h1>Lean Nano LLVM</h1>
-      <select aria-label="Example" value="" onChange={(event) => loadExample(event.target.value)}>
-        <option value="" disabled>Examples</option>
-        {Object.entries(examples).map(([key, example]) => <option value={key} key={key}>{example.label}</option>)}
-      </select>
+      <Examples onOpen={openShared} />
       <select aria-label="Proof mode" value={mode} onChange={(event) => chooseMode(event.target.value as Mode | '')}>
         <option value="" disabled>Prove or disprove</option>
         <option value="prove">Prove</option>
         <option value="disprove">Disprove</option>
       </select>
-      <select aria-label="Checker" value={checker} disabled={!!progress}
+      <select aria-label="Checker" value={checker}
         title="Native Lean runs through the helper started with: npm run lean-helper"
         onChange={(event) => { setChecker(event.target.value as Checker); invalidate() }}>
         <option value="browser">Browser Lean</option>
         <option value="native">Native Lean</option>
       </select>
-      <button className="primary" disabled={!mode || !!progress} onClick={run}>Run</button>
+      <button className="primary" disabled={!mode} onClick={run}>Run</button>
       <label className="live" title="Check again a moment after each edit">
         <input type="checkbox" checked={live} onChange={(event) => setLive(event.target.checked)} />Live
       </label>
       {progress && <button onClick={cancel}>Cancel</button>}
-      <div className="toolbar-status" role="status">
-        {status || currentResult?.status || (result ? 'Result out of date' : '')}
-      </div>
+      <div className="toolbar-status" />
       <button onClick={() => void share()} disabled={!!shareState}
         title="Copy a link to this IR, mode and proof">{shareState || 'Share'}</button>
       <label className="theme">Theme
@@ -403,38 +499,38 @@ function App() {
     </header>
     <main className={narrow ? 'workspace workspace-narrow' : 'workspace'}>
       <PanelGroup direction={narrow ? 'vertical' : 'horizontal'} key={narrow ? 'narrow' : 'wide'}>
-        <Panel defaultSize={47} minSize={24}>{irPane()}</Panel>
+        <Panel defaultSize={47} minSize={24}>{inputPane()}</Panel>
         <PanelResizeHandle className="handle" />
         <Panel defaultSize={53} minSize={24}>
           <PanelGroup direction="vertical">
-            <Panel defaultSize={65} minSize={20}>
+            <Panel defaultSize={50} minSize={15}>
               <Pane label="Lean Proof" controls={<div className="pane-actions">
-                <button disabled={!mode || script === defaultTactic(mode)} onClick={() => {
-                  if (mode) { setScript(defaultTactic(mode)); invalidate() }
+                <button disabled={!mode || script === defaultProof(mode)} onClick={() => {
+                  if (mode) { setScript(defaultProof(mode)); invalidate() }
                 }}>Restore default</button>
                 <button disabled={!header} onClick={download}>Download .lean</button>
               </div>}>
-                {header && <details className="statement">
-                  <summary>Generated theorem</summary>
-                  <pre>{header}</pre>
-                </details>}
-                <Editor label="Lean tactic script" language="lean" value={script} markers={proofMarkers}
+                {statement && <div className="statement" title="The theorem the page states. `llvm_theorem := …` proves it.">
+                  <span>theorem</span> <code>{statement}</code>
+                </div>}
+                <Editor label="Lean proof" language="lean" value={script} markers={markers.proof}
                   onChange={(value) => { setScript(value); invalidate() }}
-                  onCursor={(line, column) => setCursor({ line, column })} hover={hover} />
+                  onCursor={(line, column) => { setPart('proof'); setCursor({ line, column }) }}
+                  server={servers.proof} handle={editors.proof}
+                  firstLine={header ? proofRegion(header, script).start + 1 : 1} />
               </Pane>
             </Panel>
             <PanelResizeHandle className="handle" />
-            <Panel defaultSize={35} minSize={16}>
-              <Pane label="Results">
-                <div className="results" aria-live="polite">
-                  {progress ? <p>{progress}</p> : currentResult ? <p
-                    className={['Proved', 'Disproved'].includes(currentResult.status) ? 'certified' : undefined}>
-                    {currentResult.status}
-                  </p> : <p>{result ? 'Run again to check the current inputs and script.'
-                    : 'Choose Prove or Disprove, then run Lean.'}</p>}
-                  {goalView()}
-                  {!progress && currentResult?.messages.map((message, index) => <pre key={index}>{message}</pre>)}
-                </div>
+            <Panel defaultSize={50} minSize={15}>
+              <Pane label="Lean Infoview" controls={verdict()}>
+                {notes.length > 0 && <div className={`notes ${tone}`} aria-live="polite">
+                  {notes.map((note, index) => <p key={index}>{note}</p>)}
+                </div>}
+                {witness.length > 0 && <div className="witness" aria-label="Counterexample">
+                  <h3>Counterexample</h3>
+                  <dl>{witness.map(([name, value], index) => <div key={index}><dt>{name} =</dt><dd>{value}</dd></div>)}</dl>
+                </div>}
+                <Infoview client={lean} position={position} dark={dark} onEdit={applyEdits} onReveal={reveal} />
               </Pane>
             </Panel>
           </PanelGroup>

@@ -135,9 +135,24 @@ private def runCounting (fuel used : Nat) (o : OracleState) (c : Semantics.Confi
       runCounting n (used + 1) o1 c1
     | _ => (c, used)
 
+/-- The events of a run of at most `fuel` steps, after `events`: the trace of `runSteps fuel o c`.
+`runSteps` is written with `Nat.rec` so that the kernel can reduce it. Run as a program, it nests
+one call for each unit of fuel, used or not: 10000 calls for the default `maxSteps`, which is more
+stack than a browser gives Lean (the web playground). This loop is tail-recursive. -/
+private def runEventsFrom (fuel : Nat) (o : OracleState) (c : Semantics.Config)
+    (events : Array TraceEvent) : Array TraceEvent :=
+  match fuel with
+  | 0 => events
+  | n + 1 =>
+    match c with
+    | .running _ =>
+      let (ev, c1, o1) := execStep o c
+      runEventsFrom n o1 c1 (events ++ ev.toArray)
+    | _ => events
+
 /-- The events a run emits (whether the trace is empty decides whether its termination counts). -/
 private def runEvents (fuel : Nat) (c : Semantics.Config) : List TraceEvent :=
-  (runSteps fuel default c).1
+  (runEventsFrom fuel default c #[]).toList
 
 private def evalArgs (e : Expr) : MetaM (List RegisterValue) :=
   evalExprSafe (List RegisterValue) (mkApp (mkConst ``List [levelZero]) (mkConst ``RegisterValue)) e
@@ -252,7 +267,7 @@ def replaceTargetByExecution (env : RefinementEnv) (w : WitnessCtx) (srcExpr tgt
   let oracles := (targetOracleSources w.hints src tgt).flatMap (·.oracles)
   let runWith (o : OracleState) : Semantics.Config × Nat × List TraceEvent :=
     let (cf, used) := runCounting cfg.maxSteps 0 o c0
-    (cf, used, (runSteps (used + 1) o c0).1)
+    (cf, used, (runEventsFrom (used + 1) o c0 #[]).toList)
   let first := oracles.head!
   let pick : Expr × Semantics.Config × Nat × List TraceEvent := match oracle? with
     | some (o, oE) => (oE, runWith o)

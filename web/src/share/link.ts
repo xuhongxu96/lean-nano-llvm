@@ -1,13 +1,15 @@
-// Share links carry the playground's inputs in the URL's hash: "#1" and then the inputs as
-// codec.ts codes them. The "1" names the version of the codec, its model and corpus. A new
-// version gets a new character and keeps the old ones, so that old links still open.
+// Share links carry the playground's inputs in the URL's hash: "#2" and then the inputs as
+// codec.ts codes them. The "2" names the version of the codec, its model and corpus. A new
+// version gets a new character. (Version 1 was never released: its links do not open.)
 import type { Shared } from './codec'
+import { fromShared, toShared, type Inputs } from './inputs'
 import type { ShareCall, ShareRequest, ShareResponse } from './share-worker'
 import ShareWorker from './share-worker?worker'
 
-export type { Shared } from './codec'
 
-const VERSION = '1'
+export type { Inputs } from './inputs'
+
+const VERSION = '2'
 
 let worker: Worker | undefined
 let nextId = 0
@@ -30,15 +32,15 @@ function ask(request: ShareCall): Promise<string | Shared> {
 }
 
 /** The hash of a link to these inputs. */
-export async function shareHash(shared: Shared): Promise<string> {
-  return `#${VERSION}${await ask({ type: 'encode', shared }) as string}`
+export async function shareHash(inputs: Inputs): Promise<string> {
+  return `#${VERSION}${await ask({ type: 'encode', shared: toShared(inputs) }) as string}`
 }
 
 /** The inputs a link's hash carries, if it is a share link that reads. */
-export async function readShareHash(hash: string): Promise<Shared | undefined> {
+export async function readShareHash(hash: string): Promise<Inputs | undefined> {
   if (hash.length < 3 || hash[1] !== VERSION) return undefined
   try {
-    return await ask({ type: 'decode', link: hash.slice(2) }) as Shared
+    return fromShared(await ask({ type: 'decode', link: hash.slice(2) }) as Shared)
   } catch {
     return undefined // Not a link of ours, or cut short.
   }

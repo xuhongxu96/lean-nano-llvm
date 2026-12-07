@@ -200,3 +200,71 @@ patch("library/ir_interpreter.cpp", "__attribute__((weak)) void * lean_wasm_look
      "void * lookup_symbol_in_cur_exe(char const * sym) {\n#if defined(LEAN_EMSCRIPTEN)\n"
      "    return lean_wasm_lookup_symbol(sym);\n#elif defined(LEAN_WINDOWS)\n"),
 ])
+
+# A browser fixes the stack of each thread, and it is small. Closure applications that are
+# nested deep continue on a new thread (see upstream/web_stack.inc), which needs what three
+# other files keep for each thread.
+web_stack = Path(__file__).parent / "upstream/web_stack.inc"
+if not (root / "runtime/web_stack.inc").is_file() or \
+        (root / "runtime/web_stack.inc").read_bytes() != web_stack.read_bytes():
+    shutil.copyfile(web_stack, root / "runtime/web_stack.inc")
+apply = root / "runtime/apply.cpp"
+text = apply.read_text()
+if "web_stack.inc" not in text:
+    head = '#define fx(i) lean_closure_arg_cptr(f)[i]\n'
+    entry = re.compile(r'^extern "C" LEAN_EXPORT obj\* lean_apply_(\d+)\(obj\* f((?:, obj\* a\d+)+)\) \{\n', re.M)
+    if text.count(head) != 1 or len(entry.findall(text)) != 16:
+        sys.exit("The upstream runtime/apply.cpp changed; review its patch in prepare-upstream.py.")
+    include = '#include "runtime/apply.h"\n'
+    if text.count(include) != 1:
+        sys.exit("The upstream runtime/apply.cpp changed; review its patch in prepare-upstream.py.")
+    text = text.replace(include, include + '#include <atomic>\n#include <condition_variable>\n#include <exception>\n#include <memory>\n'
+                        '#include <mutex>\n#include "runtime/alloc.h"\n'
+                        '#include <climits>\n#include <vector>\n'
+                        '#include "runtime/interrupt.h"\n#include "runtime/thread.h"\n')
+    text = text.replace(head, head + '#ifdef LEAN_EMSCRIPTEN\n#include "runtime/web_stack.inc"\n#else\n'
+                        '#define LEAN_WEB_DEEP_APPLY(n, ...)\n#endif\n')
+    apply.write_text(entry.sub(
+        lambda m: m.group(0) + f"LEAN_WEB_DEEP_APPLY({m.group(1)}{m.group(2).replace('obj* ', '')})\n", text))
+patch("runtime/interrupt.cpp", "web_get_heartbeat", [
+    ("LEAN_EXPORT scope_cancel_tk::scope_cancel_tk(lean_object * o):flet<lean_object *>(g_cancel_tk, o) {}\n",
+     "LEAN_EXPORT scope_cancel_tk::scope_cancel_tk(lean_object * o):flet<lean_object *>(g_cancel_tk, o) {}\n\n"
+     "size_t web_get_heartbeat() { return g_heartbeat; }\n"
+     "lean_object * web_get_cancel_tk() { return g_cancel_tk; }\n"),
+])
+patch("runtime/object.cpp", "web_get_current_task", [
+    ("LEAN_THREAD_PTR(lean_task_object, g_current_task_object);\n",
+     "LEAN_THREAD_PTR(lean_task_object, g_current_task_object);\n\n"
+     "void * web_get_current_task() { return g_current_task_object; }\n"
+     "void web_set_current_task(void * task) { g_current_task_object = static_cast<lean_task_object *>(task); }\n"),
+])
+# A helper thread has a small stack in linear memory, not the stack size of Lean's other threads.
+patch("runtime/thread.cpp", "web_set_next_thread_stack_size", [
+    ("size_t lthread::m_thread_stack_size = LEAN_DEFAULT_THREAD_STACK_SIZE;\n",
+     "size_t lthread::m_thread_stack_size = LEAN_DEFAULT_THREAD_STACK_SIZE;\n\n"
+     "LEAN_THREAD_VALUE(size_t, g_web_next_thread_stack_size, 0);\n"
+     "void web_set_next_thread_stack_size(size_t size) { g_web_next_thread_stack_size = size; }\n"),
+    ("        if (pthread_attr_setstacksize(&m_attr, m_thread_stack_size)) {\n",
+     "        if (pthread_attr_setstacksize(&m_attr, g_web_next_thread_stack_size ? g_web_next_thread_stack_size\n"
+     "                                               : m_thread_stack_size)) {\n"),
+])
+# A helper thread uses the interpreter of the thread it works for.
+patch("library/ir_interpreter.cpp", "web_register_thread_value", [
+    ("LEAN_THREAD_PTR(interpreter, g_interpreter);\n",
+     "LEAN_THREAD_PTR(interpreter, g_interpreter);\n"
+     "#ifdef LEAN_EMSCRIPTEN\n"
+     "static void * web_get_interpreter() { return g_interpreter; }\n"
+     "static void web_set_interpreter(void * value) { g_interpreter = static_cast<interpreter *>(value); }\n"
+     "#endif\n"),
+    ('    ir::g_interpreter_prefer_native = new name({"interpreter", "prefer_native"});\n',
+     "#ifdef LEAN_EMSCRIPTEN\n"
+     "    web_register_thread_value(ir::web_get_interpreter, ir::web_set_interpreter);\n"
+     "#endif\n"
+     '    ir::g_interpreter_prefer_native = new name({"interpreter", "prefer_native"});\n'),
+    ("namespace lean {\nnamespace ir {\n",
+     "namespace lean {\n"
+     "#ifdef LEAN_EMSCRIPTEN\n"
+     "void web_register_thread_value(void * (*get)(), void (*set)(void *));\n"
+     "#endif\n"
+     "namespace ir {\n"),
+])

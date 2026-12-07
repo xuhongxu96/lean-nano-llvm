@@ -2,10 +2,32 @@ name: Web playground
 
 # Pull requests build and test the playground.
 # Pushes to main (or a manual run) also upload the Lean build and deploy the page to GitHub Pages.
+# Only for changes that the page is built from: the page itself, the Lean library it runs, the
+# tests (the page's examples are made from them), and what pins Lean and the dependencies.
 on:
   push:
     branches: [main]
+    paths:
+      - web/**
+      - LeanNanoLlvm/**
+      - LeanNanoLlvm.lean
+      - Tests/**
+      - lakefile.toml
+      - lake-manifest.json
+      - lean-toolchain
+      - .github/workflows/web.yml
+      - '!**/*.md'
   pull_request:
+    paths:
+      - web/**
+      - LeanNanoLlvm/**
+      - LeanNanoLlvm.lean
+      - Tests/**
+      - lakefile.toml
+      - lake-manifest.json
+      - lean-toolchain
+      - .github/workflows/web.yml
+      - '!**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +46,7 @@ jobs:
   native:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
@@ -32,7 +54,7 @@ jobs:
           test: false
       - name: Build the Lean side natively
         run: lake build +LeanNanoLlvm.Refinement.Web
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -60,7 +82,7 @@ jobs:
     outputs:
       version: ${{ steps.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # The runner's preinstalled SDKs take space the build needs. Deleting them takes minutes,
       # so it runs in the background while the next steps restore caches.
@@ -73,9 +95,9 @@ jobs:
           echo "BUILDER_IMAGE=$(web/scripts/build-wasm.sh --image)" >> "$GITHUB_ENV"
 
       # The builder image, from GitHub's cache: installing Emscripten takes minutes.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build the builder image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: web/scripts
           platforms: linux/amd64
@@ -89,7 +111,7 @@ jobs:
       # the project's 32-bit build changes with its Lean code, and Lake rebuilds only what changed.
       - name: Restore the Lean WASM toolchain
         id: toolchain-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ env.WASM_BUILD_DIR }}
@@ -99,7 +121,7 @@ jobs:
             wasm-toolchain-${{ hashFiles('lean-toolchain') }}-${{ env.NANO_EMSDK_VERSION }}-
       - name: Restore the project's 32-bit build
         id: project-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.WASM_BUILD_DIR }}/project
           key: wasm-project-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('LeanNanoLlvm/**', 'lakefile.toml') }}
@@ -119,7 +141,7 @@ jobs:
       # Save even when a later step fails, so the next run skips the work.
       - name: Save the Lean WASM toolchain
         if: always() && steps.toolchain-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ${{ env.WASM_BUILD_DIR }}
@@ -127,12 +149,12 @@ jobs:
           key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
       - name: Save the project's 32-bit build
         if: always() && steps.project-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.WASM_BUILD_DIR }}/project
           key: ${{ steps.project-cache.outputs.cache-primary-key }}
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -147,7 +169,7 @@ jobs:
 
       # The browsers, from GitHub's cache; their system libraries are installed each time.
       - name: Restore the test browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ hashFiles('web/package-lock.json') }}
@@ -162,6 +184,16 @@ jobs:
         env:
           LEAN_WASM_E2E: 1
         run: npm run test:browser
+
+      # Every refinement test of the repository that the page can state, checked by Lean in the
+      # browser (web/test/repo-cases.spec.ts). One browser: the page tests above cover both.
+      - name: Check the repository's tests in the browser
+        working-directory: web
+        env:
+          LEAN_WASM_CASES: 1
+          # As many pages as the runner runs side by side (half of its 4 processors).
+          LEAN_WASM_SHARDS: 2
+        run: npx playwright test test/repo-cases.spec.ts --project chromium
 
       - name: Upload the browser test report
         if: failure()
@@ -205,7 +237,7 @@ jobs:
           find web/dist/lean-wasm -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
           du -sh web/dist
 
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: env.DEPLOY == 'true'
         with:
           path: web/dist
@@ -221,9 +253,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       # The live page now names the new build, so the older ones in the bucket are unused.
       # A page that was opened before this and has not finished loading needs a reload.

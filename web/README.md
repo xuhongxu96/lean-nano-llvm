@@ -31,7 +31,9 @@ define i32 @tgt(i32 %x) {
 }
 ```
 
-The **Example** menu has this rewrite and one that **Disprove** rejects.
+**Examples** opens the repository's own tests, about 400 of them.
+Search by name, by instruction, or by `prove`, `disprove` or `definitions`.
+Lean certifies every one of them in the page.
 
 ### Choosing functions
 
@@ -45,16 +47,86 @@ The two functions must have the same signature.
 Everything else in the module is shared:
 the data layout, other functions, declarations, and globals.
 
+### Rewrites for every bit width
+
+The **LLVM IR** pane compares two fixed functions.
+To prove a rewrite for every width, switch the pane's title menu to **Definitions**.
+There you write Lean definitions with the project's embedded LLVM syntax:
+
+```lean
+open scoped LeanNanoLlvm.AST.Syntax in
+def src (w : Nat) : AST.Definition := [llvm-definition|
+  define i$(w) @f(i$(w) %x) {
+  entry:
+    %r = add i$(w) %x, 0
+    ret i$(w) %r
+  }
+]
+
+open scoped LeanNanoLlvm.AST.Syntax in
+def tgt (w : Nat) : AST.Definition := [llvm-definition|
+  define i$(w) @f(i$(w) %x) {
+  entry:
+    ret i$(w) %x
+  }
+]
+
+def pre (w : Nat) : Prop := 8 ≤ w
+```
+
+The page reads four names:
+
+| Name | Needed | Meaning |
+|---|---|---|
+| `src` | yes | The original function. |
+| `tgt` | yes | The rewritten function. |
+| `pre` | no | What the rewrite assumes about the parameters. |
+| `env` | no | A `RefinementEnv`: the rest of the module, such as globals and declarations. |
+
+Rules:
+
+- All four take the same parameters. Each parameter becomes a "for all" in the theorem.
+- A parameter can have any type, but it cannot be a proof. Put assumptions in `pre`.
+- You can add helper definitions before them.
+
+For the example above, the theorem is `∀ (w : Nat), 8 ≤ w → src w ⊒ tgt w`.
+
+The first time you switch, the page writes definitions that say what your IR says.
+Each pane keeps its own text when you switch back.
+
+If the page finds no parameter values that satisfy `pre`, it says so under the verdict.
+A precondition that never holds makes the theorem say nothing.
+
 ### Editing the proof
 
-The page builds a Lean theorem from your input.
-It uses `ll_refines% "<module>" "@src" "@tgt"`, with the functions you chose.
-Below the theorem is a tactic script, `llvm_refine` or `llvm_disprove` by default.
+You never write the theorem. The page states it, and shows it above the proof.
+The **Lean Proof** pane is a Lean file of your own. It starts as:
 
-Edit the script when the default tactic:
+```lean
+llvm_theorem := by
+  llvm_refine
+```
 
-- leaves goals unsolved, or
-- cannot find a counterexample.
+- `llvm_theorem := …` proves the page's theorem. The proof can be a tactic script (`by …`) or a term.
+- In a proof for every width, the parameters are in scope, and `h` is the precondition.
+- Write lemmas and definitions above it, and use them in the proof:
+
+```lean
+theorem or_eq (a b : BitVec 8) : a ||| b = a + b - (a &&& b) := by
+  bv_decide
+
+llvm_theorem := by
+  have h := or_eq
+  llvm_refine
+```
+
+The page certifies the proof when:
+
+1. Lean reports no errors.
+2. The theorem that was proved is exactly the one the page stated.
+3. The proof uses no `sorry` and no axioms of your own.
+
+Edit the proof when the default tactic leaves goals unsolved, or cannot find a counterexample.
 
 Some memory counterexamples need an explicit witness.
 Give the arguments yourself, and the module that defines any globals they point to.
@@ -68,15 +140,17 @@ llvm_disprove [.bv 4 (.value 0#4), .bv 4 (.value 0#4), .bv 4 (.value 0#4),
 
 See [DisproveMemory.lean](../Tests/alive2_issues/DisproveMemory.lean) for complete examples.
 
-**Download .lean** saves the theorem and your tactic script.
+When Lean disproves a rewrite, the page shows the **Counterexample**: the arguments it found.
+
+**Download .lean** saves the whole checked file.
 
 ### Sharing
 
-**Share** makes a link to the IR, the mode, the chosen functions, and your proof.
+**Share** makes a link to the IR or the definitions, the mode, the chosen functions, and your proof.
 It copies the link and shows it in the address bar.
 Opening the link fills in all of them again.
 
-For example, the first example's link ends in only `#1E6eB-lfo`.
+For example, the link of the rewrite above ends in only `#2E6eB-lfo`.
 
 How the links stay short:
 
@@ -90,26 +164,45 @@ DEFLATE alone needs 218.
 
 The code is in `web/src/share/`.
 The corpus is part of the link format: changing it would break the links people already shared.
-So `npm test` checks that fixed links still open.
+So `npm test` checks that fixed codes still decode.
 To improve the links, add a new link version with a new corpus, and keep the old one.
+The page was not released with version 1, so only version 2 links open.
 `web/scripts/build-share-corpus.py` writes a corpus.
 
 ### Working on a proof
 
-The proof pane works like Lean in an editor:
+The proof pane works like Lean in VS Code.
+The page talks to Lean's own language server, the one editors use.
 
 - **Live checks.** Lean checks again a moment after you stop typing.
   Turn this off with the **Live** box, then use **Run**.
   Lean reuses the unchanged start of the last check, so small edits are quick.
+  A new edit stops the check of the older text.
 - **Errors in place.** Lean's errors and warnings are underlined in the script.
-  **Results** lists them too, with their line numbers.
-- **Goals.** **Results** shows the goals at the cursor, below the result of the check.
-  Put the cursor before a tactic to see the goals it starts with, and after it to see what it leaves.
-  "No goals" means the proof is done there.
-- **Hover.** Hover over a tactic or a name to see its type and documentation.
+- **Infoview.** The **Lean Infoview** pane is the infoview of VS Code.
+  - It shows the goals at the cursor.
+    Put the cursor before a tactic to see the goals it starts with, and after it to see what it leaves.
+    "No goals" means the proof is done there.
+  - It shows Lean's messages: the ones at the cursor, and all of them under **All Messages**.
+  - Point at a part of a goal to see its type and documentation. Click to keep that open.
+  - Click a suggestion, such as the one of `simp?`, to put it into the script.
+- **Hover.** Hover over a tactic or a name in the script to see its type and documentation.
+- **Completion.** Lean completes names as you type. For example, type `exact Nat.add_` .
+- **Quick fixes.** A light bulb offers Lean's code actions, such as "Try this".
+- **Colors.** Lean colors the names in the script by what they are.
+- **Go to definition.** Press F12, or Ctrl+click, on a name the file defines, such as a lemma or `src`.
+  It also jumps between the two panes. The library's own sources are not in the page.
+- **Unicode.** Type an abbreviation as in VS Code. For example, `\to` gives `→`, and `\<>` gives `⟨⟩`.
 
-Goals and hover need **Browser Lean**.
-With **Native Lean**, you get the errors, but no goals.
+The label beside the infoview's title is the page's verdict: **Proved**, **Disproved**, or **Unresolved**.
+It says **Out of date** after you edit, until Lean has checked again.
+
+The editors show the line numbers of the checked file, so they match the infoview.
+The file starts with the imports, so the first line is not line 1.
+**Download .lean** gives you that file.
+
+All of this works with **Browser Lean** and with **Native Lean**.
+In the browser, Lean cannot jump to the definition of a name: the page has no Lean source files.
 
 ### Using `bv_decide`
 
@@ -131,14 +224,20 @@ The same holds for `native_decide`.
 ### Checking with native Lean
 
 Some proofs need more stack or memory than a browser gives Lean (see [Limits](#limits)).
-For those, check with native Lean through a small local helper.
-The page sends the helper the same file it would check in the browser.
+For those, use native Lean through a small local helper.
+The helper starts `lake serve`, the server VS Code starts, and connects the page to it.
+So you get the same features as in the browser, and Lean runs faster.
+
+Why not `lake serve` alone?
+It talks through its standard input and output, and a web page can only open network connections.
+The helper is that connection (a WebSocket). It also checks which pages may use it.
 
 1. Get the repository.
    Install [elan](https://github.com/leanprover/elan) and Node.js 24 or newer.
 2. Start the helper from `web/`:
 
    ```sh
+   npm ci                # once
    npm run lean-helper
    ```
 
@@ -155,7 +254,7 @@ How the helper finds Lean:
 
 - It runs `lake` in the repository root, like the repository's own build.
 - elan reads `lean-toolchain`, so the helper uses the same Lean version as the page.
-- `lake env` adds the project's built modules, so `import LeanNanoLlvm…` works.
+- Lake sets up the page's file as a file of this project, so `import LeanNanoLlvm…` works.
 - Set `LAKE=/path/to/lake`, or pass `--lake /path/to/lake`, to use another `lake`.
 
 Safety:
@@ -168,6 +267,13 @@ Safety:
 
   ```sh
   npm run lean-helper -- --origin https://your.site.example
+  ```
+
+  Without this, the helper answers `403 Forbidden`, and the page shows the command to run.
+  For the playground on GitHub Pages:
+
+  ```sh
+  npm run lean-helper -- --origin https://xuhongxu.com
   ```
 
 Other options:
@@ -291,11 +397,20 @@ How the cache stays up to date:
 The worker keeps Lean running for the whole visit.
 Each **Run** reuses the imported library, so a check takes about a second.
 
-The server code lives in `web/host/`:
+The page and Lean talk in the Language Server Protocol, as an editor and Lean do:
 
-- `LeanWebServer.lean` checks each file and prints Lean's messages.
-  It keeps the last check, to reuse it and to answer goal and hover questions about it.
-- `web-host.c` passes requests from the page to Lean.
+- `src/lsp/client.ts` is the editor's side. It opens the proof file, sends each edit, and reads Lean's messages.
+- `src/lsp/connection.ts` reaches a server: the worker in this page, or the native helper.
+- `src/editor.tsx` asks the server for hovers, completions, quick fixes and colors.
+- `src/infoview/` shows Lean's infoview (the package `@leanprover/infoview`) in a frame.
+
+The server code for the browser lives in `web/host/`:
+
+- `LeanWebServer.lean` runs Lean's file worker, the program that serves one open file.
+  Natively, Lean's watchdog starts it as a process and talks to it through pipes.
+  A browser has neither, so this file gives the worker the page's messages instead,
+  and `connection.ts` does the little the watchdog does.
+- `web-host.c` queues the page's messages for Lean.
   A browser cannot start programs, so it also runs CaDiCaL for `bv_decide` inside Lean.
 - `cadical-entry.cpp` makes CaDiCaL callable from `web-host.c`.
 
@@ -307,19 +422,34 @@ This way, a script cannot end the proof early and add commands of its own.
 ### Limits
 
 Browsers give Lean much less stack space than native Lean has.
-For example, Chrome gives each worker about 500 KB; native Lean uses 8 MB.
+For example, Chrome gives each thread about 1 MB; native Lean uses 8 MB.
 
 Most proofs fit.
-A proof that recurses very deeply can still run out.
-The page then says "Lean crashed: … Maximum call stack size exceeded".
+A proof that recurses very deeply runs out. The page then does this by itself:
 
+1. Lean crashes with "Maximum call stack size exceeded".
+2. The page starts a fresh Lean with a **deeper stack**. This takes a few seconds.
+3. The page checks the proof again.
+
+With the deeper stack, Lean continues deep recursion on other threads.
+Each thread has a stack of its own, so the recursion can go much deeper.
+Proofs take about one and a half times as long this way.
+So the page uses it only after an overflow, and then keeps it until you reload the page.
+
+For example, `pr_230796` in `Tests/Alive2/PrArithmetic.lean` needs the deeper stack in Chrome.
+It takes about 15 seconds the first time, and about 8 seconds after that.
+
+A proof can still run out, even with the deeper stack.
+The page then says "Lean crashed: … Maximum call stack size exceeded".
 When that happens, try one of these:
 
-- **Use Firefox.** It gives each worker about 1 MB, twice as much as Chrome.
+- **Use Firefox.** It gives each thread about twice as much stack as Chrome.
 - **Check with native Lean.** See [Checking with native Lean](#checking-with-native-lean).
 - **Check the file yourself.** Select **Download .lean**, then run `lake env lean Rewrite.lean`.
 
-The next browser **Run** starts a fresh Lean, which takes a few seconds.
+Memory is the other limit: a page's Lean can use 4 GB.
+The loaded library takes about 2.3 GB of that, and a check uses the rest.
+A very large proof can run out; Lean then stops, and the next check starts a fresh one.
 
 Browser Lean also has at most 4 GB of memory.
 Native Lean has no such limit.
@@ -357,12 +487,46 @@ LEAN_WASM_E2E=1 npm run test:browser      # also prove and disprove with real Le
 ```
 
 The native tests check the same Lean files the page generates.
-They also start the native Lean helper and check a file through it.
+They also start the native Lean helper and check a file through its language server.
 The browser tests use a production build served under a subpath.
 `LEAN_WASM_E2E=1` needs the WASM assets from `build-wasm.sh`.
 
-CI runs all of these on every pull request, with `LEAN_WASM_E2E=1`
+### The repository's own tests, in the page
+
+The repository's refinement tests (`Tests/**/*.lean`) are the page's examples.
+`scripts/repo-cases.ts` reads each test and makes it the page's inputs.
+`npm run build` runs it first, so the examples are the tests of your checkout.
+
+How a test becomes an example:
+
+| The test states | The example uses |
+|---|---|
+| `ll_refines% "<module>"`, or two fixed `[llvm-definition| … ]` | The **LLVM IR** pane |
+| Any other `A ⊒ B` or `A ⊒⟨env⟩ B`, with parameters and a hypothesis | The **Definitions** pane: `src`, `tgt`, `env`, `pre` |
+
+What the test uses from the test files comes with it:
+definitions go with the input, and lemmas go above the proof.
+
+Checks:
+
+- `npm test` checks every example with native Lean, in the file the page generates.
+- `LEAN_WASM_CASES=1 npm run test:browser` checks every example in the browser.
+  It opens each one as a share link and selects **Run**.
+  With one page, this takes about 18 minutes for each browser.
+- `LEAN_WASM_CASES=Rewrites/Disprove npm run test:browser` runs only the cases whose names contain that text.
+- The cases run in 4 pages side by side, each with its own Lean (up to 4 GB of memory each).
+  `LEAN_WASM_SHARDS=2` uses 2 pages. With 4 pages, Chromium takes about 5 minutes.
+
+Tests that are left out:
+
+- A refinement under a configuration, `A ⊒[cfg] B`.
+- A refinement of values, not of two functions.
+- A theorem with more than one hypothesis.
+
+CI runs all of these with `LEAN_WASM_E2E=1`, and the examples in Chromium
 (`.github/workflows/web.yml`).
+It runs for changes under `web/`, `LeanNanoLlvm/` and `Tests/`, and to the files that pin Lean.
+A change to the page alone does not run the Lean library's own workflow.
 If the browser tests fail, the run uploads the Playwright report.
 
 ## Hosting
