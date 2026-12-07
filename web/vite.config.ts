@@ -9,7 +9,19 @@ const headers = {
   'Cross-Origin-Embedder-Policy': 'require-corp',
 }
 
+// The infoview's style sheet has a rule for Internet Explorer 7, `.cf { *zoom: 1; }`, which is
+// not CSS: the build warned about it. Drop that declaration, and keep the warning for our own CSS.
+const infoviewCss = {
+  name: 'infoview-css',
+  enforce: 'pre' as const,
+  transform(code: string, id: string) {
+    if (!id.split('?')[0].endsWith('@leanprover/infoview/dist/index.css')) return null
+    return { code: code.replace(/\*zoom:\s*1;?/g, ''), map: null }
+  },
+}
+
 export default defineConfig({
+  plugins: [infoviewCss],
   base: './',
   define: { __LEAN_VERSION__: JSON.stringify(leanVersion) },
   server: { headers },
