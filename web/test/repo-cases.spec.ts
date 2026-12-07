@@ -31,7 +31,8 @@ for (let shard = 0; shard < shards; shard++) test(`proves and disproves the repo
       // Live checks would start on their own; each case is run once, with Run.
       await page.addInitScript(() => localStorage.setItem('live', 'off'))
       await page.goto('./' + hash)
-      await expect(page.getByLabel('Proof mode')).toHaveValue(mode)
+      // The page's code loads first, which takes a slow machine a while with pages side by side.
+      await expect(page.getByLabel('Proof mode')).toHaveValue(mode, { timeout: 60_000 })
     } else {
       await page.evaluate((next) => { location.hash = next }, hash)
       // Opening the link makes the result of the case before out of date.
