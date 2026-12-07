@@ -1,11 +1,8 @@
 name: Set up the browser tests
 description: >
-  Builds the page around the Lean build that the wasm job made, and installs one browser.
+  Builds the page around the Lean build that the wasm job made.
   The jobs that test the page in a browser start with this, after actions/checkout.
-inputs:
-  browser:
-    description: The browser to install, chromium or firefox
-    required: true
+  They run in Playwright's container image, which has the browsers and their system libraries.
 runs:
   using: composite
   steps:
@@ -29,16 +26,3 @@ runs:
     - name: Build the page for the tests
       shell: bash
       run: npm --prefix web run build
-
-    # The browser, from GitHub's cache; its system libraries are installed each time.
-    - name: Restore the test browser
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ inputs.browser }}-${{ hashFiles('web/package-lock.json') }}
-    - name: Install the test browser
-      shell: bash
-      working-directory: web
-      run: |
-        npx playwright install ${{ inputs.browser }}
-        npx playwright install-deps ${{ inputs.browser }}

@@ -344,6 +344,9 @@ For example, CaDiCaL is compiled without the build time it would otherwise embed
 2. **wasm**: the browser build. It passes the build on to the next jobs as an artifact.
 3. **page**: the page's tests with real Lean. Two jobs side by side: Chromium and Firefox.
 4. **cases**: the examples, checked in Chromium. Four jobs side by side, each with a quarter of them.
+   The **page** and **cases** jobs run in Playwright's container image, `mcr.microsoft.com/playwright`.
+   It has the browsers and their system libraries, so the jobs install neither.
+   The image's version is the one of `@playwright/test` in `package-lock.json`.
 5. **deploy**: the Lean build and Pages, after all of these pass, on `main` only.
 
 Each browser job runs on a machine of its own.
@@ -353,8 +356,7 @@ The jobs cache:
 
 - the builder image, by its Dockerfile (`build-wasm.sh --image` names it);
 - Lean's WASM toolchain and runtime, by the Lean version and the build scripts;
-- this project's 32-bit build, by its Lean code;
-- each test browser.
+- this project's 32-bit build, by its Lean code.
 
 The steps that the browser jobs share are in `.github/actions/browser-tests/action.yml`.
 
