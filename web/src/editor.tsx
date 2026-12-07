@@ -390,6 +390,9 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
       // Hovers and lists may leave the editor, and are above the rest of the page: the pane
       // would cut them off, and the bars above it would cover them.
       fixedOverflowWidgets: true, overflowWidgetsDomNode: overflowWidgets(),
+      // The context menu, in the page itself and not in a shadow tree: the theme's colors do
+      // not reach into one, and the menu had no background.
+      useShadowDOM: false,
       // Monaco's own word list would hide Lean's completions among the words of the text.
       wordBasedSuggestions: 'off',
       // The file's line numbers, which Lean's messages and the infoview name.
