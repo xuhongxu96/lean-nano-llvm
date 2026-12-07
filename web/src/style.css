@@ -185,3 +185,4 @@ button.primary { color: var(--accent); font-weight: 650; }
 .witness div { display: flex; gap: .35rem; }
 .witness dt { color: var(--muted); font-family: var(--mono, ui-monospace, monospace); }
 .witness dd { margin: 0; font-family: var(--mono, ui-monospace, monospace); }
+.pane-actions label { flex: none; display: flex; align-items: center; gap: .3rem; color: var(--muted); font-size: .8125rem; white-space: nowrap; }

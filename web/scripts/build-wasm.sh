@@ -90,7 +90,7 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" -e GIT_CONFIG_
     cp -rp /repo/LeanNanoLlvm /repo/lakefile.toml /repo/lean-toolchain "$project/"
     cd "$project"
     step "Build this project as 32-bit Lean"
-    lake build +LeanNanoLlvm.Refinement.Web
+    lake build +LeanNanoLlvm.Refinement.WebSyntax
     step "Pack the files for the browser"
     python3 /repo/web/scripts/pack-wasm.py "$stage/lib/lean" .lake/build/lib/lean "$build/server" /output "$2"
     step "Done"

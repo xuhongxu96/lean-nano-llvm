@@ -11,6 +11,11 @@ interface Example {
 }
 
 const imports = 'import LeanNanoLlvm.Refinement.Web\n\nopen LeanNanoLlvm Semantics Refinement\n\nset_option Elab.async false\n'
+/**
+ * The same lines, with the module that also has the unexpanders: Lean then shows the programs
+ * in its goals in LLVM syntax (`[llvm-definition| … ]`), and not as the terms they are.
+ */
+const importsWithSyntax = imports.replace('LeanNanoLlvm.Refinement.Web', 'LeanNanoLlvm.Refinement.WebSyntax')
 
 /** The tactic that proves, or disproves, most rewrites. */
 export const defaultTactic = (mode: Mode) => mode === 'disprove' ? 'llvm_disprove' : 'llvm_refine'
@@ -103,8 +108,8 @@ export function leanString(value: string) {
 }
 
 /** A file that lists the module's functions (see `#llvm_web_functions`). */
-export function inspectModule(ir: string) {
-  return `${imports}
+export function inspectModule(ir: string, llvmSyntax = true) {
+  return `${llvmSyntax ? importsWithSyntax : imports}
 #llvm_web_functions ${leanString(ir)}
 `
 }
@@ -145,8 +150,8 @@ export const scriptIndent = 0
  * The checked file. The user's Lean text (lemmas, and `llvm_theorem := …`) is written into it
  * as it is, so that Lean's positions in it are positions in the editor (see `scriptStart`).
  */
-export function proofFile(header: string, script: string) {
-  return `${imports}
+export function proofFile(header: string, script: string, llvmSyntax = true) {
+  return `${llvmSyntax ? importsWithSyntax : imports}
 ${header}
 ${script}
 
@@ -204,9 +209,10 @@ export const examples: Record<string, Example> = {
 export const warmup = {
   /** Only the imports, which every checked file starts with. */
   imports,
-  proof: proofFile(
+  /** With the imports the page's files will have, so that Lean loads them once. */
+  proof: (llvmSyntax = true) => proofFile(
     theoremHeader(examples.addZero.ir, { source: '@src', target: '@tgt' }, 'prove'),
-    defaultProof('prove'),
+    defaultProof('prove'), llvmSyntax,
   ),
 }
 

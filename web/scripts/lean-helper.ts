@@ -25,8 +25,8 @@ const { values: options } = parseArgs({
 })
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const lake = options.lake
-// The module every playground file imports (see src/proof.ts).
-const webModule = 'LeanNanoLlvm.Refinement.Web'
+// The module that imports all that a playground file may import (see src/proof.ts).
+const webModule = 'LeanNanoLlvm.Refinement.WebSyntax'
 // The page's file. It is never written: an editor sends the server the text. Its place in the
 // repository makes Lake set it up as a file of this project.
 const documentUri = pathToFileURL(new URL('../../.lake/playground/Rewrite.lean', import.meta.url).pathname).href

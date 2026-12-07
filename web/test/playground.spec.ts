@@ -138,6 +138,42 @@ test('checks live and shows goals, messages, and hovers in the browser runtime',
   await expect(page.locator('.suggest-widget').getByText('add_comm', { exact: false }).first()).toBeVisible({ timeout: 60_000 })
 })
 
+test('shows the programs in the goal in LLVM syntax, or as terms when switched off', async ({ page }) => {
+  test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
+  test.setTimeout(650_000)
+  await page.goto('./')
+  await page.getByLabel('Proof mode').selectOption('prove')
+  const results = page.getByRole('region', { name: 'Lean Infoview' })
+  const proved = results.locator('.verdict').getByText('Proved')
+  await expect(proved).toBeVisible({ timeout: 310_000 })
+  const infoview = page.frameLocator('iframe.infoview').locator('body')
+  // The goal before `llvm_refine`.
+  const goal = async () => {
+    await page.getByRole('region', { name: 'Lean Proof' }).locator('.monaco-editor').click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.press('Home')
+  }
+  const syntax = infoview.getByText('[llvm-definition|', { exact: false })
+  const terms = infoview.getByText('AST.Instruction.intBinaryOp', { exact: false })
+  await goal()
+  await expect(syntax.first()).toBeVisible()
+  await expect(terms).toHaveCount(0)
+  // Switching restarts Lean, which then checks the file again.
+  await results.getByLabel('LLVM syntax').uncheck()
+  await expect(proved).toBeVisible({ timeout: 310_000 })
+  await goal()
+  await expect(terms.first()).toBeVisible({ timeout: 60_000 })
+  await expect(syntax).toHaveCount(0)
+  // The choice is kept, and can be taken back.
+  await page.reload()
+  await expect(results.getByLabel('LLVM syntax')).not.toBeChecked()
+  await results.getByLabel('LLVM syntax').check()
+  await page.getByLabel('Proof mode').selectOption('prove')
+  await expect(proved).toBeVisible({ timeout: 310_000 })
+  await goal()
+  await expect(syntax.first()).toBeVisible({ timeout: 60_000 })
+})
+
 test('states the theorem when the mode is chosen after Lean has loaded', async ({ page }) => {
   test.skip(!process.env.LEAN_WASM_E2E, 'Set LEAN_WASM_E2E=1 after building the browser runtime.')
   test.setTimeout(400_000)
