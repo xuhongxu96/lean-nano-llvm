@@ -390,6 +390,9 @@ export function Editor({ label, language, value, onChange, markers, onCursor, se
       // Hovers and lists may leave the editor, and are above the rest of the page: the pane
       // would cut them off, and the bars above it would cover them.
       fixedOverflowWidgets: true, overflowWidgetsDomNode: overflowWidgets(),
+      // Lean is written with Unicode (`∨`, `→`, `⊒`): no warnings that such a character looks
+      // like an ASCII one.
+      unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: false, nonBasicASCII: false },
       // The context menu, in the page itself and not in a shadow tree: the theme's colors do
       // not reach into one, and the menu had no background.
       useShadowDOM: false,
