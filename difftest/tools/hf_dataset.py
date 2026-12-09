@@ -1050,7 +1050,7 @@ def cmd_export(args: argparse.Namespace) -> int:
 # lean-nano-llvm Differential-Testing Benchmark and Campaign Results
 
 Large-scale differential-testing benchmark and complete oracle campaign results for
-[`lean-nano-llvm`](https://github.com/xuhongxu96/lean-nano-llvm) against two independent oracles:
+[`lean-nano-llvm`](https://github.com/arco-compilers/lean-nano-llvm) against two independent oracles:
 
 - **LLVM `llubi`** (UB-aware reference interpreter): byte-for-byte differential execution on
   exit codes, stdout, and `--verbose` instruction traces (`{manifest['results_llubi']['rows']:,}` unique runs across seeds `0` and `1`).
@@ -1169,7 +1169,7 @@ difftest/bin/dt report --config no-undef-input
 
 ## Provenance
 
-* **Harness branch:** [`difftest/alive2-z3-5.5-results`](https://github.com/xuhongxu96/lean-nano-llvm/tree/difftest/alive2-z3-5.5-results/difftest)
+* **Harness branch:** [`difftest/alive2-z3-5.5-results`](https://github.com/arco-compilers/lean-nano-llvm/tree/difftest/alive2-z3-5.5-results/difftest)
 * **Pins recorded in [`provenance.json`](provenance.json):** `ALIVE2_COMMIT={base_prov['pins']['ALIVE2_COMMIT']}`, `LLVM_COMMIT={base_prov['pins']['LLVM_COMMIT']}`, `Z3_TAG={base_prov['pins']['Z3_TAG']}`, Lean `{base_prov.get('lean', '').split(',')[0]}`.
 
 ## License

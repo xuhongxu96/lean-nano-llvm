@@ -47,7 +47,7 @@ function parseMarkers(result?: ModuleInfo): EditorMarker[] {
   return [{ line: line ? Number(line[1]) : 1, message: result.error }]
 }
 
-const repository = 'https://github.com/xuhongxu96/lean-nano-llvm'
+const repository = 'https://github.com/arco-compilers/lean-nano-llvm'
 
 const preNote = 'The page found no values of the parameters that satisfy the precondition (pre). ' +
   'If there are none, the theorem says nothing: check the precondition.'
