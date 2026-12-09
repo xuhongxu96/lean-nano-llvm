@@ -381,7 +381,7 @@ test('links to the repository', async ({ page }) => {
   await page.route('**/lean-wasm/manifest.json', (route) => route.fulfill({ status: 404 }))
   await page.goto('./')
   await expect(page.getByRole('link', { name: 'Lean Nano LLVM on GitHub' }))
-    .toHaveAttribute('href', 'https://github.com/xuhongxu96/lean-nano-llvm')
+    .toHaveAttribute('href', 'https://github.com/arco-compilers/lean-nano-llvm')
 })
 
 test('replaces Lean\'s Unicode abbreviations as they are typed', async ({ page }) => {
