@@ -441,7 +441,7 @@ theorem execInstr_sound {st frame callers iid rest instr o ev c' o'}
                 exact StepInstr.call_spec_oracle_ok iha ihc hallocF hspec hdepth hmk
           | none =>
           rw [hspec] at h; dsimp only at h
-          cases hint : evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o2 (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) with
+          cases hint : evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o2 (st.allowLibcallsFor fid) (callCtx frame args) with
           | some r =>
             rw [hint] at h
             cases r with
@@ -465,7 +465,7 @@ theorem execInstr_sound {st frame callers iid rest instr o ev c' o'}
                   exact StepInstr.call_intrinsic_ok iha ihc hallocF ⟨_, _, hint⟩ ihb hattr
           | none =>
             rw [hint] at h; dsimp only at h
-            have hnoneAll : ∀ o0, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o0 (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none :=
+            have hnoneAll : ∀ o0, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o0 (st.allowLibcallsFor fid) (callCtx frame args) = none :=
               fun o0 => evalNonAllocIntrinsicExec?_none_indep hint
             cases hfn : st.functions.get? fid with
             | none => rw [hfn] at h; cases h; exact StepInstr.call_external_err iha ihc hallocF hnoneAll hfn
@@ -482,7 +482,7 @@ theorem execInstr_sound {st frame callers iid rest instr o ev c' o'}
                   · simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq, not_and] at hov
                     have := hov hz
                     exact Or.inr (by omega)
-                cases hentry : mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef argVals site.callingConv (tailHidden site frame) site.fnTy? with
+                cases hentry : mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef (noundefArgVals st.config calleeDef.prototype.argAttrs args argVals) site.callingConv (tailHidden site frame) site.fnTy? with
                 | error err =>
                   rw [hentry] at h; cases h
                   exact StepInstr.call_user_entry_err iha ihc hallocF hnoneAll hfn hdepth hentry
@@ -510,8 +510,10 @@ theorem execTerm_sound {st frame callers tid term o c' o'}
     obtain ⟨ty, e⟩ := pair
     by_cases hrt : frame.defn.retType? = some (.ret ty)
     · rw [if_pos hrt] at h
-      have ih := execExp_sound st.dataLayout st.config frame.registers st.memory ty e o
-      cases he : execExp st.dataLayout st.config frame.registers st.memory ty e o with
+      have ih := execExp_sound st.dataLayout st.config frame.registers st.memory ty
+        (noundefOperand st.config (retAttrsAtReturn frame callers) e) o
+      cases he : execExp st.dataLayout st.config frame.registers st.memory ty
+        (noundefOperand st.config (retAttrsAtReturn frame callers) e) o with
       | error err => rw [he] at ih h; cases h; exact StepTerm.ret_exp_err hrt ih
       | ok p1 =>
         rw [he] at ih h; obtain ⟨retVal, m1, o1⟩ := p1; cases h
@@ -523,8 +525,8 @@ theorem execTerm_sound {st frame callers tid term o c' o'}
     exact StepTerm.br_step (execJump_sound h)
   | condBr condExp tDest fDest =>
     dsimp only at h
-    have ih := execExp_sound st.dataLayout st.config frame.registers st.memory .i1 condExp o
-    cases he : execExp st.dataLayout st.config frame.registers st.memory .i1 condExp o with
+    have ih := execExp_sound st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) o
+    cases he : execExp st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) o with
     | error err => rw [he] at ih h; cases h; exact StepTerm.condBr_err ih
     | ok p1 =>
       rw [he] at ih h; obtain ⟨condVal, m1, o1⟩ := p1; dsimp only at ih h
@@ -542,8 +544,8 @@ theorem execTerm_sound {st frame callers tid term o c' o'}
       | _ => cases h; exact StepTerm.condBr_nonbool ih (by intro _ heq; cases heq)
   | switch ty condExp defDest casesList =>
     dsimp only at h
-    have ih := execExp_sound st.dataLayout st.config frame.registers st.memory ty condExp o
-    cases he : execExp st.dataLayout st.config frame.registers st.memory ty condExp o with
+    have ih := execExp_sound st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) o
+    cases he : execExp st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) o with
     | error err => rw [he] at ih h; cases h; exact StepTerm.switch_err ih
     | ok p1 =>
       rw [he] at ih h; obtain ⟨condVal, m1, o1⟩ := p1; dsimp only at ih h

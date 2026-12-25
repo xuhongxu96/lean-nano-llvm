@@ -176,6 +176,18 @@ end
 
 /-! ## Call arguments, callee, operand bundles -/
 
+theorem choiceFree_strictOperand {cfg : SemanticsConfig} {e : Exp} (h : e.choiceFree = true) :
+    (strictOperand cfg e).choiceFree = true := by
+  unfold strictOperand; split
+  · rfl
+  · exact h
+
+theorem choiceFree_noundefOperand {cfg : SemanticsConfig} {attrs} {e : Exp}
+    (h : e.choiceFree = true) : (noundefOperand cfg attrs e).choiceFree = true := by
+  unfold noundefOperand; split
+  · exact choiceFree_strictOperand h
+  · exact h
+
 /-- `EvalExp.exec_agrees` for call arguments. -/
 theorem EvalCallArgs.exec_agrees {dl cfg regs mem args r}
     (h : EvalCallArgs dl cfg regs mem args r) (hcf : callArgsChoiceFree args = true) (o : OracleState) :
@@ -184,21 +196,21 @@ theorem EvalCallArgs.exec_agrees {dl cfg regs mem args r}
   | nil => rfl
   | cons_ok he ha hr =>
     simp only [callArgsChoiceFree, Bool.and_eq_true] at hcf
-    have h1 := he.exec_ok hcf.1 o
+    have h1 := he.exec_ok (choiceFree_noundefOperand hcf.1) o
     have h2 := EvalCallArgs.exec_agrees hr hcf.2 o
     simp only [ResAgrees] at h2 ⊢
     simp [execCallArgs, h1, ha, h2]
   | cons_exp_err he =>
     simp only [callArgsChoiceFree, Bool.and_eq_true] at hcf
-    obtain ⟨e', hx, he'⟩ := he.exec_err hcf.1 o
+    obtain ⟨e', hx, he'⟩ := he.exec_err (choiceFree_noundefOperand hcf.1) o
     exact ⟨e', by simp [execCallArgs, hx], he'⟩
   | cons_attr_err he ha =>
     simp only [callArgsChoiceFree, Bool.and_eq_true] at hcf
-    have h1 := he.exec_ok hcf.1 o
+    have h1 := he.exec_ok (choiceFree_noundefOperand hcf.1) o
     exact ⟨_, by simp [execCallArgs, h1, ha], rfl⟩
   | cons_tail_err he ha hr =>
     simp only [callArgsChoiceFree, Bool.and_eq_true] at hcf
-    have h1 := he.exec_ok hcf.1 o
+    have h1 := he.exec_ok (choiceFree_noundefOperand hcf.1) o
     have h2 := EvalCallArgs.exec_agrees hr hcf.2 o
     simp only [ResAgrees] at h2
     obtain ⟨e', hx, he'⟩ := h2
@@ -944,45 +956,45 @@ theorem StepTerm.exec_complete {st frame callers tid term c'}
   | ret_ok hty he hr =>
     simp only [Terminator.choiceFreeSyn] at hcf
     exact ⟨default, by
-      simp only [execTerm, hty, ↓reduceIte, he.exec_ok hcf default]; exact StepRet.exec_complete hr⟩
+      simp only [execTerm, hty, ↓reduceIte, he.exec_ok (choiceFree_noundefOperand hcf) default]; exact StepRet.exec_complete hr⟩
   | ret_exp_err hty he =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    obtain ⟨e', hx, he'⟩ := he.exec_err hcf default
+    obtain ⟨e', hx, he'⟩ := he.exec_err (choiceFree_noundefOperand hcf) default
     exact ⟨default, by simp only [execTerm, hty, if_true, hx]; exact Config.ofError_erase_eq he'⟩
   | ret_ty_err hty => exact ⟨default, by simp only [execTerm]; rw [if_neg hty]; rfl⟩
   | br_step hj => exact ⟨default, by simp only [execTerm]; exact StepJump.exec_complete hphi hj default⟩
   | condBr_ok he hj =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    exact ⟨default, by simp only [execTerm, he.exec_ok hcf default]; exact StepJump.exec_complete hphi hj default⟩
+    exact ⟨default, by simp only [execTerm, he.exec_ok (choiceFree_strictOperand hcf) default]; exact StepJump.exec_complete hphi hj default⟩
   | condBr_poison he =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    exact ⟨default, by simp [execTerm, he.exec_ok hcf default, Config.erase]⟩
+    exact ⟨default, by simp [execTerm, he.exec_ok (choiceFree_strictOperand hcf) default, Config.erase]⟩
   | condBr_err he =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    obtain ⟨e', hx, he'⟩ := he.exec_err hcf default
+    obtain ⟨e', hx, he'⟩ := he.exec_err (choiceFree_strictOperand hcf) default
     exact ⟨default, by simp only [execTerm, hx]; exact Config.ofError_erase_eq he'⟩
   | condBr_nonbool he hne =>
     simp only [Terminator.choiceFreeSyn] at hcf
     rename_i v _ _
     refine ⟨default, ?_⟩
-    have he' := he.exec_ok hcf default
+    have he' := he.exec_ok (choiceFree_strictOperand hcf) default
     cases v <;> simp_all [execTerm, Config.erase]
     all_goals first | (rename_i w _; rcases w with _ | _ | w <;> simp_all) | skip
   | switch_ok he hj =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    exact ⟨default, by simp only [execTerm, he.exec_ok hcf default]; exact StepJump.exec_complete hphi hj default⟩
+    exact ⟨default, by simp only [execTerm, he.exec_ok (choiceFree_strictOperand hcf) default]; exact StepJump.exec_complete hphi hj default⟩
   | switch_poison he =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    exact ⟨default, by simp [execTerm, he.exec_ok hcf default, Config.erase]⟩
+    exact ⟨default, by simp [execTerm, he.exec_ok (choiceFree_strictOperand hcf) default, Config.erase]⟩
   | switch_err he =>
     simp only [Terminator.choiceFreeSyn] at hcf
-    obtain ⟨e', hx, he'⟩ := he.exec_err hcf default
+    obtain ⟨e', hx, he'⟩ := he.exec_err (choiceFree_strictOperand hcf) default
     exact ⟨default, by simp only [execTerm, hx]; exact Config.ofError_erase_eq he'⟩
   | switch_nonint he hne =>
     simp only [Terminator.choiceFreeSyn] at hcf
     rename_i v _ _
     refine ⟨default, ?_⟩
-    have he' := he.exec_ok hcf default
+    have he' := he.exec_ok (choiceFree_strictOperand hcf) default
     cases v <;> simp_all [execTerm, Config.erase]
   | indirectBr_ok => simp [Terminator.choiceFreeSyn] at hcf
   | indirectBr_poison => simp [Terminator.choiceFreeSyn] at hcf

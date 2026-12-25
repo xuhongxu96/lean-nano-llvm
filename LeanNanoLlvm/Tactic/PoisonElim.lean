@@ -210,7 +210,7 @@ macro "llvm_ptr_simp" : tactic => `(tactic|
        AST.GEPFlags.hasNUSW, BitVec.saddOverflow, BitVec.uaddOverflow, toNat_shiftRight_width,
        mod_shiftRight_eq_zero, Pointer.isRefinedBy_id_mk, Nat.add_assoc,
        AST.DataLayout.getPointerLayout, AST.DataLayout.default64LE, canonicalizeGEPIndex,
-       computePtrAddStep])
+       computePtrAddStep, Pointer.inObjectBounds])
 
 /-- One `simp` pass with `simp_llvm` and the poison-elimination rules (`llvm_ptr_simp` for a
     returned pointer). -/

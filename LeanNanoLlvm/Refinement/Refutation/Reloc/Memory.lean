@@ -279,11 +279,11 @@ set_option maxHeartbeats 2000000 in
 theorem computePtrAddStep_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {mem : MemoryState}
     {flags : GEPFlags} {id : AllocId} {mo : MemoryObject} {addr : BitVec 64} {idxW : Nat}
     (hidx : idxW = 64) {off : BitVec idxW} {acc : PoisonOr (BitVec idxW)}
-    (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
+    {nz : Bool} (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
     (hβs : β id + mo.size < 2 ^ 64) (hbs : mo.baseAddr + mo.size < 2 ^ 64)
     (hfl : flags.inbounds = true ∨ (flags.nuw = false ∧ flags.nusw = false)) :
-    computePtrAddStep (relocMem k0 β n mem) flags (relocPtr mem.objects k0 β ⟨.concrete id, 64, addr⟩) off acc =
-      relocStepRes mem.objects k0 β (computePtrAddStep mem flags ⟨.concrete id, 64, addr⟩ off acc) := by
+    computePtrAddStep (relocMem k0 β n mem) flags (relocPtr mem.objects k0 β ⟨.concrete id, 64, addr⟩) off acc nz =
+      relocStepRes mem.objects k0 β (computePtrAddStep mem flags ⟨.concrete id, 64, addr⟩ off acc nz) := by
   subst hidx
   have hp' : ∀ a : BitVec 64, relocPtr mem.objects k0 β ⟨.concrete id, 64, a⟩ =
       ⟨.concrete id, 64, a - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)⟩ := by
@@ -296,9 +296,19 @@ theorem computePtrAddStep_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} 
     simp only [MemoryState.resolveObject?, relocMem]; exact relocObjs_get? hk hget
   rw [hp']
   unfold computePtrAddStep
-  simp only [hres, hres', BitVec.truncate_eq_setWidth, BitVec.setWidth_eq]
+  simp only [Pointer.inObjectBounds, hres, hres', BitVec.truncate_eq_setWidth, BitVec.setWidth_eq]
   by_cases h0 : (off == 0) = true
-  · simp only [h0, if_true, relocStepRes, hp']
+  · have hin : ({ mo with baseAddr := β id }.inBounds
+        (addr - BitVec.ofNat 64 mo.baseAddr + BitVec.ofNat 64 (β id)).toNat) =
+        mo.inBounds addr.toNat := by
+      have ha := addr.isLt
+      simp only [MemoryObject.inBounds, BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat]
+      apply Bool.eq_iff_iff.mpr
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      omega
+    rw [hin]
+    simp only [h0, if_true]
+    cases nz && flags.inbounds && !mo.inBounds addr.toNat <;> simp [relocStepRes, hp']
   simp only [h0, Bool.false_eq_true, if_false]
   -- arithmetic view
   have hb : mo.baseAddr < 2 ^ 64 := by omega
@@ -377,8 +387,8 @@ def relocPO (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId 
   | .value p => .value (relocPtr objs k0 β p)
   | .poison => .poison
 
-theorem computePtrAddStep_into {mem flags id a idxW} {off : BitVec idxW} {acc : PoisonOr (BitVec idxW)} :
-    PtrInto id (computePtrAddStep mem flags ⟨.concrete id, 64, a⟩ off acc).1 := by
+theorem computePtrAddStep_into {mem flags id a idxW} {off : BitVec idxW} {acc : PoisonOr (BitVec idxW)}
+    {nz : Bool} : PtrInto id (computePtrAddStep mem flags ⟨.concrete id, 64, a⟩ off acc nz).1 := by
   unfold computePtrAddStep
   dsimp only
   cases hib : flags.inbounds
@@ -404,12 +414,12 @@ theorem computePtrAddStep_into {mem flags id a idxW} {off : BitVec idxW} {acc : 
 theorem computeScaledPtrAdd_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} {mem : MemoryState}
     {flags : GEPFlags} {id : AllocId} {mo : MemoryObject} {idxW : Nat} (hidx : idxW = 64)
     {po : PoisonOr Pointer} {io : PoisonOr (BitVec idxW)} {scale : Nat} {acc : PoisonOr (BitVec idxW)}
-    (hpo : PtrInto id po) (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
+    {nz : Bool} (hpo : PtrInto id po) (hk : k0 ≤ id) (hget : mem.objects.get? id = some mo)
     (hβs : β id + mo.size < 2 ^ 64) (hbs : mo.baseAddr + mo.size < 2 ^ 64)
     (hfl : flags.inbounds = true ∨ (flags.nuw = false ∧ flags.nusw = false)) :
-    computeScaledPtrAdd (relocMem k0 β n mem) flags (relocPO mem.objects k0 β po) io scale acc =
-      relocStepRes mem.objects k0 β (computeScaledPtrAdd mem flags po io scale acc) ∧
-    PtrInto id (computeScaledPtrAdd mem flags po io scale acc).1 := by
+    computeScaledPtrAdd (relocMem k0 β n mem) flags (relocPO mem.objects k0 β po) io scale acc nz =
+      relocStepRes mem.objects k0 β (computeScaledPtrAdd mem flags po io scale acc nz) ∧
+    PtrInto id (computeScaledPtrAdd mem flags po io scale acc nz).1 := by
   rcases po with ⟨_ | p⟩
   · cases io <;> simp [computeScaledPtrAdd, relocPO, relocStepRes, PtrInto]
   · obtain ⟨a, rfl⟩ := hpo
@@ -417,7 +427,7 @@ theorem computeScaledPtrAdd_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat
     · simp [computeScaledPtrAdd, relocPO, relocStepRes, PtrInto]
     · simp only [relocPO, computeScaledPtrAdd]
       split
-      · simp [relocStepRes, PtrInto]
+      · exact ⟨computePtrAddStep_reloc hidx hk hget hβs hbs hfl, computePtrAddStep_into⟩
       · split
         · exact ⟨computePtrAddStep_reloc hidx hk hget hβs hbs hfl, computePtrAddStep_into⟩
         · split
@@ -431,12 +441,12 @@ def isScalarIdx : RegisterValue → Bool
   | _ => true
 
 theorem stepIdxs_map {dl : DataLayout} {baseTy : LlvmType} {idxW : Nat}
-    {AS1 AS2 : RegisterValue → Nat → RegisterValue → List (PoisonOr (BitVec idxW)) →
+    {AS1 AS2 : RegisterValue → Nat → RegisterValue → List (PoisonOr (BitVec idxW)) → Bool →
       Except ExecError (RegisterValue × List (PoisonOr (BitVec idxW)))}
     (R : RegisterValue → RegisterValue) (G : RegisterValue → Prop)
-    (hAS : ∀ idx scale r acc, isScalarIdx idx = true → G r →
-      AS2 idx scale (R r) acc = (AS1 idx scale r acc).map (fun p => (R p.1, p.2)) ∧
-      ∀ r' acc', AS1 idx scale r acc = .ok (r', acc') → G r') :
+    (hAS : ∀ idx scale r acc nz, isScalarIdx idx = true → G r →
+      AS2 idx scale (R r) acc nz = (AS1 idx scale r acc nz).map (fun p => (R p.1, p.2)) ∧
+      ∀ r' acc', AS1 idx scale r acc nz = .ok (r', acc') → G r') :
     ∀ (idxs : List RegisterValue) isFirst cur acc curTy, G cur → (idxs.all isScalarIdx) = true →
       evalGEPValuesPure.stepIdxs dl baseTy idxW AS2 isFirst (R cur) acc curTy idxs =
         (evalGEPValuesPure.stepIdxs dl baseTy idxW AS1 isFirst cur acc curTy idxs).map R := by
@@ -447,16 +457,16 @@ theorem stepIdxs_map {dl : DataLayout} {baseTy : LlvmType} {idxW : Nat}
     intro isFirst cur acc curTy hG hall
     simp only [List.all_cons, Bool.and_eq_true] at hall
     -- one step through `AS`, then the rest
-    have step : ∀ scale (idx : RegisterValue) curTy',
+    have step : ∀ scale (idx : RegisterValue) nz curTy',
         isScalarIdx idx = true →
-        (do let (r', a') ← AS2 idx scale (R cur) acc
+        (do let (r', a') ← AS2 idx scale (R cur) acc nz
             evalGEPValuesPure.stepIdxs dl baseTy idxW AS2 false r' a' curTy' rest) =
-        (do let (r', a') ← AS1 idx scale cur acc
+        (do let (r', a') ← AS1 idx scale cur acc nz
             evalGEPValuesPure.stepIdxs dl baseTy idxW AS1 false r' a' curTy' rest).map R := by
-      intro scale idx curTy' hs
-      obtain ⟨h1, h2⟩ := hAS idx scale cur acc hs hG
+      intro scale idx nz curTy' hs
+      obtain ⟨h1, h2⟩ := hAS idx scale cur acc nz hs hG
       rw [h1]
-      cases h : AS1 idx scale cur acc with
+      cases h : AS1 idx scale cur acc nz with
       | error e => rfl
       | ok p =>
         obtain ⟨r', a'⟩ := p
@@ -474,12 +484,12 @@ theorem stepIdxs_map {dl : DataLayout} {baseTy : LlvmType} {idxW : Nat}
             apply step
             cases i <;> simp_all [isScalarIdx]
           · rfl
-      · exact step _ _ _ hall.1
-      · exact step _ _ _ hall.1
+      · exact step _ _ _ _ hall.1
+      · exact step _ _ _ _ hall.1
       · rfl
       · rfl
     · simp only [if_true]
-      exact step _ _ _ hall.1
+      exact step _ _ _ _ hall.1
 
 theorem relocV_ptr (objs : AssocMap AllocId MemoryObject) (k0 : AllocId) (β : AllocId → Nat)
     (as : Nat) (po : PoisonOr Pointer) :
@@ -511,7 +521,7 @@ theorem evalGEPValuesPure_reloc {k0 : AllocId} {β : AllocId → Nat} {n : Nat} 
   apply stepIdxs_map (relocV mem.objects k0 β)
     (fun r => ∃ as' po, r = .ptr as' po ∧ PtrInto id po) _ idxVals true _ _ none
     ⟨as, _, rfl, (show PtrInto id (.value ⟨.concrete id, 64, addr⟩) from ⟨addr, rfl⟩)⟩ hall
-  intro idx scale r acc hs hG
+  intro idx scale r acc nz hs hG
   obtain ⟨as', po, rfl, hpo⟩ := hG
   rw [relocV_ptr]
   cases idx with

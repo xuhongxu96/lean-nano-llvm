@@ -184,6 +184,7 @@ Import only the module you need (for example `LeanNanoLlvm.Tactic.Refine` instea
 ```bash
 lake build                                                    # build library, CLI, and Tests/
 bash scripts/run_ll_tests.sh                                  # standalone .ll tests
+difftest/bin/langref                                          # random programs against models of LangRef
 bash scripts/run_llubi_tests.sh [llvm/test/tools/llubi]       # upstream LLVM llubi suite (lit + FileCheck)
 lake env lean scripts/audit_axioms.lean                       # verify standard axioms only
 bash scripts/check_imports.sh                                 # verify narrow imports in Tests/

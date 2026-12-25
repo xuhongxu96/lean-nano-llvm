@@ -6,6 +6,7 @@ import LeanNanoLlvm.AST.DataLayout
 import LeanNanoLlvm.AST.Print
 import LeanNanoLlvm.Semantics.Memory
 import LeanNanoLlvm.Semantics.Operations
+import LeanNanoLlvm.Semantics.VectorLength
 
 namespace LeanNanoLlvm.Semantics
 
@@ -89,30 +90,39 @@ structure CallFrame : Type where
   registers     : AssocMap Identifier RegisterValue := ∅
   frameAllocas  : List AllocId := []
   returnDest?   : Option ReturnDest := none
+  /-- The strip-mined loops of this activation in progress (`llvm.experimental.get.vector.length`). -/
+  vlChains      : List VLChain := []
 
 namespace CallFrame
 
 /-- Advance `remainingCode` after executing one instruction and optionally binding a register. -/
 @[simp, simp_step]
 def advance : CallFrame → Code → AssocMap Identifier RegisterValue → List AllocId → CallFrame
-  | ⟨defn, curBlk, _, term, _, _, retDest?⟩, code', regs', allocas' =>
-    ⟨defn, curBlk, code', term, regs', allocas', retDest?⟩
+  | ⟨defn, curBlk, _, term, _, _, retDest?, vl⟩, code', regs', allocas' =>
+    ⟨defn, curBlk, code', term, regs', allocas', retDest?, vl⟩
 
 @[simp, simp_step]
 def withRegisters : CallFrame → AssocMap Identifier RegisterValue → CallFrame
-  | ⟨defn, curBlk, code, term, _, allocas, retDest?⟩, regs' =>
-    ⟨defn, curBlk, code, term, regs', allocas, retDest?⟩
+  | ⟨defn, curBlk, code, term, _, allocas, retDest?, vl⟩, regs' =>
+    ⟨defn, curBlk, code, term, regs', allocas, retDest?, vl⟩
 
 @[simp, simp_step]
 def withReturnDest : CallFrame → Option ReturnDest → CallFrame
-  | ⟨defn, curBlk, code, term, regs, allocas, _⟩, retDest? =>
-    ⟨defn, curBlk, code, term, regs, allocas, retDest?⟩
+  | ⟨defn, curBlk, code, term, regs, allocas, _, vl⟩, retDest? =>
+    ⟨defn, curBlk, code, term, regs, allocas, retDest?, vl⟩
 
 @[simp, simp_step]
 def jumpTo : CallFrame → BlockId → Code → (InstructionId × Terminator) →
     AssocMap Identifier RegisterValue → CallFrame
-  | ⟨defn, _, _, _, _, allocas, retDest?⟩, nextBlk, code', term', regs' =>
-    ⟨defn, nextBlk, code', term', regs', allocas, retDest?⟩
+  | ⟨defn, _, _, _, _, allocas, retDest?, vl⟩, nextBlk, code', term', regs' =>
+    ⟨defn, nextBlk, code', term', regs', allocas, retDest?, vl⟩
+
+/-- Record a call's effect on the strip-mined loops in progress (`updateVLChains`): none, except
+for `llvm.experimental.get.vector.length`. -/
+@[simp, simp_step]
+def noteCall : CallFrame → Nat → String → List RegisterValue → RegisterValue → CallFrame
+  | ⟨defn, curBlk, code, term, regs, allocas, retDest?, vl⟩, vscale, name, argVals, ret =>
+    ⟨defn, curBlk, code, term, regs, allocas, retDest?, updateVLChains vscale name argVals ret vl⟩
 
 end CallFrame
 
@@ -323,7 +333,7 @@ def applyRetFMFAndAttrsPure (dl : DataLayout) (mem : MemoryState)
   | .ret rTy =>
     let v1Res := if fmf.any then
       liftUnaryPure rTy.scalarType retVal fun
-        | .float ft (.value flt) => .ok (.float ft (handleFMF fmf false false flt))
+        | .float ft (.value flt) => .ok (.float ft (handleFMFTy ft fmf flt))
         | other => .ok other
     else .ok retVal
     match v1Res with

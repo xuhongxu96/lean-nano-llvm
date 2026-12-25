@@ -389,7 +389,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
                 cases hrest
                 rw [hlookupId] at hfn; injection hfn with hdef; subst hdef
                 dsimp only [List.map, tailHidden, MemoryState.hide, AST.CallSiteInfo.default] at hmk
-                rw [hmkCallee] at hmk; injection hmk with hpair; cases hpair
+                rw [noundefArgVals_eq rfl, hmkCallee] at hmk; injection hmk with hpair; cases hpair
                 exact ⟨rfl, rfl⟩
             | indirect_ok hne _ _ => exact absurd rfl (hne (.name "id32"))
           | call_user_entry_err hargsEv hcallee _ _ hfn _ hmk =>
@@ -403,7 +403,7 @@ theorem caller_add0_is_refined_by_direct_in_module :
                 cases hrest
                 rw [hlookupId] at hfn; injection hfn with hdef; subst hdef
                 dsimp only [List.map, tailHidden, MemoryState.hide, AST.CallSiteInfo.default] at hmk
-                rw [hmkCallee] at hmk; cases hmk
+                rw [noundefArgVals_eq rfl, hmkCallee] at hmk; cases hmk
             | indirect_ok hne _ _ => exact absurd rfl (hne (.name "id32"))
           | call_user_overflow _ _ _ _ _ _ hge => simp [SemanticsConfig.modern] at hge
           | call_external_err _ hcallee _ _ hfn =>

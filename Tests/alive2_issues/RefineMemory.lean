@@ -245,6 +245,7 @@ define i8 @tgt() {
     cases (EvalCallArgs.leaf_iff rfl _).mp ha
     simp only [externalCallStep, externalCallEvent]
     llvm_defeq_norm
+    llvm_norm_nocapture
     simp only [ite_true, Option.map_some, Option.getD_some, finishVoidInstr, CallFrame.advance,
       MachineState.withFramesAndMemory]
     simp only [MemoryState.bindWildcard_concrete, MemoryState.derivePointer, tailHidden,

@@ -31,7 +31,7 @@ private def setFlag (opts : Options) : String → Option Options
   | "--disable-verify" => some { opts with disableVerify := true }
   | "--undef" => some { opts with cfg.undefMode := .nondet }
   | "--zero-undef" => some { opts with cfg.undefMode := .zero }
-  | "--fuse-fmuladd" => some { opts with cfg.fuseFMulAdd := true }
+  | "--fuse-fmuladd" => some { opts with cfg.fuseFMulAdd := true, cfg.fmulAddChoice := false }
   | "--deterministic" =>
     some { opts with cfg.undefMode := .zero, cfg.freezeMode := .zero, cfg.nanMode := .preferred }
   | _ => none
@@ -50,7 +50,7 @@ private def setValue (opts : Options) (name v : String) : Option (Except String 
   | "--max-stack-depth" => some do return { opts with cfg.maxStackDepth := ← natValue name v }
   | "--max-mem" => some do return { opts with cfg.maxMem := ← natValue name v }
   | "--vscale" => some do return { opts with cfg.vscale := max 1 (← natValue name v) }
-  | "--fuse-fmuladd" => some (.ok { opts with cfg.fuseFMulAdd := v != "false" && v != "0" })
+  | "--fuse-fmuladd" => some (.ok { opts with cfg.fuseFMulAdd := v != "false" && v != "0", cfg.fmulAddChoice := false })
   | "--nan-behavior" =>
     let set (m : NaNPropagationMode) (targetSpecific := false) : Except String Options :=
       .ok { opts with cfg.nanMode := m, nanTargetSpecific := targetSpecific }

@@ -28,6 +28,10 @@ jobs:
         run: lake exe lean-nano-llvm
       - name: Run standalone .ll regression suite
         run: bash scripts/run_ll_tests.sh
+      - name: Check every modelled intrinsic has a LangRef rule or a reason
+        run: difftest/bin/langref --coverage
+      - name: Check the semantics against models of LangRef
+        run: difftest/bin/langref
       - name: Verify transitive axioms
         run: lake env lean scripts/audit_axioms.lean
       - name: Verify narrow imports in Tests

@@ -51,7 +51,7 @@ def MemoryState.restoreStack (mem : MemoryState) (saved : Nat) : MemoryState :=
 /-- Non-allocating memory & pure intrinsics/libcalls (shared between `Step` and `Exec`). -/
 def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState)
     (name : String) (retTy : LlvmRetType) (fmf : FastMathFlags) (argVals : List RegisterValue)
-    (o : OracleState) (allowLibcalls : Bool := true) (argAttrs : List (List ValueAttr) := []) :
+    (o : OracleState) (allowLibcalls : Bool := true) (ctx : CallCtx := {}) :
     Option (Except ExecError (RegisterValue × MemoryState × OracleState)) :=
   if strHasPrefix name "llvm.lifetime.start" then
     some <| match argVals.getLast? with
@@ -90,10 +90,10 @@ def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : 
   else if strHasPrefix name "llvm.experimental.constrained." then
     some ((evalConstrainedIntrinsic dl cfg mem name retTy fmf argVals o).map fun (v, o') => (v, mem, o'))
   else
-    match evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
+    match evalVecMemRead? dl cfg mem name retTy argVals o ctx.argAttrs with
     | some r => some (r.map fun (v, o') => (v, mem, o'))
     | none =>
-      match evalVecMemWrite? dl cfg mem name argVals argAttrs with
+      match evalVecMemWrite? dl cfg mem name argVals ctx.argAttrs with
       | some r => some (r.map fun m' => (.void, m', o))
       | none =>
         match (if allowLibcalls then evalNonAllocLibcall? dl mem name argVals else none) with
@@ -103,12 +103,12 @@ def evalNonAllocIntrinsicExec? (dl : DataLayout) (cfg : SemanticsConfig) (mem : 
           | some i => some (.error (.immediateUB (libcallPoisonArgMsg i)))
           | none => some (r.map fun (v, m') => (v, m', o))
         | none =>
-          (evalPureIntrinsicExec? cfg name retTy fmf argVals o).map fun r =>
+          (evalPureIntrinsicExec? cfg name retTy fmf argVals o ctx).map fun r =>
             r.map fun (v, o') => (v, mem, o')
 
-theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVals o allowLibcalls argAttrs res mem' o'}
+theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVals o allowLibcalls ctx res mem' o'}
     (hwf : MemoryState.WellFormed mem)
-    (h : evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o allowLibcalls argAttrs = some (.ok (res, mem', o'))) :
+    (h : evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o allowLibcalls ctx = some (.ok (res, mem', o'))) :
     MemoryState.WellFormed mem' := by
   unfold evalNonAllocIntrinsicExec? at h
   by_cases h1 : strHasPrefix name "llvm.lifetime.start" = true
@@ -170,7 +170,7 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
               | error e => rw [hc] at h; cases h
               | ok r => rw [hc] at h; cases h; exact hwf
             rw [if_neg hcs] at h
-            cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
+            cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o ctx.argAttrs with
             | some r =>
               rw [hvr] at h
               cases r with
@@ -178,7 +178,7 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
               | ok p => cases h; exact hwf
             | none =>
               rw [hvr] at h
-              cases hvw : evalVecMemWrite? dl cfg mem name argVals argAttrs with
+              cases hvw : evalVecMemWrite? dl cfg mem name argVals ctx.argAttrs with
               | some r =>
                 rw [hvw] at h
                 cases r with
@@ -201,7 +201,7 @@ theorem evalNonAllocIntrinsicExec?_preserves_wf {dl cfg mem name retTy fmf argVa
                       · rw [if_neg ha] at hl; cases hl
                 | none =>
                   rw [hl] at h
-                  cases hp : evalPureIntrinsicExec? cfg name retTy fmf argVals o with
+                  cases hp : evalPureIntrinsicExec? cfg name retTy fmf argVals o ctx with
                   | none => rw [hp] at h; cases h
                   | some r =>
                     rw [hp] at h
@@ -217,9 +217,9 @@ private theorem ite_some_eq_none {α : Type} {c : Prop} [Decidable c] {a : α} {
   · rw [if_neg hc] at h; exact ⟨hc, h⟩
 
 /-- Whether `evalPureIntrinsicExec?` recognizes an intrinsic name is independent of the oracle. -/
-theorem evalPureIntrinsicExec?_none_indep {cfg name retTy fmf argVals o o'}
-    (h : evalPureIntrinsicExec? cfg name retTy fmf argVals o = none) :
-    evalPureIntrinsicExec? cfg name retTy fmf argVals o' = none := by
+theorem evalPureIntrinsicExec?_none_indep {cfg name retTy fmf argVals o o' ctx}
+    (h : evalPureIntrinsicExec? cfg name retTy fmf argVals o ctx = none) :
+    evalPureIntrinsicExec? cfg name retTy fmf argVals o' ctx = none := by
   unfold evalPureIntrinsicExec? at h ⊢
   repeat (obtain ⟨hc, h⟩ := ite_some_eq_none h; rw [if_neg hc])
   cases hd : evalPureDetIntrinsic? cfg name retTy fmf argVals with
@@ -227,9 +227,9 @@ theorem evalPureIntrinsicExec?_none_indep {cfg name retTy fmf argVals o o'}
   | none => rfl
 
 /-- Whether `evalNonAllocIntrinsicExec?` recognizes a name is independent of the oracle. -/
-theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals o o' allowLibcalls argAttrs}
-    (h : evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o allowLibcalls argAttrs = none) :
-    evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o' allowLibcalls argAttrs = none := by
+theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals o o' allowLibcalls ctx}
+    (h : evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o allowLibcalls ctx = none) :
+    evalNonAllocIntrinsicExec? dl cfg mem name retTy fmf argVals o' allowLibcalls ctx = none := by
   unfold evalNonAllocIntrinsicExec? at h ⊢
   obtain ⟨hc1, h⟩ := ite_some_eq_none h; rw [if_neg hc1]
   obtain ⟨hc2, h⟩ := ite_some_eq_none h; rw [if_neg hc2]
@@ -239,19 +239,19 @@ theorem evalNonAllocIntrinsicExec?_none_indep {dl cfg mem name retTy fmf argVals
   obtain ⟨hc6, h⟩ := ite_some_eq_none h; rw [if_neg hc6]
   obtain ⟨hc7, h⟩ := ite_some_eq_none h; rw [if_neg hc7]
   obtain ⟨hc8, h⟩ := ite_some_eq_none h; rw [if_neg hc8]
-  cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o argAttrs with
+  cases hvr : evalVecMemRead? dl cfg mem name retTy argVals o ctx.argAttrs with
   | some r => simp [hvr] at h
   | none =>
     rw [evalVecMemRead?_none_indep (o' := o') hvr]
     simp only [hvr] at h
-    cases hvw : evalVecMemWrite? dl cfg mem name argVals argAttrs with
+    cases hvw : evalVecMemWrite? dl cfg mem name argVals ctx.argAttrs with
     | some r => simp [hvw] at h
     | none =>
       simp only [hvw] at h
       cases hl : (if allowLibcalls = true then evalNonAllocLibcall? dl mem name argVals else none) with
       | some r => simp only [hl] at h; split at h <;> cases h
       | none =>
-        cases hp : evalPureIntrinsicExec? cfg name retTy fmf argVals o with
+        cases hp : evalPureIntrinsicExec? cfg name retTy fmf argVals o ctx with
         | some r => simp [hl, hp] at h
         | none =>
           have hp' := evalPureIntrinsicExec?_none_indep (o' := o') hp

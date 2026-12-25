@@ -1,0 +1,29 @@
+name: LangRef checks
+
+# New random programs every week. The pull-request workflow uses a fixed seed, so that an unrelated
+# change never fails there.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Cases per rule
+        default: '500'
+
+jobs:
+  langref:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: leanprover/lean-action@v1
+      - name: Check the semantics against models of LangRef
+        run: difftest/bin/langref --seed "$SEED" --cases "$CASES" --out langref-failures
+        env:
+          SEED: ${{ github.run_number }}
+          CASES: ${{ inputs.cases || '500' }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: langref-failures
+          path: langref-failures

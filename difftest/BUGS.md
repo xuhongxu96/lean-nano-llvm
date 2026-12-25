@@ -10,15 +10,15 @@ Every entry below was confirmed by hand against the pinned oracle and LLVM LangR
 
 | Category | Total | Current Status |
 |---|---|---|
-| Semantic bugs (`B1`–`B19`) | 19 | **19 / 19 Fixed** |
+| Semantic bugs (`B1`–`B38`) | 38 | **38 / 38 Fixed** |
 | Output-only differences (`P1`–`P16`) | 16 | **16 / 16 Fixed** |
 | Tactic bugs (`T1`–`T10`) | 10 | **10 / 10 Fixed** |
 | Harness bugs (`H1`–`H10`) | 10 | **10 / 10 Fixed** |
-| Oracle bugs (`O1`–`O3`) | 3 | 2 upstream `llubi` bugs (`O1`, `O2`); 1 `APFloat` artefact (`O3`) |
+| Oracle bugs (`O1`–`O4`) | 4 | 3 upstream `llubi` bugs or divergences (`O1`, `O2`, `O4`); 1 `APFloat` artefact (`O3`) |
 | Alive2 limitations (`A1`–`A5`) | 5 | 3 Alive2 limits/issues (`A1`–`A3`); 2 modelling/precision differences (`A4`, `A5`) |
-| Modelling limitations (`M2`–`M10`) | 9 | 3 handled via `.alive2` config switches (`M5`, `M8`, `M9`); 5 open by design or matching `llubi` (`M2`–`M4`, `M6`, `M7`); 1 open, to fix (`M10`) |
+| Modelling limitations (`M2`–`M12`) | 11 | 3 handled via `.alive2` config switches (`M5`, `M8`, `M9`); 5 open by design or matching `llubi` (`M2`–`M4`, `M6`, `M7`); 1 open, to fix (`M10`); 2 open (`M11`, `M12`) |
 
-- **All `B`, `P`, `T`, and `H` bugs are fixed.** Every reproducer was first added as an `XFAIL` test on the unfixed code and now passes in CI.
+- **All known `B`, `P`, `T`, and `H` bugs are fixed.** For `B1`–`B19` every reproducer was first added as an `XFAIL` test on the unfixed code and now passes in CI.
 - **Initial batch fixes:** `B1`–`B9` and `T1` (`451acab`), `P7`–`P9` and `P11`–`P12` (`67a4ec4`), `P1`–`P6` and `P10` (`7a7bd12`), and follow-up instances plus `P13` (`ffab241`).
 - **Post-campaign tactic hardening:** fixed a `condBr` context bug (`c9212ea`) and a `stepByExec` panic (`314f23d`), and reached 100.0% raw branch coverage across all 5 core tactic modules (`99ebce7`).
 - **Baseline run:** `results-run1-d3ba2af/` ran on the unfixed code and discovered the initial bugs.
@@ -48,6 +48,25 @@ ID prefixes: `B` semantic bug, `P` `llubi` output difference only, `T` tactic bu
 | B17 | **Fixed** `d40b309` | An external call could not observe memory: the environment's results depended only on the calls' names and arguments, so passing a pointer to different contents (e.g. a `byval` copy of 1 instead of 2) was a refinement, the unsoundness of Alive2 issue #1295. An external call now observes the objects its pointer arguments point into and those earlier calls could reach (`MachineState.extSeen`); the event carries their contents (`TraceEvent.externalCall … seen`) and refinement compares them. | Memory effects of external calls | `Tests/alive2_issues/DisproveValues.lean` (`alive2_1295`) |
 | B18 | **Fixed** `4e31c69` | Introduced with M8 (`9e9f79f`) and fixed before any campaign run used it: the parser mapped every attribute it skips (`nocapture`, `signext`, `writeonly`, `captures(...)`, ...) to `dead_on_return`, so under the `alive2` preset a `nocapture` argument's memory became `poison` after an external call. Only `dead_on_return` parses to `ValueAttr.deadOnReturn` now. | Parameter Attributes | `Tests/AST.lean` (`ValueAttrParsing`) |
 | B19 | **Fixed** `ab41a8a` | The refinement relation quantified over caller memories and arguments that hold pointers to *future* allocations (provenance at or above the memory's `nextAllocId`): the callee's next `alloca` takes that id, so a source with an extra unused `alloca` (Alive2 issue #556) could make the new object visible to an external call through the caller's pointer, and was refuted. `Definition.IsRefinedByIn` now assumes `MemoryState.noFutureIdsB initMem args`; `llvm_disprove` raises a witness memory's `nextAllocId` above the ids it names (`MemoryState.coverIds`: such pointers are to dead objects). | Pointer Aliasing Rules (provenance) | `Tests/alive2_issues/RefinePointers.lean` (`alive2_556`) |
+| B20 | **Fixed** | `llvm.ptrmask` with a mask narrower than the pointer cleared the address bits above the index width. | `llvm.ptrmask` | `ptrmask_narrow_mask_keeps_high_bits.ll` |
+| B21 | **Fixed** | A `getelementptr nuw`/`nusw` whose element size does not fit the index type multiplied the truncated size, so an overflowing offset was not poison. | `getelementptr` | `gep_nuw_stride_overflow_index_width.ll` |
+| B22 | **Fixed** | A `getelementptr inbounds` with a non-zero index into a zero-sized type skipped the check that the base is in bounds. | `getelementptr` | `gep_inbounds_zero_offset_checked.ll` |
+| B23 | **Fixed** | `llvm.vector.insert`/`extract` of a scalable subvector did not scale the index by `vscale`. | `llvm.vector.insert`, `llvm.vector.extract` | `vector_insert_scalable_index_scaled.ll`, `vector_extract_scalable_index_scaled.ll` |
+| B24 | **Fixed** | `llvm.vp.merge` returned poison for a pivot past the vector length, treating it as an explicit vector length. | `llvm.vp.merge` | `vp_merge_pivot_past_length.ll` |
+| B25 | **Fixed** | `llvm.experimental.vp.strided.{load,store}` did not compute lane addresses in the index type. | `llvm.experimental.vp.strided.load` | `vp_strided_load_stride_wraps_index_width.ll`, `vp_strided_store_stride_wraps_index_width.ll` |
+| B26 | **Fixed** | `llvm.matrix.column.major.store` did not compute column addresses in the index type. | `llvm.matrix.column.major.store` | `matrix_store_stride_wraps_index_width.ll` |
+| B27 | **Fixed** | `llvm.experimental.vector.histogram.*` kept lanes apart that reach one address through pointers of different provenance, so an update was lost. | `llvm.experimental.vector.histogram` | `histogram_equal_addresses_grouped.ll` |
+| B28 | **Fixed** | `llvm.experimental.get.vector.length` could return more in a later iteration of a loop than in an earlier one. | `llvm.experimental.get.vector.length` | `get_vector_length_nonincreasing.ll` |
+| B29 | **Fixed** | `llvm.experimental.cttz.elts` was poison only when the *count* did not fit the result type; the number of elements decides. | `llvm.experimental.cttz.elts` | `cttz_elts_narrow_result_poison.ll` |
+| B30 | **Fixed** | `llvm.is.constant` could be false for a literal constant. | `llvm.is.constant` | `is_constant_literal.ll` |
+| B31 | **Fixed** | `llvm.objectsize` of a known `null` returned an arbitrary size. | `llvm.objectsize` | `objectsize_null_zero.ll` |
+| B32 | **Fixed** | `llvm.is.fpclass` and `nofpclass` classified a `ppc_fp128` as if its 128 bits were an IEEE binary128. | `llvm.is.fpclass`, `nofpclass` | `ppcf128_is_fpclass_normal.ll`, `ppcf128_nofpclass_poison.ll` |
+| B33 | **Fixed** | A `noreturn` call to an intrinsic or library function returned normally. | Function Attributes: `noreturn` | `noreturn_intrinsic_returns_ub.ll`, `noreturn_malloc_callsite_ub.ll`, `noreturn_malloc_declaration_ub.ll` |
+| B34 | **Fixed** | A literal `undef` as a branch condition, or passed or returned as `noundef`, was replaced by an arbitrary value instead of being immediate UB (see M11 for what remains). | Undefined Values; `noundef` | `undef_branch_ub.ll`, `undef_noundef_argument_ub.ll` |
+| B35 | **Fixed** | `llvm.vector.reduce.{fadd,fmul}` with `reassoc` was always sequential. A target that keeps only that order was accepted, and a source had fewer results than LangRef gives it. | `llvm.vector.reduce.fadd` | `reduce_fadd_reassoc_any_order.ll` |
+| B36 | **Fixed** | `llvm.fmuladd` was always fused, where LangRef leaves fusing open; both results are possible now (`SemanticsConfig.fmulAddChoice`; `--fuse-fmuladd` and the llubi mode fix the choice). Found in the sweep after B35. | `llvm.fmuladd` | `fmuladd_fused_or_not.ll` |
+| B37 | **Fixed** | `ppc_fp128` was also treated as binary128 by rounding, `minnum` and its relatives, FP min/max reductions, `frexp`, `ldexp`, `fpto{s,u}i.sat`, and by `nnan`/`ninf` on `select`, `phi` and `fcmp`. Found in the sweep after B32. | Floating-Point Types | `ppc_fp128_ceil_low_double.ll`, `ppc_fp128_minnum_nan.ll` |
+| B38 | **Fixed** | `ppc_fp128`: `nnan`/`ninf` on a call that returns one had no effect; a signaling NaN lost its signaling bit in `minnum`/`maxnum` and their reductions; `llvm.modf` of `-0.0` had fraction `+0.0`. Found by `difftest/bin/langref` itself. | Fast-Math Flags; `llvm.minnum`; `llvm.modf` | `ppc_fp128_call_nnan_poison.ll` |
 
 Follow-up instances (same ids): **B1** a declared callee's parameter attributes also apply to
 the arguments (`decl_param_noundef_ub.ll`); **B3** a call without an explicit type has the
@@ -148,6 +167,44 @@ Bugs in the campaign harness itself, found by the sanity checks and the triage; 
 | H9 | **Fixed** `c977231` | A counterexample's initial contents of globals were dropped: an external global (no initializer) has any initial contents, and Alive2 reports the ones it picked in its memory state, but the witness always started in memory where they were uninitialized (poison), so both sides read poison. The witness now fills them (`(globals := ...)`, `MemoryState.fillGlobals`, from `oracle_alive2.parse_global_contents`). Case `02c5aaf97308945a`. |
 | H10 | **Fixed** `8488ec9`, `9d58079` | Alive2 counterexamples were read value by value with regular expressions, so many could not be turned into a witness and the pair was `not-applicable` (about 72k of 245k Alive2-incorrect pairs in run 6): integers printed with both readings (`#xd4 (212, -44)`), parameter types followed by attributes (`i32 noundef`), unnamed parameters (`%#0`), vectors, arrays, structs, `null`, `fp128`, and functions without parameters (an empty example). Values are now read by type (`oracle_alive2.parse_type`/`parse_value`), against the parameter types of the source function as written in its module (Alive2 prints a struct with its padding as fields, `{ i8, i32 }` as `{i8, i24, i32}`, also in the signature; named types are resolved), and only an example with one value per parameter is a witness (`read_counterexample`). Pointers into objects and scalable vectors remain unread (M2, and pointer arguments). |
 
+## Why the llubi comparison missed B20–B35
+
+An outside reviewer reported B20–B35, after the campaign had reported every known bug fixed. For
+each, this is what the pinned llubi does with the program (read from its source,
+`llvm/lib/UBAwareInterpreter`), and the rule of `difftest/bin/langref` that now finds it.
+
+* *shared*: llubi gives the same wrong or incomplete answer, so the runs matched.
+* *absent*: llubi does not implement the intrinsic, so the cases were never compared.
+* *unexercised*: llubi is right; no corpus program or mutant had the narrow index type, scalable
+  index, format or attribute that shows the difference.
+
+| Id | llubi | Rule |
+|---|---|---|
+| B20 | absent | `ptrmask` |
+| B21 | shared | `gep_wrap` |
+| B22 | shared | `gep_inbounds` |
+| B23 | unexercised | `vector_insert`, `vector_extract` |
+| B24 | shared | `vp_merge` |
+| B25 | unexercised | `mem_strided` |
+| B26 | differs (O4) | `mem_matrix_store` |
+| B27 | unexercised | `mem_histogram` |
+| B28 | shared | `get_vector_length` |
+| B29 | unexercised | `cttz_elts` |
+| B30 | absent | `is_constant` |
+| B31 | absent | `objectsize` |
+| B32 | unexercised | `fp_class`, `nofpclass` |
+| B33 | unexercised | `noreturn` |
+| B34 | shared | `undef_uses` |
+| B35 | shared | `fp_reduce_arith` |
+| B36 | fixed by an option | `fp_fma` |
+| B37 | partly absent | `fp_round`, `fp_minmax`, `fp_reduce_minmax`, `fp_ldexp`, `fp_to_int_sat` |
+| B38 | unexercised | `fast_math_poison`, `fp_reduce_minmax`, `fp_split` |
+
+Three lessons are now part of the process (`README.md`, section 9). Agreement with llubi is not
+evidence that LangRef is met. Datalayouts, address spaces, `vscale`, formats and attributes must be
+varied deliberately, since LLVM's tests mostly use the defaults. A comparison of single runs cannot
+show a missing nondeterministic outcome, so outcome *sets* have to be checked.
+
 ## Oracle bugs (O)
 
 | Id | Status | Bug |
@@ -155,6 +212,7 @@ Bugs in the campaign harness itself, found by the sanity checks and the triage; 
 | O1 | llubi bug (not ours); attributed by triage | llubi aborts (assertion failures, e.g. "Cannot get layout of opaque structs") on modules the verifier accepts. |
 | O2 | llubi bug (not ours); attributed by triage | llubi ignores a `getelementptr` index whose element type has size 0 (`{}`, `[0 x T]`), even a poison one, and returns the base pointer; LangRef ("Poison Values": most instructions return poison when an argument is poison, with a `getelementptr` example) makes the result poison, as ours is. From case `661f6eb3623f33b9`. |
 | O3 | Not a bug | Not a bug, an `APFloat` artefact: converting an `x86_fp80` NaN to a narrower type keeps the x87 integer bit in a significand bit that `bitcastToAPInt` drops but `bitwiseIsEqual` sees, so llubi prints such a NaN as hex (`double 0x7FF8000000000000`) although its bits are those it prints as `NaN`. A `double` has no room for the hidden bit; triage normalizer `x87-nan-hidden-bit`. |
+| O4 | llubi differs from LangRef (ours follows LangRef) | Where B21, B22, B24, B28, B34 and B35 are *shared*, llubi still behaves as we did: it truncates the element size in a `getelementptr`, skips the bounds check for a zero offset, makes `vp.merge` poison for a pivot past the length, draws each vector length independently, freezes a literal `undef`, and reduces in order. It also computes `matrix.column.major.store` columns with an `inbounds nuw` GEP, which LangRef does not say (B26). A campaign mismatch in one of these is attributed here after checking it against LangRef. The llubi mode (`SemanticsConfig.llubiQuirks`) reproduces the two results that LLVM's own llubi tests fix, `intr_vp_merge.ll` and `intr_matrix_column_major_store_ub.ll`, and keeps reductions sequential. |
 
 ## Alive2 limitations and candidate Alive2 issues (A)
 
@@ -183,6 +241,8 @@ against LangRef semantics; these are Alive2's.
 | M8 | Config switch `deadOnReturn` (alive2 preset) | `dead_on_return` on a call argument: `llubi` ignores it; LangRef makes the memory the argument points to dead once the callee returns. With `SemanticsConfig.deadOnReturn` (on in the `alive2` preset) the object becomes `poison` after an external call. Reproducer: `Tests/alive2_issues/RefineMemory.lean` (`alive2_1378`). |
 | M9 | Config switch `capturesNone` (alive2 preset) | `nocapture` / `captures(none)` on a call argument: `llubi` ignores it, and so do we by default (an external call observes its pointer arguments, address and provenance included). With `SemanticsConfig.capturesNone` (on in the `alive2` preset) an external call sees such an argument as `poison` plus a view of the bytes of its object around the pointer (`ArgView`; views refine by containment), may write through it (`ExtEnv.argWrites`; a write outside the object is UB), and a call with no write access (`memory(argmem: read)`, `readonly`, `readnone`) writes nothing. Reproducers: `Tests/alive2_issues/RefineAttributes.lean` (`alive2_1086`, `alive2_958`, both now proved refinements under this model). |
 | M10 | Open, to fix | Dropping `inbounds` from a `getelementptr` on a wildcard pointer (one made by `inttoptr`) is not a refinement, although LLVM allows it (removing a poison-generating flag). An `inbounds` GEP ties a wildcard pointer to its object (`wildcard g (some id)`, as `llubi` does), and `Provenance.IsRefinedBy` makes the case "source tied, target untied" `False`. It cannot simply be made `True`: `MemoryState.WellFormed` allows objects that touch (one object's end address is the next one's start), and there `resolveObject?` takes the first exposed object whose range, end included, holds the address, so the untied pointer can find the wrong object (B = `[0xff0,0x1000)` exposed before A = `[0x1000,0x1010)`: `gep inbounds p, -4` from `0x1004` is tied to A and loads fine; the untied `gep p, -4` finds B and the load is UB). `llubi` never meets this case: its allocator leaves a one-byte gap after every object (`AllocationBase = AlignedAddr + AllocateSize + 1`, "to make sure getWildcardProvenance resolves to at most one memory object"), its lookup finds the unique object at an address, and its intended semantics is an angelic choice of exposed provenance. Our allocator leaves the same gap, but `WellFormed` does not require it. Fix: (1) require a gap between any two objects (freed ones included) in `WellFormed`; (2) make "source tied, target untied" `True`; (3) revisit "source untied, target tied" (now `True`), or `Provenance.IsRefinedBy.trans` breaks; (4) update the refutation copy (`Refutation/Lemmas.lean`) and re-prove `ExecStep`/`FreshObject`. From a web-playground pair. Reproducer: `Tests/Rewrites/Gep.lean` (`gep_inbounds_merge_wrong`, refuted; the same pair without `inbounds`, `gep_const_merge`, is proved). |
+| M11 | Open | `undef` is resolved to an arbitrary value where it is read, except where a literal `undef` operand is immediate UB (B34). `undef` that has passed through an instruction, a register or memory is therefore an ordinary value: `switch (and i32 undef, 255)` or a branch on a loaded `undef` takes an arbitrary edge where LangRef has UB, and two uses of one register agree where LangRef lets them differ. Tracking `undef` per bit would change `PoisonOr` everywhere. |
+| M12 | Open | `reassoc`, `contract` and `arcp` widen results only within one operation (`reassoc` reductions, `fmuladd`). Rewrites they allow across several instructions, such as `(a + b) + c` to `a + (b + c)`, are not in the semantics, so such pairs are refuted. |
 
 ## Retracted candidates
 

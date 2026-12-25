@@ -3,6 +3,7 @@ import LeanNanoLlvm.Util.Oracle
 import LeanNanoLlvm.Util.AssocMap
 import LeanNanoLlvm.AST.AST
 import LeanNanoLlvm.AST.DataLayout
+import LeanNanoLlvm.AST.ConstExp
 import LeanNanoLlvm.AST.Print
 import LeanNanoLlvm.Semantics.IntOps
 import LeanNanoLlvm.Semantics.FloatOps
@@ -110,7 +111,7 @@ def applyInputFMFExec (fmf : FastMathFlags) (ty : LlvmType) (val : RegisterValue
     let goElem (v : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match v with
       | .float ft (.value flt) =>
-        match fmfIn fmf flt o0 with
+        match fmfInTy ft fmf flt o0 with
         | (r, o1) => .ok (.float ft r, o1)
       | other => .ok (other, o0)
     match val with
@@ -287,7 +288,8 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
     (iid : InstructionId) (rest : Code) (fid : FunctionId) (retTy : LlvmRetType)
     (argVals : List RegisterValue) (callTy? : Option LlvmType := none) (mem : MemoryState := {})
     (siteAttrs : List (List ValueAttr) := []) (fmf : FastMathFlags := {})
-    (retAttrs : List ValueAttr := []) (siteNoWrites : Bool := false) : Option TraceEvent × Config :=
+    (retAttrs : List ValueAttr := []) (siteNoWrites : Bool := false) (siteNoRet : Bool := false) :
+    Option TraceEvent × Config :=
   match st.declarations.get? fid with
   | some d =>
     -- the declaration's type at the machine's `vscale`, as the call site's types are
@@ -310,7 +312,9 @@ def externalCallStep (st : MachineState) (frame : CallFrame) (callers : List Cal
           let st' := { st with extHistory := hist }
           let ev := some (TraceEvent.externalCall fid.toString evArgs seen)
           -- the event depends neither on the environment's writes nor on what it returns
-          (ev, match extCallWrites st.config d siteAttrs argVals noW st.ext hist mem with
+          -- (nor on whether the call may return: returning from a `noreturn` call is UB)
+          (ev, if siteNoRet || d.isNoReturn then .ub "Return from a noreturn call"
+            else match extCallWrites st.config d siteAttrs argVals noW st.ext hist mem with
             | .error err => Config.ofError err
             | .ok mem2 =>
             -- what `dead_on_return` arguments point to is dead after the call
@@ -349,6 +353,99 @@ def finishCallResult (st : MachineState) (frame : CallFrame) (callers : List Cal
     | _, _ => frame.registers
   .running (st.withFramesAndMemory
     (frame.advance restCode regs' frame.frameAllocas :: callers) mem')
+
+/-- Whether a call to `fid` must not return: the call site or the function's declaration says
+`noreturn`. (A definition's own `noreturn` is checked when it returns.) -/
+@[simp, simp_step]
+def callNoReturn (st : MachineState) (fid : FunctionId) (site : Bool) : Bool :=
+  site || (((st.declarations.get? fid).map (·.isNoReturn)).getD false)
+
+/-- A library call or intrinsic `fid` returns `val`: UB if the call must not return (LangRef,
+`noreturn`), otherwise the caller goes on (`finishCallResult`). -/
+@[simp, simp_step]
+def finishBuiltinCall (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
+    (restCode : Code) (instrId : InstructionId) (retTy : LlvmRetType) (fid : FunctionId)
+    (argVals : List RegisterValue) (isNoRet : Bool)
+    (val : RegisterValue) (mem' : MemoryState) : Config :=
+  if callNoReturn st fid isNoRet then .ub "Return from a noreturn call"
+  else finishCallResult st (frame.noteCall st.config.vscale fid.toString argVals val) callers
+    restCode instrId retTy val mem'
+
+theorem finishBuiltinCall_eq {st frame callers rest iid retTy fid argVals isNoRet val mem'}
+    (h : callNoReturn st fid isNoRet = false) :
+    finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet val mem' =
+      finishCallResult st (frame.noteCall st.config.vscale fid.toString argVals val) callers rest iid
+        retTy val mem' := by
+  unfold finishBuiltinCall; rw [h]; rfl
+
+/-- What the call site contributes to an intrinsic besides the argument values. -/
+def callCtx (frame : CallFrame) (args : List (LlvmType × Exp × List ValueAttr)) : CallCtx where
+  argAttrs := args.map (fun a => a.2.2)
+  manifest := args.map (fun a => a.2.1.manifest?)
+  vlChains := frame.vlChains
+
+/-! ### `undef` where undefined bits are UB
+
+Evaluating `undef` chooses a value for it (`UndefValRel`), which is what most uses do. Some uses
+are UB for a value with undefined bits, not merely for some choices of them (LangRef): a branch or
+switch condition, and a `noundef` argument or return value. There an operand with undefined bits
+behaves exactly like `poison`, so it is evaluated as `poison`. -/
+
+/-- The operand `e` of a use for which undefined bits are UB. -/
+def strictOperand (cfg : SemanticsConfig) (e : Exp) : Exp :=
+  if e.hasUndef && cfg.undefMode == .nondet then .poison else e
+
+/-- `strictOperand` if `attrs` has `noundef`. -/
+def noundefOperand (cfg : SemanticsConfig) (attrs : List ValueAttr) (e : Exp) : Exp :=
+  if e.hasUndef && attrs.contains .noundef then strictOperand cfg e else e
+
+/-- Whether some argument expression has undefined bits. -/
+def anyUndefArg (args : List (LlvmType × Exp × List ValueAttr)) : Bool :=
+  args.any (·.2.1.hasUndef)
+
+/-- The argument values as the callee's `noundef` parameters (`paramAttrs`) see them: `poison` for
+an argument with undefined bits. The call site's own `noundef` is handled when the arguments are
+evaluated (`EvalCallArgs`), before the callee is known. -/
+def noundefArgVals (cfg : SemanticsConfig) (paramAttrs : List (List ValueAttr))
+    (args : List (LlvmType × Exp × List ValueAttr)) (argVals : List RegisterValue) :
+    List RegisterValue :=
+  if anyUndefArg args && cfg.undefMode == .nondet then
+    argVals.zipIdx.map fun (v, i) =>
+      match args[i]? with
+      | some (ty, e, _) =>
+        if e.hasUndef && (paramAttrs.getD i []).contains .noundef then RegisterValue.poisonOf ty else v
+      | none => v
+  else argVals
+
+/-- The parameter attributes `fid` is declared with (none if the module does not declare it). -/
+def declArgAttrs (st : MachineState) (fid : FunctionId) : List (List ValueAttr) :=
+  ((st.declarations.get? fid).map (·.argAttrs)).getD []
+
+/-- An operand that evaluates as a leaf has no undefined bits. -/
+theorem Exp.hasUndef_of_leaf {dl cfg regs mem ty} {e : Exp} {r}
+    (h : evalPureLeafExp? dl cfg regs mem ty e = some r) : e.hasUndef = false := by
+  cases e <;> first | rfl | (simp [evalPureLeafExp?] at h)
+
+@[simp] theorem strictOperand_eq {cfg : SemanticsConfig} {e : Exp} (h : e.hasUndef = false) :
+    strictOperand cfg e = e := by simp [strictOperand, h]
+
+@[simp] theorem noundefOperand_eq {cfg : SemanticsConfig} {attrs} {e : Exp}
+    (h : e.hasUndef = false) : noundefOperand cfg attrs e = e := by simp [noundefOperand, h]
+
+theorem leaf_strictOperand {dl cfg cfg' regs mem ty} {e : Exp} {r}
+    (h : evalPureLeafExp? dl cfg regs mem ty e = some r) :
+    evalPureLeafExp? dl cfg regs mem ty (strictOperand cfg' e) = some r := by
+  rw [strictOperand_eq (Exp.hasUndef_of_leaf h)]; exact h
+
+theorem leaf_noundefOperand {dl cfg cfg' regs mem ty attrs} {e : Exp} {r}
+    (h : evalPureLeafExp? dl cfg regs mem ty e = some r) :
+    evalPureLeafExp? dl cfg regs mem ty (noundefOperand cfg' attrs e) = some r := by
+  rw [noundefOperand_eq (Exp.hasUndef_of_leaf h)]; exact h
+
+@[simp] theorem noundefArgVals_eq {cfg : SemanticsConfig} {pattrs args vs}
+    (h : anyUndefArg args = false) :
+    noundefArgVals cfg pattrs args vs = vs := by
+  unfold noundefArgVals; rw [h]; rfl
 
 /-- Commit a list of parallel phi register updates simultaneously. -/
 @[simp_step]
@@ -596,19 +693,19 @@ inductive EvalCallArgs (dl : DataLayout) (cfg : SemanticsConfig)
   | nil {mem} :
       EvalCallArgs dl cfg regs mem [] (.ok ([], mem))
   | cons_ok {mem ty e attrs rest rawV m1 v vs m2} :
-      EvalExp dl cfg regs mem ty e (.ok (rawV, m1)) →
+      EvalExp dl cfg regs mem ty (noundefOperand cfg attrs e) (.ok (rawV, m1)) →
       applyValueAttrsPure dl m1 ty rawV (byvalDeferredAttrs attrs) = .ok v →
       EvalCallArgs dl cfg regs m1 rest (.ok (vs, m2)) →
       EvalCallArgs dl cfg regs mem ((ty, e, attrs) :: rest) (.ok (v :: vs, m2))
   | cons_exp_err {mem ty e attrs rest err} :
-      EvalExp dl cfg regs mem ty e (.error err) →
+      EvalExp dl cfg regs mem ty (noundefOperand cfg attrs e) (.error err) →
       EvalCallArgs dl cfg regs mem ((ty, e, attrs) :: rest) (.error err)
   | cons_attr_err {mem ty e attrs rest rawV m1 err} :
-      EvalExp dl cfg regs mem ty e (.ok (rawV, m1)) →
+      EvalExp dl cfg regs mem ty (noundefOperand cfg attrs e) (.ok (rawV, m1)) →
       applyValueAttrsPure dl m1 ty rawV (byvalDeferredAttrs attrs) = .error err →
       EvalCallArgs dl cfg regs mem ((ty, e, attrs) :: rest) (.error err)
   | cons_tail_err {mem ty e attrs rest rawV m1 v err} :
-      EvalExp dl cfg regs mem ty e (.ok (rawV, m1)) →
+      EvalExp dl cfg regs mem ty (noundefOperand cfg attrs e) (.ok (rawV, m1)) →
       applyValueAttrsPure dl m1 ty rawV (byvalDeferredAttrs attrs) = .ok v →
       EvalCallArgs dl cfg regs m1 rest (.error err) →
       EvalCallArgs dl cfg regs mem ((ty, e, attrs) :: rest) (.error err)
@@ -1336,7 +1433,7 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       AllocLibcallSpec st.dataLayout st.config m2 (heapObjName iid) fid.toString retTy argVals (.ok (rawRet, m3)) →
       applyRetFMFAndAttrsPure st.dataLayout m3 retTy fmf retAttrs rawRet = .ok finalRet →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none
-        (finishCallResult st frame callers rest iid retTy finalRet (m3.unhide (tailHidden site frame)))
+        (finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet finalRet (m3.unhide (tailHidden site frame)))
   | call_alloc_retattr_err {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 rawRet m3 err} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
@@ -1354,23 +1451,23 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
+      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = some (.ok (rawRet, m3, o'))) →
       EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4) →
       applyRetFMFAndAttrsPure st.dataLayout m4 retTy fmf retAttrs rawRet = .ok finalRet →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none
-        (finishCallResult st frame callers rest iid retTy finalRet (m4.unhide (tailHidden site frame)))
+        (finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet finalRet (m4.unhide (tailHidden site frame)))
   | call_intrinsic_bundle_err {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 rawRet m3 err} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
+      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = some (.ok (rawRet, m3, o'))) →
       EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.error err) →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
   | call_intrinsic_retattr_err {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 rawRet m3 m4 err} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o'))) →
+      (∃ o o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = some (.ok (rawRet, m3, o'))) →
       EvalAssumeBundles st.dataLayout st.config frame.registers m3 (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4) →
       applyRetFMFAndAttrsPure st.dataLayout m4 retTy fmf retAttrs rawRet = .error err →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
@@ -1378,16 +1475,16 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∃ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = some (.error err)) →
+      (∃ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = some (.error err)) →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
   | call_user_ok {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 calleeDef calleeFrame m3} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
+      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = none) →
       st.functions.get? fid = some calleeDef →
       (st.config.maxStackDepth == 0 ∨ st.frames.length < st.config.maxStackDepth) →
-      mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef argVals site.callingConv (tailHidden site frame) site.fnTy? = .ok (calleeFrame, m3) →
+      mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef (noundefArgVals st.config calleeDef.prototype.argAttrs args argVals) site.callingConv (tailHidden site frame) site.fnTy? = .ok (calleeFrame, m3) →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none
         (.running (st.withFramesAndMemory
           (calleeFrame ::
@@ -1399,16 +1496,16 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
+      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = none) →
       st.functions.get? fid = some calleeDef →
       (st.config.maxStackDepth == 0 ∨ st.frames.length < st.config.maxStackDepth) →
-      mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef argVals site.callingConv (tailHidden site frame) site.fnTy? = .error err →
+      mkCallEntryFrameWithMem st.dataLayout st.config m2 retTy (args.map (fun a => a.2.2)) calleeDef (noundefArgVals st.config calleeDef.prototype.argAttrs args argVals) site.callingConv (tailHidden site frame) site.fnTy? = .error err →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site) none (Config.ofError err)
   | call_user_overflow {retTy fmf calleeExp args retAttrs bundles isNoRet site argVals m1 fid m2 calleeDef} :
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
+      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = none) →
       st.functions.get? fid = some calleeDef →
       st.config.maxStackDepth ≠ 0 →
       st.frames.length ≥ st.config.maxStackDepth →
@@ -1447,11 +1544,11 @@ inductive StepInstr (st : MachineState) (frame : CallFrame) (callers : List Call
       EvalCallArgs st.dataLayout st.config frame.registers (st.memory.hide (tailHidden site frame)) args (.ok (argVals, m1)) →
       EvalCallee st.dataLayout st.config frame.registers m1 calleeExp (.ok (fid, m2)) →
       (st.allowLibcallsFor fid && isAllocLibcall fid.toString) = false →
-      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none) →
+      (∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame) m2 fid.toString retTy fmf argVals o (st.allowLibcallsFor fid) (callCtx frame args) = none) →
       st.functions.get? fid = none →
       StepInstr st frame callers iid rest (.call retTy fmf calleeExp args retAttrs bundles isNoRet site)
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).1
-        (externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2
+        (externalCallStep st frame callers iid rest fid retTy (noundefArgVals st.config (declArgAttrs st fid) args argVals) site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites isNoRet).1
+        (externalCallStep st frame callers iid rest fid retTy (noundefArgVals st.config (declArgAttrs st fid) args argVals) site.fnTy? m2 (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites isNoRet).2
 
 /-- Relational small-step execution of a block terminator (indexed by `Terminator`). -/
 inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
@@ -1465,12 +1562,12 @@ inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallF
       StepTerm st frame callers tid .retVoid (.staticError msg)
   | ret_ok {ty e retVal m1 c'} :
       frame.defn.retType? = some (.ret ty) →
-      EvalExp st.dataLayout st.config frame.registers st.memory ty e (.ok (retVal, m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (noundefOperand st.config (retAttrsAtReturn frame callers) e) (.ok (retVal, m1)) →
       StepRet st frame callers (.ret ty) retVal m1 c' →
       StepTerm st frame callers tid (.ret (ty, e)) c'
   | ret_exp_err {ty e err} :
       frame.defn.retType? = some (.ret ty) →
-      EvalExp st.dataLayout st.config frame.registers st.memory ty e (.error err) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (noundefOperand st.config (retAttrsAtReturn frame callers) e) (.error err) →
       StepTerm st frame callers tid (.ret (ty, e)) (Config.ofError err)
   | ret_ty_err {ty e msg} :
       frame.defn.retType? ≠ some (.ret ty) →
@@ -1479,34 +1576,34 @@ inductive StepTerm (st : MachineState) (frame : CallFrame) (callers : List CallF
       StepJump st frame callers st.memory dest c' →
       StepTerm st frame callers tid (.br dest) c'
   | condBr_ok {condExp tDest fDest b m1 c'} :
-      EvalExp st.dataLayout st.config frame.registers st.memory .i1 condExp (.ok (.bv 1 (.value b), m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) (.ok (.bv 1 (.value b), m1)) →
       StepJump st frame callers m1 (if b != 0 then tDest else fDest) c' →
       StepTerm st frame callers tid (.condBr condExp tDest fDest) c'
   | condBr_poison {condExp tDest fDest m1 msg} :
-      EvalExp st.dataLayout st.config frame.registers st.memory .i1 condExp (.ok (.bv 1 .poison, m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) (.ok (.bv 1 .poison, m1)) →
       StepTerm st frame callers tid (.condBr condExp tDest fDest) (.ub msg)
   | condBr_err {condExp tDest fDest err} :
-      EvalExp st.dataLayout st.config frame.registers st.memory .i1 condExp (.error err) →
+      EvalExp st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) (.error err) →
       StepTerm st frame callers tid (.condBr condExp tDest fDest) (Config.ofError err)
   | condBr_nonbool {condExp tDest fDest v m1 msg} :
-      EvalExp st.dataLayout st.config frame.registers st.memory .i1 condExp (.ok (v, m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory .i1 (strictOperand st.config condExp) (.ok (v, m1)) →
       (∀ iv, v ≠ .bv 1 iv) →
       StepTerm st frame callers tid (.condBr condExp tDest fDest) (.staticError msg)
   | switch_ok {ty condExp defDest cases w bv m1 c'} :
-      EvalExp st.dataLayout st.config frame.registers st.memory ty condExp (.ok (.bv w (.value bv), m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) (.ok (.bv w (.value bv), m1)) →
       StepJump st frame callers m1
         (match cases.find? (fun (cv, _) => BitVec.ofInt w cv == bv) with
          | some (_, lbl) => lbl
          | none => defDest) c' →
       StepTerm st frame callers tid (.switch ty condExp defDest cases) c'
   | switch_poison {ty condExp defDest cases w m1 msg} :
-      EvalExp st.dataLayout st.config frame.registers st.memory ty condExp (.ok (.bv w .poison, m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) (.ok (.bv w .poison, m1)) →
       StepTerm st frame callers tid (.switch ty condExp defDest cases) (.ub msg)
   | switch_err {ty condExp defDest cases err} :
-      EvalExp st.dataLayout st.config frame.registers st.memory ty condExp (.error err) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) (.error err) →
       StepTerm st frame callers tid (.switch ty condExp defDest cases) (Config.ofError err)
   | switch_nonint {ty condExp defDest cases v m1 msg} :
-      EvalExp st.dataLayout st.config frame.registers st.memory ty condExp (.ok (v, m1)) →
+      EvalExp st.dataLayout st.config frame.registers st.memory ty (strictOperand st.config condExp) (.ok (v, m1)) →
       (∀ w iv, v ≠ .bv w iv) →
       StepTerm st frame callers tid (.switch ty condExp defDest cases) (.staticError msg)
   | indirectBr_ok {addrExp dests as p m1 dest c'} :
@@ -1641,11 +1738,11 @@ private theorem extCallWrites_wf {cfg d siteAttrs argVals noW ext hist mem mem2}
     · exact applyArgWrites_wf _ (foldl_writeObjectBytes_wf _ hwf) h
     · cases h; exact foldl_writeObjectBytes_wf _ hwf
 
-theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs siteNoWrites}
+theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs siteNoWrites siteNoRet}
     (hwf : MemoryState.WellFormed mem) :
     Config.WellFormed
       (externalCallStep st frame callers iid rest fid retTy argVals callTy? mem siteAttrs fmf retAttrs
-        siteNoWrites).2 := by
+        siteNoWrites siteNoRet).2 := by
   unfold externalCallStep
   dsimp only
   repeat' split
@@ -1658,9 +1755,14 @@ theorem externalCallStep_wf {st frame callers iid rest fid retTy argVals callTy?
     | exact finishRegInstr_wf (extCallWrites_wf hwf ‹_›)
     | exact finishRegInstr_wf (foldl_writeObjectBytes_wf _ (extCallWrites_wf hwf ‹_›))
 
-private theorem finishCallResult_wf {st frame callers rest iid retTy val mem'}
+private theorem finishBuiltinCall_wf {st frame callers rest iid retTy fid argVals isNoRet val mem'}
     (hwf : MemoryState.WellFormed mem') :
-    Config.WellFormed (finishCallResult st frame callers rest iid retTy val mem') := hwf
+    Config.WellFormed
+      (finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet val mem') := by
+  unfold finishBuiltinCall
+  split
+  · trivial
+  · exact hwf
 
 private theorem stepJump_wf {st frame callers mem dest c'}
     (hwf : MemoryState.WellFormed mem) (h : StepJump st frame callers mem dest c') :
@@ -1720,10 +1822,10 @@ theorem StepInstr.preserves_wf {st frame callers iid rest instr ev c'}
   | bitextract_ok h1 h2 _ =>
     exact finishRegInstr_wf (EvalExp.preserves_wf (EvalExp.preserves_wf hwf h1) h2)
   | call_alloc_ok ha hc _ hspec _ =>
-    exact finishCallResult_wf (MemoryState.unhide_preserves_wf (AllocLibcallSpec.preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hspec) _)
+    exact finishBuiltinCall_wf (MemoryState.unhide_preserves_wf (AllocLibcallSpec.preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hspec) _)
   | call_intrinsic_ok ha hc _ hint hb _ =>
     obtain ⟨o, o', hev⟩ := hint
-    exact finishCallResult_wf (MemoryState.unhide_preserves_wf (EvalAssumeBundles.preserves_wf (evalNonAllocIntrinsicExec?_preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hev) hb) _)
+    exact finishBuiltinCall_wf (MemoryState.unhide_preserves_wf (EvalAssumeBundles.preserves_wf (evalNonAllocIntrinsicExec?_preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hev) hb) _)
   | call_user_ok ha hc _ _ _ _ hmk =>
     exact mkCallEntryFrameWithMem_preserves_wf (EvalCallee.preserves_wf (EvalCallArgs.preserves_wf (MemoryState.hide_preserves_wf hwf _) ha) hc) hmk
   | call_spec_oracle_ok ha hc _ _ _ hmk =>

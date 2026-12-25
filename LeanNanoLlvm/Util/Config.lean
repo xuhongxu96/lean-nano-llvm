@@ -115,7 +115,8 @@ structure SemanticsConfig : Type where
   run instantiated to it, `Definition.atVScale`) and `llvm.vscale` returns it (default 4, as in
   `llubi`). -/
   vscale        : Nat := 4
-  /-- Whether `llvm.fmuladd` fuses multiply-add (like `fma`) or rounds separately. -/
+  /-- Whether `llvm.fmuladd` fuses multiply-add (like `fma`) or rounds separately; with
+  `fmulAddChoice` only the outcome tried first. -/
   fuseFMulAdd   : Bool := true
   /-- Whether a call to a function the module only declares is executed: it emits an
   `externalCall` event and returns what the external environment (`ExtEnv`) gives. Off (the
@@ -137,6 +138,17 @@ structure SemanticsConfig : Type where
   writes. Off (the default, and `llubi`'s behaviour): the attribute and memory effects have no
   effect. -/
   capturesNone  : Bool := false
+  /-- Whether a `reassoc` `llvm.vector.reduce.fadd`/`fmul` may combine its operands in any order
+  (LangRef). Off (`llubi`'s behaviour): always sequentially, one of the allowed orders. -/
+  reassocReduce : Bool := true
+  /-- Whether `llvm.fmuladd` may be fused or not wherever the two differ (LangRef leaves it to the
+  code generator). Off (`llubi`'s behaviour): `fuseFMulAdd` says which. -/
+  fmulAddChoice : Bool := true
+  /-- Reproduce `llubi` where its own test suite fixes a result that LangRef contradicts
+  (`difftest/BUGS.md`, O4): `llvm.vp.merge` with a pivot past the vector length is poison, and the
+  column offsets of `llvm.matrix.column.major.store` must not wrap. Only the `llubi` frontend sets
+  this. -/
+  llubiQuirks   : Bool := false
 deriving Repr, DecidableEq
 
 namespace SemanticsConfig

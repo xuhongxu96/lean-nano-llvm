@@ -49,6 +49,16 @@ def unpackPPC128 (x : IEEEFloat .fp128) : IEEEFloat .double × IEEEFloat .double
   let lo := IEEEFloat.ofNatBits (fmt := .double) (n >>> 64)
   (hi, lo)
 
+/-- `handleFMF` on a stored float result of type `ft`: a `ppc_fp128` is a NaN or an infinity when
+its high double is. -/
+def handleFMFTy : (ft : FloatType) → FastMathFlags → IEEEFloat ft.format →
+    PoisonOr (IEEEFloat ft.format)
+  | .ppc_fp128, fmf, x =>
+    match handleFMF fmf false false (unpackPPC128 x).1 with
+    | .poison => .poison
+    | .value _ => .value x
+  | _, fmf, x => handleFMF fmf false false x
+
 /-- Pack `(hi, lo)` IEEE doubles into 128-bit `ppc_fp128` (`lo64 || hi64` in LLVM APInt order). -/
 def packPPC128 (hi lo : IEEEFloat .double) : IEEEFloat .fp128 :=
   IEEEFloat.ofNatBits (fmt := .fp128) ((lo.bits.toNat <<< 64) ||| hi.bits.toNat)
@@ -57,7 +67,8 @@ def packPPC128 (hi lo : IEEEFloat .double) : IEEEFloat .fp128 :=
 both doubles and their sum fit binary128's 113-bit significand. -/
 def ppcToQuad (x : IEEEFloat .fp128) : IEEEFloat .fp128 :=
   let (hi, lo) := unpackPPC128 x
-  if !hi.isFinite then hi.convert .fp128 .RNE
+  -- a zero low double is not added: `-0.0 + 0.0` is `+0.0`
+  if !hi.isFinite || lo.isZero then hi.convert .fp128 .RNE
   else IEEEFloat.add .RNE (hi.convert .fp128 .RNE) (lo.convert .fp128 .RNE)
 
 /-- A binary128 value as a `ppc_fp128`: `hi` is the value rounded to double (with `rm`), `lo` the
@@ -65,6 +76,29 @@ remainder rounded to double (LLVM `APFloat` double-double layout). -/
 def quadToPPC (rm : RoundingMode) (q : IEEEFloat .fp128) (loSignOfHi : Bool := false) :
     IEEEFloat .fp128 :=
   IEEEFloat.quadToDoubleDouble rm q loSignOfHi
+
+/-- An IEEE format wide enough to hold the sum of any two doubles exactly, whatever the gap between
+them (`1 + 2^-1074` is a `ppc_fp128` value but not a binary128 one). Nothing is subnormal in it. -/
+def ppcWideFormat : FloatFormat := { expBits := 13, sigBits := 2150 }
+
+/-- The exact value of a `ppc_fp128`. A NaN stays signaling (`convert` would quiet it), since
+`minnum`/`maxnum` treat the two kinds differently. -/
+def ppcToWide (x : IEEEFloat .fp128) : IEEEFloat ppcWideFormat :=
+  let (hi, lo) := unpackPPC128 x
+  if hi.isNaN then
+    IEEEFloat.pack ppcWideFormat hi.sign (2 ^ ppcWideFormat.expBits - 1)
+      (hi.rawSig <<< (ppcWideFormat.sigBits - FloatFormat.double.sigBits))
+  else if !hi.isFinite || lo.isZero then hi.convert ppcWideFormat .RNE
+  else IEEEFloat.add .RNE (hi.convert ppcWideFormat .RNE) (lo.convert ppcWideFormat .RNE)
+
+/-- The `ppc_fp128` of a value: the high double is the value rounded to nearest, the low one the
+rest rounded with `rm`. -/
+def wideToPPC (rm : RoundingMode) (x : IEEEFloat ppcWideFormat) : IEEEFloat .fp128 :=
+  let hi := x.convert .double .RNE
+  if !hi.isFinite || hi.isZero then packPPC128 hi (IEEEFloat.zero .double false)
+  else
+    let lo := (IEEEFloat.sub .RNE x (hi.convert ppcWideFormat .RNE)).convert .double rm
+    packPPC128 hi (if lo.isZero then IEEEFloat.zero .double false else lo)
 
 /-- `llvm.fabs` on a stored float of type `ft`. A `ppc_fp128` is negative when its high double
 is, and changing its sign flips both doubles (`DoubleAPFloat::clearSign`/`changeSign`). -/
@@ -83,6 +117,20 @@ def floatCopySign {ft : FloatType} (mag sgn : IEEEFloat ft.format) : IEEEFloat f
     let (hi, lo) := unpackPPC128 m
     if hi.sign != (unpackPPC128 s).1.sign then packPPC128 hi.neg lo.neg else m
   | _, m, s => m.copySign s
+
+/-- The class of a stored float of type `ft` (one bit of the `llvm.is.fpclass` mask). A `ppc_fp128`
+is classified as `APFloat` does (`DoubleAPFloat`): NaN, infinity and zero as its high double, and a
+finite nonzero value is subnormal if either double is, or if the pair is not normalized
+(`hi + lo ≠ hi`). -/
+def floatClassBit : (ft : FloatType) → IEEEFloat ft.format → Nat
+  | .ppc_fp128, x =>
+    let (hi, lo) := unpackPPC128 x
+    if hi.isNaN || hi.isInf || hi.isZero then hi.fpClassBit
+    else if hi.isSubnormal || lo.isSubnormal ||
+        (IEEEFloat.add .RNE hi lo).toBits != hi.toBits then
+      if hi.sign then FPClassMask.negSubnorm else FPClassMask.posSubnorm
+    else hi.fpClassBit
+  | _, x => x.fpClassBit
 
 /-- The IEEE value a stored float of type `ft` denotes (`ppc_fp128` is stored as its double pair). -/
 def toSemantic {ft : FloatType} (x : IEEEFloat ft.format) : IEEEFloat ft.format :=
@@ -265,6 +313,33 @@ def fmfIn {fmt : FloatFormat} (fmf : FastMathFlags) (x : IEEEFloat fmt) (o : Ora
     | (b, o') => (.value (IEEEFloat.zero fmt (x.sign != b)), o')
   else (.value x, o)
 
+/-- `fmfIn` on a stored float of type `ft`: a `ppc_fp128` is a NaN, an infinity or a zero when its
+high double is. -/
+def fmfInTy : (ft : FloatType) → FastMathFlags → IEEEFloat ft.format → OracleState →
+    FloatW ft × OracleState
+  | .ppc_fp128, fmf, x, o =>
+    let (hi, _) := unpackPPC128 x
+    if hi.isFinite && !hi.isZero then (.value x, o)
+    else
+      match fmfIn fmf hi o with
+      | (.poison, o') => (.poison, o')
+      | (.value h, o') =>
+        (.value (if h.toBits == hi.toBits then x else packPPC128 h (IEEEFloat.zero .double false)), o')
+  | _, fmf, x, o => fmfIn fmf x o
+
+/-- Run `f`, written for IEEE values of any format, on stored floats of type `ft`. A `ppc_fp128` is
+a pair of doubles, not an IEEE value of its format, so `f` gets the exact values instead. -/
+def onIEEEValues (ft : FloatType) (rm : RoundingMode)
+    (f : (fmt : FloatFormat) → List (IEEEFloat fmt) → OracleState →
+      PoisonOr (IEEEFloat fmt) × OracleState)
+    (xs : List (IEEEFloat ft.format)) (o : OracleState) : FloatW ft × OracleState :=
+  match ft, xs with
+  | .ppc_fp128, xs =>
+    match f ppcWideFormat (xs.map ppcToWide) o with
+    | (.poison, o') => (.poison, o')
+    | (.value r, o') => (.value (wideToPPC rm r), o')
+  | _, xs => f _ xs o
+
 /-- Input denormal handling (`handleDenormal(.., IsInput=true)`): a subnormal input is either kept
 or flushed per `mode` (one draw, only for subnormals). -/
 def denormIn {fmt : FloatFormat} (mode : DenormalModeKind) (x : IEEEFloat fmt) (o : OracleState) :
@@ -273,6 +348,22 @@ def denormIn {fmt : FloatFormat} (mode : DenormalModeKind) (x : IEEEFloat fmt) (
   else
     match o.nextBool with
     | (keep, o') => (handleDenormal mode true keep x, o')
+
+/-- `denormIn` on a stored float of type `ft` (a `ppc_fp128` is subnormal as `floatClassBit` says). -/
+def denormInTy : (ft : FloatType) → DenormalModeKind → IEEEFloat ft.format → OracleState →
+    IEEEFloat ft.format × OracleState
+  | .ppc_fp128, mode, x, o =>
+    let c := floatClassBit .ppc_fp128 x
+    if c != FPClassMask.negSubnorm && c != FPClassMask.posSubnorm then (x, o)
+    else
+      match o.nextBool with
+      | (keep, o') =>
+        (match mode with
+          | .ieee => x
+          | .positiveZero => if keep then x else IEEEFloat.zero .fp128 false
+          | .preserveSign => if keep then x else
+              packPPC128 (IEEEFloat.zero .double (unpackPPC128 x).1.sign) (IEEEFloat.zero .double false), o')
+  | _, mode, x, o => denormIn mode x o
 
 /-- Append `c` unless a bitwise-identical candidate is present (`addNaNCandidate`). -/
 def pushNaNCandidate {fmt : FloatFormat} (acc : List (IEEEFloat fmt)) (c : IEEEFloat fmt) :
@@ -312,6 +403,31 @@ def nanPropagate {fmt : FloatFormat} (mode : NaNPropagationMode) (res : IEEEFloa
           | (payload, o2) => pick [IEEEFloat.qNaN fmt sign payload.toNat] o2
         else (preferred, o1)
 
+/-- What the result `r` of an operation on stored floats of type `ft` goes through: the output
+denormal mode, the fast-math flags and NaN propagation from the operand NaNs `inputs`. A `ppc_fp128`
+is a NaN or an infinity when its high double is; its low double is kept. -/
+def finishFloatTy : (ft : FloatType) → SemanticsConfig → FastMathFlags → (r : IEEEFloat ft.format) →
+    (inputs : List (IEEEFloat ft.format)) → OracleState → FloatW ft × OracleState
+  | .ppc_fp128, cfg, fmf, r, inputs, o =>
+    let (hi, lo) := unpackPPC128 r
+    match handleFMF fmf false false hi with
+    | .poison => (.poison, o)
+    | .value h =>
+      match nanPropagate cfg.nanMode h (inputs.map fun x => (unpackPPC128 x).1) o with
+      | (h', o') => (.value (packPPC128 h' lo), o')
+  | ft, cfg, fmf, r, inputs, o =>
+    match handleFMF fmf false false r with
+    | .poison => (.poison, o)
+    | .value c =>
+      let flushed := handleDenormal (cfg.denormalModeFmt ft.format).output false false c
+      match nanPropagate cfg.nanMode flushed inputs o with
+      | (r, o') => (.value r, o')
+
+/-- Whether a stored float of type `ft` is a NaN. -/
+def isNaNTy : (ft : FloatType) → IEEEFloat ft.format → Bool
+  | .ppc_fp128, x => (unpackPPC128 x).1.isNaN
+  | _, x => x.isNaN
+
 /-- Scalar `fneg` with lazily drawn choices. -/
 def evalFloatUnaryOp {ft : FloatType} (op : FloatUnaryOp) (v : FloatW ft) (o : OracleState) :
     FloatW ft × OracleState :=
@@ -338,6 +454,10 @@ def evalFloatUnaryOp {ft : FloatType} (op : FloatUnaryOp) (v : FloatW ft) (o : O
 @[simp] theorem fmfIn_none {fmt : FloatFormat} (x : IEEEFloat fmt) (o : OracleState) :
     fmfIn {} x o = (.value x, o) := by
   simp [fmfIn]
+
+@[simp] theorem fmfInTy_none (ft : FloatType) (x : IEEEFloat ft.format) (o : OracleState) :
+    fmfInTy ft {} x o = (.value x, o) := by
+  cases ft <;> simp [fmfInTy]
 
 @[simp] theorem denormIn_ieee_fst {fmt : FloatFormat} (x : IEEEFloat fmt) (o : OracleState) :
     (denormIn .ieee x o).1 = x := by
@@ -412,10 +532,10 @@ def evalFCmpO {ft : FloatType} (cfg : SemanticsConfig) (fmf : FastMathFlags) (pr
     (lhs rhs : FloatW ft) (o : OracleState) : PoisonOr (BitVec 1) × OracleState :=
   match lhs, rhs with
   | .value x, .value y =>
-    match fmfIn fmf x o with
+    match fmfInTy ft fmf x o with
     | (.poison, o1) => (.poison, o1)
     | (.value _, o1) =>
-      match fmfIn fmf y o1 with
+      match fmfInTy ft fmf y o1 with
       | (.poison, o2) => (.poison, o2)
       | (.value _, o2) =>
         match ft with
@@ -434,20 +554,14 @@ def evalFPConv {srcFt : FloatType} (dstFt : FloatType) (cfg : SemanticsConfig)
   match v with
   | .poison => (.poison, o)
   | .value x =>
-    match fmfIn fmf x o with
+    match fmfInTy srcFt fmf x o with
     | (.poison, o1) => (.poison, o1)
     | (.value x', o1) =>
-      match denormIn (cfg.denormalModeFmt srcFt.format).input x' o1 with
+      match denormInTy srcFt (cfg.denormalModeFmt srcFt.format).input x' o1 with
       | (fx, o2) =>
         let conv : IEEEFloat dstFt.format :=
           fromSemantic (ft := dstFt) cfg.roundingMode ((toSemantic (ft := srcFt) fx).convert dstFt.format cfg.roundingMode)
-        match handleFMF fmf false false conv with
-        | .poison => (.poison, o2)
-        | .value c =>
-          let flushed := handleDenormal (cfg.denormalModeFmt dstFt.format).output false false c
-          let inputs := if fx.isNaN then [conv] else []
-          match nanPropagate cfg.nanMode flushed inputs o2 with
-          | (r, o3) => (.value r, o3)
+        finishFloatTy dstFt cfg fmf conv (if isNaNTy srcFt fx then [conv] else []) o2
 
 /-- `uitofp`/`sitofp` with a lazily drawn `nsz` sign choice for a zero result. -/
 def evalIntToFP {srcW : Nat} (dstFt : FloatType) (cfg : SemanticsConfig)
@@ -461,7 +575,7 @@ def evalIntToFP {srcW : Nat} (dstFt : FloatType) (cfg : SemanticsConfig)
       let res := fromSemantic (ft := dstFt) cfg.roundingMode (if isSigned
         then IEEEFloat.ofSignedBitVec dstFt.format cfg.roundingMode x
         else IEEEFloat.ofUnsignedBitVec dstFt.format cfg.roundingMode x) (loSignOfHi := true)
-      fmfIn fmf res o
+      fmfInTy dstFt fmf res o
 
 /-- IEEE-754 2008 `maxNum`/`minNum` (`APFloat::maxnum`/`minnum`): an sNaN operand yields a qNaN. -/
 def maxnum2008 {fmt : FloatFormat} (isMax : Bool) (a b : IEEEFloat fmt) : IEEEFloat fmt :=

@@ -1,0 +1,47 @@
+# Intrinsics the semantics models and no rule of difftest/langref covers, with the reason.
+# `difftest/bin/langref --coverage` (run in CI) fails on a modelled intrinsic that is in neither
+# place, and on an entry here that has gained a rule or is no longer modelled.
+
+# LangRef gives no exact result ("the same values as the libm function"); the model is any value,
+# or llubi's in llubi mode. Accuracy has no reference outcome to compare with.
+llvm.acos: libm accuracy is unspecified
+llvm.asin: libm accuracy is unspecified
+llvm.atan: libm accuracy is unspecified
+llvm.atan2: libm accuracy is unspecified
+llvm.cos: libm accuracy is unspecified
+llvm.cosh: libm accuracy is unspecified
+llvm.exp: libm accuracy is unspecified
+llvm.exp10: libm accuracy is unspecified
+llvm.exp2: libm accuracy is unspecified
+llvm.log: libm accuracy is unspecified
+llvm.log10: libm accuracy is unspecified
+llvm.log2: libm accuracy is unspecified
+llvm.pow: libm accuracy is unspecified
+llvm.powi: order of multiplications is unspecified
+llvm.sin: libm accuracy is unspecified
+llvm.sincos: libm accuracy is unspecified
+llvm.sincospi: libm accuracy is unspecified
+llvm.sinh: libm accuracy is unspecified
+llvm.tan: libm accuracy is unspecified
+llvm.tanh: libm accuracy is unspecified
+
+# Not in the pinned LangRef: the only reference is the implementation.
+llvm.inlineasm.noop: not in LangRef
+llvm.mask.beforefirst: not in LangRef
+llvm.smulh: not in LangRef
+llvm.speculative.load: not in LangRef; Tests/ll/speculative_load_oracle.ll and the LLVM llubi suite
+llvm.umulh: not in LangRef
+
+# No observable effect in this semantics.
+llvm.experimental.noalias.scope.decl: no effect
+llvm.fake.use: no effect
+llvm.invariant.end: no effect
+llvm.invariant.start: no effect
+llvm.sideeffect: no effect
+
+# Covered elsewhere.
+llvm.annotation: returns its first operand; Tests/ll and the LLVM llubi suite
+llvm.experimental.constrained: each operation in each rounding mode is compared with llubi, Tests/ll/constrained_*.ll
+llvm.launder.invariant.group: returns its operand; the LLVM llubi suite
+llvm.strip.invariant.group: returns its operand; the LLVM llubi suite
+llvm.threadlocal.address: returns its operand; the LLVM llubi suite

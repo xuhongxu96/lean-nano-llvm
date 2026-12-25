@@ -450,7 +450,7 @@ theorem Step.ret_top_leaf_iff {st frame tid ty e v}
   · rintro ⟨rfl, ht⟩
     cases ht with
     | ret_ok _ he' hr =>
-      have hv := (EvalExp.leaf_iff he _).mp he'; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_noundefOperand he) _).mp he'; cases hv
       cases hr with
       | top_ok _ hattr _ => rw [retAttrsAtReturn_nil] at hattr; rw [hattr]; exact ⟨rfl, rfl⟩
       | top_noreturn_ub _ _ h => rw [hnr] at h; cases h
@@ -459,14 +459,14 @@ theorem Step.ret_top_leaf_iff {st frame tid ty e v}
       | callee_attr_err hattr => rw [retAttrsAtReturn_nil] at hattr; rw [hattr]; exact ⟨rfl, rfl⟩
       | caller_attr_err hne _ _ _ _ => cases hne
       | missing_dest hne _ _ => cases hne
-    | ret_exp_err _ he' => have hv := (EvalExp.leaf_iff he _).mp he'; cases hv
+    | ret_exp_err _ he' => have hv := (EvalExp.leaf_iff (leaf_noundefOperand he) _).mp he'; cases hv
     | ret_ty_err hne => exact False.elim (hne hretTy)
   · rintro ⟨rfl, rfl⟩
     refine ⟨rfl, ?_⟩
     cases hattr : applyRetFMFAndAttrsPure st.dataLayout (freeAllocaList st.memory frame.frameAllocas)
         (.ret ty) {} frame.defn.prototype.retAttrs v with
-    | ok v' => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok he) (StepRet.top_ok rfl (by rw [retAttrsAtReturn_nil]; exact hattr) hnr)
-    | error err => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok he) (StepRet.callee_attr_err (by rw [retAttrsAtReturn_nil]; exact hattr))
+    | ok v' => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok (leaf_noundefOperand he)) (StepRet.top_ok rfl (by rw [retAttrsAtReturn_nil]; exact hattr) hnr)
+    | error err => exact StepTerm.ret_ok hretTy (EvalExp.leaf_ok (leaf_noundefOperand he)) (StepRet.callee_attr_err (by rw [retAttrsAtReturn_nil]; exact hattr))
 
 /-- Deterministic inversion for top-level `ret void`. -/
 theorem Step.retVoid_top_iff {st frame tid}
@@ -741,17 +741,17 @@ theorem Step.condBr_val_det_iff {st frame callers tid condExp tDest fDest b next
   · rintro ⟨rfl, ht⟩
     cases ht with
     | condBr_ok he hj =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
       exact ⟨rfl, (StepJump.det_iff hfind hsplit hphis).mp hj⟩
     | condBr_poison he =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
     | condBr_err he =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
     | condBr_nonbool he hnb =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
       exact False.elim (hnb _ rfl)
   · rintro ⟨rfl, rfl⟩
-    exact ⟨rfl, StepTerm.condBr_ok (EvalExp.leaf_ok hcond)
+    exact ⟨rfl, StepTerm.condBr_ok (EvalExp.leaf_ok (leaf_strictOperand hcond))
       ((StepJump.det_iff hfind hsplit hphis).mpr rfl)⟩
 
 /-- Branching on `poison` immediately causes UB (`CanAbort`). -/
@@ -763,7 +763,7 @@ theorem Step.condBr_poison_canAbort {st frame callers tid condExp tDest fDest}
       some (.ok (.bv 1 .poison))) :
     AbortsAfter (.running st) [] :=
   Or.inl ⟨"Branch on poison condition",
-    StarStep.single (Step.term hf hc hterm (StepTerm.condBr_poison (EvalExp.leaf_ok hcond)))⟩
+    StarStep.single (Step.term hf hc hterm (StepTerm.condBr_poison (EvalExp.leaf_ok (leaf_strictOperand hcond))))⟩
 
 /-- Deterministic single-step characterization of `switch` when its selector is a concrete bitvector. -/
 theorem Step.switch_val_det_iff {st frame callers tid ty condExp defDest cases w bv nextBlk phis body ups}
@@ -790,17 +790,17 @@ theorem Step.switch_val_det_iff {st frame callers tid ty condExp defDest cases w
   · rintro ⟨rfl, ht⟩
     cases ht with
     | switch_ok he hj =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
       exact ⟨rfl, (StepJump.det_iff hfind hsplit hphis).mp hj⟩
     | switch_poison he =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
     | switch_err he =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
     | switch_nonint he hni =>
-      have hv := (EvalExp.leaf_iff hcond _).mp he; cases hv
+      have hv := (EvalExp.leaf_iff (leaf_strictOperand hcond) _).mp he; cases hv
       exact False.elim (hni _ _ rfl)
   · rintro ⟨rfl, rfl⟩
-    exact ⟨rfl, StepTerm.switch_ok (EvalExp.leaf_ok hcond)
+    exact ⟨rfl, StepTerm.switch_ok (EvalExp.leaf_ok (leaf_strictOperand hcond))
       ((StepJump.det_iff hfind hsplit hphis).mpr rfl)⟩
 
 /-- Switching on `poison` immediately causes UB (`CanAbort`). -/
@@ -812,6 +812,6 @@ theorem Step.switch_poison_canAbort {st frame callers tid ty condExp defDest cas
       some (.ok (.bv w .poison))) :
     AbortsAfter (.running st) [] :=
   Or.inl ⟨"Switch on poison condition",
-    StarStep.single (Step.term hf hc hterm (StepTerm.switch_poison (EvalExp.leaf_ok hcond)))⟩
+    StarStep.single (Step.term hf hc hterm (StepTerm.switch_poison (EvalExp.leaf_ok (leaf_strictOperand hcond))))⟩
 
 end LeanNanoLlvm.Semantics

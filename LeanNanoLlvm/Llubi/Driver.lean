@@ -938,6 +938,8 @@ theorem traceLoop_outcome {m : Type → Type} [Monad m] [LawfulMonad m] (emit : 
 private def mkConfig (o : Options) : SemanticsConfig :=
   let base : SemanticsConfig := {
     undefMode := .nondet, freezeMode := .nondet, nanMode := .nondet,
+    -- `llubi` always reduces from left to right, and fuses `fmuladd` always or never
+    reassocReduce := false, fmulAddChoice := false, llubiQuirks := true,
     maxSteps := o.maxSteps, maxStackDepth := o.maxStackDepth, maxMem := o.maxMem,
     vscale := o.vscale, fuseFMulAdd := o.fuseFMulAdd }
   let base := match o.nanMode with

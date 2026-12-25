@@ -286,6 +286,14 @@ example (v : RegisterValue) :
   llvm_norm_nocapture
   rfl
 
+/-- With an `undef` operand the `noundef` checks of the callee (`noundefArgVals`) stay in the goal:
+here the parameter is not `noundef`, so the value is still unchanged. -/
+example (v : RegisterValue) :
+    maskNoCaptureArgs .withUndef [llvm-declaration| declare i8 @ext(i8)] []
+      (noundefArgVals .withUndef [] [(.int 8, .undef, [])] [v]) = [v] := by
+  llvm_norm_nocapture
+  rfl
+
 /-- `llvm_reveal_config` reveals a `let`-wrapped `Config` at argument index 1. -/
 example (ids : List AllocId) :
     Config.IsRefinedBy ids (id (Config.ub "test")) (Config.ub "test") := by

@@ -166,6 +166,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
       case neg.hevX =>
         simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
+        llvm_norm_nocapture
         simp [withSiteAttrs, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
           maskNoCaptureArgs, argViews, isNoCaptureArg,
           MachineState.extSeen, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
@@ -173,6 +174,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
       case neg.hevY =>
         simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
+        llvm_norm_nocapture
         simp [withSiteAttrs, maskNoCaptureArgs, argViews, isNoCaptureArg,
           MachineState.extSeen, RegisterValue.ptrIdsList, RegisterValue.ptrIds]
         rfl
@@ -180,6 +182,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
       case neg.h =>
         simp only [externalCallStep, tailHidden, MemoryState.hide_nil]
         llvm_defeq_norm
+        llvm_norm_nocapture
         simp [MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
           finishVoidInstr, CallFrame.advance, MachineState.withFramesAndMemory]
         have hpXa : (Pointer.mk (Provenance.concrete obj.allocId) 64 (BitVec.ofNat 64 obj.baseAddr)).addr.toNat = obj.baseAddr := by
@@ -278,7 +281,8 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
           next => exact EvalAssumeBundles.nil
           next => rfl
           next =>
-            simp only [finishCallResult, CallFrame.advance,
+            rw [finishBuiltinCall_eq rfl]
+            simp only [finishCallResult, CallFrame.noteCall, CallFrame.advance,
               MachineState.withFramesAndMemory, tailHidden, MemoryState.unhide]
             apply Config.IsRefinedBy.of_det_step_both
               ((Step.retVoid_top_iff rfl rfl rfl rfl none _).mpr ⟨rfl, rfl⟩)
@@ -416,7 +420,8 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
         next => exact EvalAssumeBundles.nil
         next => rfl
         next =>
-          simp only [finishCallResult, CallFrame.advance,
+          rw [finishBuiltinCall_eq rfl]
+          simp only [finishCallResult, CallFrame.noteCall, CallFrame.advance,
             MachineState.withFramesAndMemory, tailHidden, MemoryState.unhide]
           apply Config.IsRefinedBy.of_extcall_both_refined (fid := .name "f")
             (argValsX := [.ptr 0 (.value (MemoryState.derivePointer {} obj))])
@@ -448,6 +453,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
           case hevX =>
             simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
             llvm_defeq_norm
+            llvm_norm_nocapture
             simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
               liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
               AST.ValueAttr.phase, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,
@@ -457,6 +463,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
           case hevY =>
             simp only [externalCallEvent, tailHidden, MemoryState.hide_nil]
             llvm_defeq_norm
+            llvm_norm_nocapture
             simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
               liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
               AST.ValueAttr.phase, halign, maskNoCaptureArgs, argViews, isNoCaptureArg,
@@ -515,6 +522,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
           case h =>
             simp only [externalCallStep, tailHidden, MemoryState.hide_nil]
             llvm_defeq_norm
+            llvm_norm_nocapture
             simp [checkDeclArgAttrs, checkDeclArgAttrs.go, applyValueAttrsPure, applySingleAttrPure,
               liftUnaryPure, byvalDeferredAttrs, withSiteAttrs, applyValueAttrsSeq, orderValueAttrs,
               AST.ValueAttr.phase, MemoryState.derivePointer, AST.DataLayout.getPointerLayout,

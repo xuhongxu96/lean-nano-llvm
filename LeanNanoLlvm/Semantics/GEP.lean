@@ -32,12 +32,23 @@ def canonicalizeGEPIndex (idxWidth : Nat) (flags : GEPFlags) (idxVal : RegisterV
       .value (bv.signExtend idxWidth)
   | _ => .poison
 
-/-- Compute one GEP pointer-add step `(ptr, offset, accumulatedOffset)` with `inbounds`/`nusw`/`nuw`. -/
+/-- Whether `ptr` points into its object or to its end. -/
+def Pointer.inObjectBounds (mem : MemoryState) (ptr : Pointer) : Bool :=
+  match mem.resolveObject? ptr with
+  | none => false
+  | some mo => mo.inBounds ptr.addr.toNat
+
+/-- Compute one GEP pointer-add step `(ptr, offset, accumulatedOffset)` with `inbounds`/`nusw`/`nuw`.
+`idxNonzero`: whether the step's index is nonzero. An `inbounds` GEP with a nonzero index needs an
+in-bounds base even if the index moves the pointer by 0 bytes (a zero-sized element type or a field
+at offset 0). -/
 def computePtrAddStep (mem : MemoryState) (flags : GEPFlags)
-    (ptr : Pointer) {idxW : Nat} (offset : BitVec idxW) (accOff : PoisonOr (BitVec idxW)) :
+    (ptr : Pointer) {idxW : Nat} (offset : BitVec idxW) (accOff : PoisonOr (BitVec idxW))
+    (idxNonzero : Bool := false) :
     PoisonOr Pointer × PoisonOr (BitVec idxW) :=
   if offset == 0 then
-    (.value ptr, accOff)
+    if idxNonzero && flags.inbounds && !ptr.inObjectBounds mem then (.poison, .poison)
+    else (.value ptr, accOff)
   else
     let oldIdx : BitVec idxW := ptr.addr.truncate idxW
     let newIdx := oldIdx + offset
@@ -78,20 +89,25 @@ def computePtrAddStep (mem : MemoryState) (flags : GEPFlags)
           | .value _ =>
             (.value ⟨narrowedProv, ptr.addrWidth, newAddr⟩, newAcc)
 
-/-- Compute scaled pointer add `ptr + idx * scale`. -/
+/-- Compute scaled pointer add `ptr + idx * scale`. The `nusw`/`nuw` rules are about the
+mathematical product, so a `scale` the index type cannot represent overflows with any nonzero
+index. `fieldNonzero`: for a struct field (whose offset is `idx`), whether the field index is
+nonzero. -/
 def computeScaledPtrAdd (mem : MemoryState) (flags : GEPFlags)
     (ptrOpt : PoisonOr Pointer) {idxW : Nat} (idxOpt : PoisonOr (BitVec idxW))
-    (scale : Nat) (accOff : PoisonOr (BitVec idxW)) :
+    (scale : Nat) (accOff : PoisonOr (BitVec idxW)) (fieldNonzero : Bool := false) :
     PoisonOr Pointer × PoisonOr (BitVec idxW) :=
   match ptrOpt, idxOpt with
   | .value ptr, .value idx =>
-    if scale == 0 then (.value ptr, accOff)
-    else if scale == 1 then computePtrAddStep mem flags ptr idx accOff
+    if scale == 0 then computePtrAddStep mem flags ptr 0#idxW accOff (idx != 0)
+    else if scale == 1 then computePtrAddStep mem flags ptr idx accOff fieldNonzero
     else
       let scaleBV := BitVec.ofNat idxW scale
       let scaled := idx * scaleBV
-      if flags.hasNUSW && BitVec.smulOverflow idx scaleBV then (.poison, .poison)
-      else if flags.nuw && BitVec.umulOverflow idx scaleBV then (.poison, .poison)
+      if flags.hasNUSW && (BitVec.smulOverflow idx scaleBV || scale ≥ 2 ^ (idxW - 1) && idx != 0) then
+        (.poison, .poison)
+      else if flags.nuw && (BitVec.umulOverflow idx scaleBV || scale ≥ 2 ^ idxW && idx != 0) then
+        (.poison, .poison)
       else computePtrAddStep mem flags ptr scaled accOff
   | _, _ => (.poison, .poison)
 
@@ -109,7 +125,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
     | _ => [.value (BitVec.ofNat idxW 0)]
 
   let applyScaled (idxVal : RegisterValue) (scale : Nat)
-      (res : RegisterValue) (acc : List (PoisonOr (BitVec idxW))) :
+      (res : RegisterValue) (acc : List (PoisonOr (BitVec idxW))) (fieldNonzero : Bool := false) :
       Except ExecError (RegisterValue × List (PoisonOr (BitVec idxW))) := do
     match res, idxVal with
     | .vector _ ptrs, .vector _ idxs =>
@@ -123,7 +139,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
           | _ => .poison
         let iOpt := canonicalizeGEPIndex idxW flags (idxs.getD i (.bv idxW .poison))
         let aOpt := acc.getD i .poison
-        match computeScaledPtrAdd mem flags pOpt iOpt scale aOpt with
+        match computeScaledPtrAdd mem flags pOpt iOpt scale aOpt fieldNonzero with
         | (p', a') =>
           newPtrs := newPtrs ++ [.ptr addrSpace p']
           newAcc := newAcc ++ [a']
@@ -137,7 +153,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
           | .ptr _ po => po
           | _ => .poison
         let aOpt := acc.getD i .poison
-        match computeScaledPtrAdd mem flags pOpt iOpt scale aOpt with
+        match computeScaledPtrAdd mem flags pOpt iOpt scale aOpt fieldNonzero with
         | (p', a') =>
           newPtrs := newPtrs ++ [.ptr addrSpace p']
           newAcc := newAcc ++ [a']
@@ -151,7 +167,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
       let mut newAcc : List (PoisonOr (BitVec idxW)) := []
       for idx in idxs do
         let iOpt := canonicalizeGEPIndex idxW flags idx
-        match computeScaledPtrAdd mem flags pOpt iOpt scale a0 with
+        match computeScaledPtrAdd mem flags pOpt iOpt scale a0 fieldNonzero with
         | (p', a') =>
           newPtrs := newPtrs ++ [.ptr addrSpace p']
           newAcc := newAcc ++ [a']
@@ -162,7 +178,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
         | _ => .poison
       let iOpt := canonicalizeGEPIndex idxW flags scalarIdx
       let a0 := acc.headD .poison
-      match computeScaledPtrAdd mem flags pOpt iOpt scale a0 with
+      match computeScaledPtrAdd mem flags pOpt iOpt scale a0 fieldNonzero with
       | (p', a') => .ok (.ptr addrSpace p', [a'])
 
   let rec stepIdxs (isFirst : Bool) (curRes : RegisterValue)
@@ -190,7 +206,7 @@ def evalGEPValuesPure (dl : DataLayout) (mem : MemoryState) (flags : GEPFlags)
               let offVal := match idxVal with
                 | .vector _ es => RegisterValue.vector (.int idxW) (List.replicate es.length offScalar)
                 | _ => offScalar
-              let (r', a') ← applyScaled offVal 1 curRes accOff
+              let (r', a') ← applyScaled offVal 1 curRes accOff (fi != 0)
               stepIdxs false r' a' (some fTy) rest
             | _, _ => .error (.staticError s!"Struct index {fi} out of bounds in getelementptr")
         | some (.array _ elemTy) =>

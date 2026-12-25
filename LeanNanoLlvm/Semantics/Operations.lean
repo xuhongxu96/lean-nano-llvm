@@ -94,7 +94,7 @@ mutual
 (not `List.map`), so the kernel evaluates it. -/
 def nofpclassPoison (mask : Nat) : RegisterValue → RegisterValue
   | .float ft (.value flt) =>
-    if (flt.fpClassBit &&& mask) != 0 then .float ft .poison else .float ft (.value flt)
+    if (floatClassBit ft flt &&& mask) != 0 then .float ft .poison else .float ft (.value flt)
   | .vector elemTy elems => .vector elemTy (nofpclassPoisonList mask elems)
   | .struct packed fieldTys fields => .struct packed fieldTys (nofpclassPoisonList mask fields)
   | .array elemTy elems => .array elemTy (nofpclassPoisonList mask elems)

@@ -14,7 +14,7 @@ def execCallArgs (dl : DataLayout) (cfg : SemanticsConfig)
     Except ExecError (List RegisterValue × MemoryState × OracleState)
   | [], o => .ok ([], mem, o)
   | (ty, e, attrs) :: rest, o =>
-    match execExp dl cfg regs mem ty e o with
+    match execExp dl cfg regs mem ty (noundefOperand cfg attrs e) o with
     | .error err => .error err
     | .ok (rawV, m1, o1) =>
       match applyValueAttrsPure dl m1 ty rawV (byvalDeferredAttrs attrs) with
@@ -31,8 +31,8 @@ theorem execCallArgs_sound (dl : DataLayout) (cfg : SemanticsConfig)
   | mem, [], _ => EvalCallArgs.nil
   | mem, (ty, e, attrs) :: rest, o => by
     unfold execCallArgs
-    have ih1 := execExp_sound dl cfg regs mem ty e o
-    cases h1 : execExp dl cfg regs mem ty e o with
+    have ih1 := execExp_sound dl cfg regs mem ty (noundefOperand cfg attrs e) o
+    cases h1 : execExp dl cfg regs mem ty (noundefOperand cfg attrs e) o with
     | error err => rw [h1] at ih1; exact EvalCallArgs.cons_exp_err ih1
     | ok p1 =>
       rw [h1] at ih1; obtain ⟨rawV, m1, o1⟩ := p1; dsimp only at ih1 ⊢

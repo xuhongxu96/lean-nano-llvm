@@ -254,7 +254,7 @@ def execInstr (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
           match execAllocLibcall dl cfg m2 (heapObjName iid) fname retTy argVals with
           | some (.ok (rawRet, m3)) =>
             match applyRetFMFAndAttrsPure dl m3 retTy fmf retAttrs rawRet with
-            | .ok finalRet => (none, finishCallResult st frame callers rest iid retTy finalRet (m3.unhide (tailHidden site frame)), o2)
+            | .ok finalRet => (none, finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet finalRet (m3.unhide (tailHidden site frame)), o2)
             | .error err => (none, Config.ofError err, o2)
           | some (.error err) => (none, Config.ofError err, o2)
           | none => (none, .staticError s!"Internal error: alloc libcall {fname}", o2)
@@ -271,27 +271,28 @@ def execInstr (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
                   (some { destId := iid, retTy := retTy, fmf := fmf, retAttrs := retAttrs, isNoReturn := isNoRet, specLoad? := some (ptrVal, revVal), hidden := tailHidden site frame })
                 (none, .running (st.withFramesAndMemory (calleeFrame :: caller' :: callers) m3), o2)
           | none =>
-          match evalNonAllocIntrinsicExec? dl (frameDenormalCfg st frame) m2 fname retTy fmf argVals o2 allowLib (args.map (fun a => a.2.2)) with
+          match evalNonAllocIntrinsicExec? dl (frameDenormalCfg st frame) m2 fname retTy fmf argVals o2 allowLib (callCtx frame args) with
           | some (.ok (rawRet, m3, o3)) =>
             let effBundles := if strEq fname "llvm.assume" then bundles else []
             match execAssumeBundles dl cfg regs m3 effBundles o3 with
             | .error err => (none, Config.ofError err, o3)
             | .ok (m4, o4) =>
               match applyRetFMFAndAttrsPure dl m4 retTy fmf retAttrs rawRet with
-              | .ok finalRet => (none, finishCallResult st frame callers rest iid retTy finalRet (m4.unhide (tailHidden site frame)), o4)
+              | .ok finalRet => (none, finishBuiltinCall st frame callers rest iid retTy fid argVals isNoRet finalRet (m4.unhide (tailHidden site frame)), o4)
               | .error err => (none, Config.ofError err, o4)
           | some (.error err) => (none, Config.ofError err, o2)
           | none =>
             match st.functions.get? fid with
             | none =>
-              let r := externalCallStep st frame callers iid rest fid retTy argVals site.fnTy? m2
-                (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites
+              let r := externalCallStep st frame callers iid rest fid retTy
+                (noundefArgVals cfg (declArgAttrs st fid) args argVals) site.fnTy? m2
+                (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites isNoRet
               (r.1, r.2, o2)
             | some calleeDef =>
               if cfg.maxStackDepth != 0 && st.frames.length ≥ cfg.maxStackDepth then
                 (none, .resourceError .stackOverflow, o2)
               else
-                match mkCallEntryFrameWithMem dl cfg m2 retTy (args.map (fun a => a.2.2)) calleeDef argVals site.callingConv (tailHidden site frame) site.fnTy? with
+                match mkCallEntryFrameWithMem dl cfg m2 retTy (args.map (fun a => a.2.2)) calleeDef (noundefArgVals cfg calleeDef.prototype.argAttrs args argVals) site.callingConv (tailHidden site frame) site.fnTy? with
                 | .error err => (none, Config.ofError err, o2)
                 | .ok (calleeFrame, m3) =>
                   let caller' := (frame.advance rest frame.registers frame.frameAllocas).withReturnDest
@@ -312,7 +313,7 @@ def execTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
       (.staticError s!"Expected return type mismatch for ret void in @{frame.defn.prototype.name}", o)
   | .ret (ty, e) =>
     if frame.defn.retType? = some (.ret ty) then
-      match execExp dl cfg regs st.memory ty e o with
+      match execExp dl cfg regs st.memory ty (noundefOperand cfg (retAttrsAtReturn frame callers) e) o with
       | .error err => (Config.ofError err, o)
       | .ok (retVal, m1, o1) => (execRet st frame callers (.ret ty) retVal m1, o1)
     else
@@ -320,7 +321,7 @@ def execTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
   | .br dest =>
     execJump st frame callers st.memory dest o
   | .condBr condExp tDest fDest =>
-    match execExp dl cfg regs st.memory .i1 condExp o with
+    match execExp dl cfg regs st.memory .i1 (strictOperand cfg condExp) o with
     | .error err => (Config.ofError err, o)
     | .ok (condVal, m1, o1) =>
       match condVal with
@@ -328,7 +329,7 @@ def execTerm (st : MachineState) (frame : CallFrame) (callers : List CallFrame)
       | .bv 1 (.value b) => execJump st frame callers m1 (if b != 0 then tDest else fDest) o1
       | other => (.staticError s!"Expected i1 condition in br, got {other}", o1)
   | .switch ty condExp defDest cases =>
-    match execExp dl cfg regs st.memory ty condExp o with
+    match execExp dl cfg regs st.memory ty (strictOperand cfg condExp) o with
     | .error err => (Config.ofError err, o)
     | .ok (condVal, m1, o1) =>
       match condVal with

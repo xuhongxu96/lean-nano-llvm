@@ -2,6 +2,7 @@ import LeanNanoLlvm.AST.AST
 import LeanNanoLlvm.AST.DataLayout
 import LeanNanoLlvm.Semantics.Operations
 import LeanNanoLlvm.Semantics.Intrinsics.Math
+import LeanNanoLlvm.Semantics.VectorLength
 import LeanNanoLlvm.Util.Text
 
 /-!
@@ -209,7 +210,7 @@ private def evalVectorShuffleIntrinsic? (name : String) (retTy : LlvmRetType)
   else
     none
 
-private def evalMaskAndMatrixIntrinsic? (name : String) (retTy : LlvmRetType)
+private def evalMaskAndMatrixIntrinsic? (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (argVals : List RegisterValue) : Option (Except ExecError RegisterValue) :=
   if strHasPrefix name "llvm.get.active.lane.mask" then
     some <| match argVals, retTy with
@@ -242,23 +243,24 @@ private def evalMaskAndMatrixIntrinsic? (name : String) (retTy : LlvmRetType)
       | _ => .error (.staticError "llvm.mask.beforefirst expects <N x i1>")
   else if strHasPrefix name "llvm.vp.merge" then
     some <| match argVals with
-      | [.vector _ mask, .vector elemTy onTrue, .vector _ onFalse, .bv _ (.value evlBV)] =>
-        let len := onTrue.length
-        let evl := evlBV.toNat
-        if evl > len then
-          .ok (.vector elemTy (List.replicate len (poisonOf elemTy)))
+      | [.vector _ mask, .vector elemTy onTrue, .vector _ onFalse, .bv _ (.value pivotBV)] =>
+        -- the last operand is a pivot, not an explicit vector length: it is only compared with the
+        -- lane positions, so one beyond the last lane is fine
+        let pivot := pivotBV.toNat
+        if cfg.llubiQuirks && pivot > onTrue.length then
+          .ok (.vector elemTy (List.replicate onTrue.length (poisonOf elemTy)))
         else
-          let out := (List.range len).map fun i =>
-            if i ≥ evl then onFalse.getD i (poisonOf elemTy)
-            else match mask.getD i (.bv 1 .poison) with
-              | .bv 1 (.value b) =>
-                if b == 1#1 then onTrue.getD i (poisonOf elemTy)
-                else onFalse.getD i (poisonOf elemTy)
-              | _ => poisonOf elemTy
-          .ok (.vector elemTy out)
+        let out := (List.range onTrue.length).map fun i =>
+          if i ≥ pivot then onFalse.getD i (poisonOf elemTy)
+          else match mask.getD i (.bv 1 .poison) with
+            | .bv 1 (.value b) =>
+              if b == 1#1 then onTrue.getD i (poisonOf elemTy)
+              else onFalse.getD i (poisonOf elemTy)
+            | _ => poisonOf elemTy
+        .ok (.vector elemTy out)
       | [.vector _ _, .vector elemTy onTrue, .vector _ _, .bv _ .poison] =>
         .ok (.vector elemTy (List.replicate onTrue.length (poisonOf elemTy)))
-      | _ => .error (.staticError "llvm.vp.merge expects (mask, onTrue, onFalse, evl)")
+      | _ => .error (.staticError "llvm.vp.merge expects (mask, onTrue, onFalse, pivot)")
   else if strHasPrefix name "llvm.matrix.transpose" then
     some <| match argVals with
       | [.vector elemTy elems, .bv _ (.value rBV), .bv _ (.value cBV)] =>
@@ -272,12 +274,14 @@ private def evalMaskAndMatrixIntrinsic? (name : String) (retTy : LlvmRetType)
   else
     none
 
-private def evalExperimentalVectorIntrinsic? (cfg : SemanticsConfig) (name : String)
+private def evalExperimentalVectorIntrinsic? (name : String)
     (retTy : LlvmRetType) (argVals : List RegisterValue) : Option (Except ExecError RegisterValue) :=
   if strHasPrefix name "llvm.experimental.cttz.elts" then
     some <| match argVals, retTy with
       | [.vector _ elems, .bv 1 (.value zpBV)], .ret (.int rw) =>
-        if elems.any RegisterValue.isScalarPoison then .ok (.bv rw .poison)
+        -- LangRef: poison if the result type cannot hold the number of elements, whatever the count is
+        if elems.length ≥ 2 ^ rw then .ok (.bv rw .poison)
+        else if elems.any RegisterValue.isScalarPoison then .ok (.bv rw .poison)
         else
           let isZeroPoison := zpBV == 1#1
           let rec goCttz (idx : Nat) : List RegisterValue → RegisterValue
@@ -289,14 +293,6 @@ private def evalExperimentalVectorIntrinsic? (cfg : SemanticsConfig) (name : Str
           .ok (goCttz 0 elems)
       | [_, _], .ret (.int rw) => .ok (.bv rw .poison)
       | _, _ => .error (.staticError "llvm.experimental.cttz.elts expects (vector, i1)")
-  else if strHasPrefix name "llvm.experimental.get.vector.length" then
-    some <| match argVals, retTy with
-      | [.bv _ (.value cntBV), .bv _ (.value vfBV), .bv 1 (.value scBV)], .ret (.int rw) =>
-        let mult := if scBV == 1#1 then cfg.vscale else 1
-        let maxLanes := vfBV.toNat * mult
-        .ok (.bv rw (.value (BitVec.ofNat rw (min cntBV.toNat maxLanes))))
-      | [_, _, _], .ret (.int rw) => .ok (.bv rw .poison)
-      | _, _ => .error (.staticError "llvm.experimental.get.vector.length expects (cnt, vf, scalable)")
   else if strHasPrefix name "llvm.experimental.vector.compress" then
     some <| match argVals with
       | [.vector elemTy vec, .vector _ mask, .vector _ passthru] =>
@@ -411,8 +407,8 @@ def evalPureDetIntrinsic? (cfg : SemanticsConfig) (name : String) (retTy : LlvmR
     some (evalIntVectorReduceIntrinsic name argVals)
   else
     evalVectorShuffleIntrinsic? name retTy argVals
-      |>.orElse (fun _ => evalMaskAndMatrixIntrinsic? name retTy argVals)
-      |>.orElse (fun _ => evalExperimentalVectorIntrinsic? cfg name retTy argVals)
+      |>.orElse (fun _ => evalMaskAndMatrixIntrinsic? cfg name retTy argVals)
+      |>.orElse (fun _ => evalExperimentalVectorIntrinsic? name retTy argVals)
 
 /-! ## Floating-point reduction helpers -/
 
@@ -534,11 +530,12 @@ private def evalFixedPointIntrinsic (name : String) (argVals : List RegisterValu
 
 private def evalPtrmaskIntrinsic (name : String) (argVals : List RegisterValue)
     (o : OracleState) : Except ExecError (RegisterValue × OracleState) :=
-  -- the address masked (`mask` has the pointer's index width), the provenance kept
+  -- the address masked, the provenance kept. `mask` has the pointer's index width; the address
+  -- bits above it are unchanged (LangRef: as if the mask were extended with 1 bits)
   let goElem (p m : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
     match p, m with
     | .ptr as (.value ptr), .bv _ (.value mask) =>
-      .ok (.ptr as (.value { ptr with addr := ptr.addr &&& mask.setWidth ptr.addrWidth }), o0)
+      .ok (.ptr as (.value { ptr with addr := ptr.addr &&& ~~~((~~~mask).setWidth ptr.addrWidth) }), o0)
     | .ptr as _, .bv _ _ => .ok (.ptr as .poison, o0)
     | _, _ => .error (.staticError s!"{name} expects (ptr, int)")
   match argVals with
@@ -559,18 +556,25 @@ private def evalFrexpIntrinsic (name : String) (retTy : LlvmRetType)
       match e with
       | .float ft .poison => .ok (.struct false [] [.float ft .poison, .bv ew .poison], o0)
       | .float ft (.value x) =>
-        if x.isNaN || x.isInf then
-          match o0.nextBitVec ew with
-          | (b, o1) =>
-            .ok (.struct false [] [.float ft (.value (if x.isNaN then x.makeQuiet else x)),
-              .bv ew (.value b)], o1)
-        else if x.isZero then
-          .ok (.struct false [] [.float ft (.value x), .bv ew (.value 0)], o0)
-        else
-          let (_, sig, exp) := x.toDyadic
-          let ex : Int := (Nat.log2 sig : Int) + exp + 1
-          .ok (.struct false [] [.float ft (.value (x.ldexp .RNE (-ex))),
-            .bv ew (.value (BitVec.ofInt ew ex))], o0)
+        -- the exponent (none: unspecified) and the mantissa, on the value in any IEEE format
+        let expOf {fmt : FloatFormat} (x : IEEEFloat fmt) : Option Int :=
+          if x.isNaN || x.isInf then none
+          else if x.isZero then some 0
+          else
+            let (_, sig, exp) := x.toDyadic
+            some ((Nat.log2 sig : Int) + exp + 1)
+        let ex? := match ft, x with
+          | .ppc_fp128, x => expOf (ppcToWide x)
+          | _, x => expOf x
+        let (mant, _) := onIEEEValues ft .RNE (fun fmt xs o =>
+          let x := xs.headD (IEEEFloat.zero fmt)
+          (.value (match ex? with
+            | none => if x.isNaN then x.makeQuiet else x
+            | some ex => if x.isZero then x else x.ldexp .RNE (-ex)), o)) [x] o0
+        let (e, o1) := match ex? with
+          | none => o0.nextBitVec ew
+          | some ex => (BitVec.ofInt ew ex, o0)
+        .ok (.struct false [] [.float ft mant, .bv ew (.value e)], o1)
       | other => .error (.staticError s!"Expected float in {name}, got {other}")
     let fst : RegisterValue → RegisterValue
       | .struct _ _ [a, _] => a | other => other
@@ -653,42 +657,60 @@ private def evalWithOverflowIntrinsic (name : String) (argVals : List RegisterVa
     | _, _ => .error (.staticError s!"{name} expects 2 integer arguments")
   | _ => .error (.staticError s!"{name} expects 2 integer arguments")
 
+/-- `llvm.fma` (`isFma`) or `llvm.fmuladd` on `xs = [a, b, c]`. Whether `fmuladd` is fused is
+unspecified (LangRef): where the two results differ it may be either (`cfg.fmulAddChoice`). -/
+private def fmaCore (cfg : SemanticsConfig) (isFma : Bool) (fmf : FastMathFlags) (fmt : FloatFormat)
+    (xs : List (IEEEFloat fmt)) (o0 : OracleState) : PoisonOr (IEEEFloat fmt) × OracleState :=
+  match xs with
+  | [a, b, c] =>
+    match fmfIn fmf a o0 with
+    | (va, o1) =>
+      match fmfIn fmf b o1 with
+      | (vb, o2) =>
+        match fmfIn fmf c o2 with
+        | (vc, o3) =>
+          match va, vb, vc with
+          | .value a', .value b', .value c' =>
+            match denormIn (cfg.denormalModeFmt fmt).input a' o3 with
+            | (fa, o4) =>
+              match denormIn (cfg.denormalModeFmt fmt).input b' o4 with
+              | (fb, o5) =>
+                match denormIn (cfg.denormalModeFmt fmt).input c' o5 with
+                | (fc, o6) =>
+                  let fused := IEEEFloat.fma cfg.roundingMode fa fb fc
+                  let (raw, o7) :=
+                    if isFma then (fused, o6)
+                    else
+                      let split := IEEEFloat.add cfg.roundingMode (IEEEFloat.mul cfg.roundingMode fa fb) fc
+                      let dflt := if cfg.fuseFMulAdd then fused else split
+                      if cfg.fmulAddChoice && fused.bits != split.bits then
+                        match o6.nextBool with
+                        | (other, o7) =>
+                          (if other then (if cfg.fuseFMulAdd then split else fused) else dflt, o7)
+                      else (dflt, o6)
+                  let flushed := handleDenormal (cfg.denormalModeFmt fmt).output false false raw
+                  match handleFMF fmf false false flushed with
+                  | .poison => (.poison, o7)
+                  | .value r =>
+                    match nanPropagate cfg.nanMode r [fa, fb, fc] o7 with
+                    | (fin, o8) => (.value fin, o8)
+          | _, _, _ => (.poison, o3)
+  | _ => (.poison, o0)
+
 private def evalFmaIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
   match argVals with
   | [v1, v2, v3] =>
-    let useFma := strHasPrefix name "llvm.fma" || cfg.fuseFMulAdd
+    let isFma := !strHasPrefix name "llvm.fmuladd"
     let resElemTy := match retTy with | .ret t => t.scalarType | .void => .f32
     let doScalar (ea eb ec : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match ea, eb, ec with
       | .float ft1 (.value a), .float ft2 (.value b), .float ft3 (.value c) =>
         if h1 : ft1 = ft3 then
           if h2 : ft2 = ft3 then
-            match fmfIn fmf (h1 ▸ a) o0 with
-            | (va, o1) =>
-              match fmfIn fmf (h2 ▸ b) o1 with
-              | (vb, o2) =>
-                match fmfIn fmf c o2 with
-                | (vc, o3) =>
-                  match va, vb, vc with
-                  | .value a', .value b', .value c' =>
-                    match denormIn (cfg.denormalModeFmt ft3.format).input a' o3 with
-                    | (fa, o4) =>
-                      match denormIn (cfg.denormalModeFmt ft3.format).input b' o4 with
-                      | (fb, o5) =>
-                        match denormIn (cfg.denormalModeFmt ft3.format).input c' o5 with
-                        | (fc, o6) =>
-                          let raw :=
-                            if useFma then IEEEFloat.fma cfg.roundingMode fa fb fc
-                            else IEEEFloat.add cfg.roundingMode (IEEEFloat.mul cfg.roundingMode fa fb) fc
-                          let flushed := handleDenormal (cfg.denormalModeFmt ft3.format).output false false raw
-                          match handleFMF fmf false false flushed with
-                          | .poison => .ok (.float ft3 .poison, o6)
-                          | .value r =>
-                            match nanPropagate cfg.nanMode r [fa, fb, fc] o6 with
-                            | (fin, o7) => .ok (.float ft3 (.value fin), o7)
-                  | _, _, _ => .ok (.float ft3 .poison, o3)
+            match onIEEEValues ft3 cfg.roundingMode (fmaCore cfg isFma fmf) [h1 ▸ a, h2 ▸ b, c] o0 with
+            | (r, o1) => .ok (.float ft3 r, o1)
           else .error (.staticError "Mismatched float types in llvm.fma")
         else .error (.staticError "Mismatched float types in llvm.fma")
       | .float ft _, _, _ => .ok (.float ft .poison, o0)
@@ -707,6 +729,34 @@ private def evalFmaIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : Ll
     | _, _, _ => doScalar v1 v2 v3 o
   | _ => .error (.staticError s!"{name} expects 3 float arguments")
 
+/-- A binary FP min/max on `xs = [x, y]`. -/
+private def minMaxCore (cfg : SemanticsConfig) (kind : FPMinMaxKind) (fmf : FastMathFlags)
+    (fmt : FloatFormat) (xs : List (IEEEFloat fmt)) (o0 : OracleState) :
+    PoisonOr (IEEEFloat fmt) × OracleState :=
+  let inFmf : FastMathFlags := { fmf with nsz := false }
+  match xs with
+  | [x, y] =>
+    match fmfIn inFmf x o0 with
+    | (vx, o1) =>
+      match fmfIn inFmf y o1 with
+      | (vy, o2) =>
+        match vx, vy with
+        | .value x', .value y' =>
+          match denormIn (cfg.denormalModeFmt fmt).input x' o2 with
+          | (fx, o3) =>
+            match denormIn (cfg.denormalModeFmt fmt).input y' o3 with
+            | (fy, o4) =>
+              match applyFPMinMaxO kind fmf.nsz fx fy o4 with
+              | (raw, o5) =>
+                let flushed := handleDenormal (cfg.denormalModeFmt fmt).output false false raw
+                match handleFMF inFmf false false flushed with
+                | .poison => (.poison, o5)
+                | .value r =>
+                  match nanPropagate cfg.nanMode r [fx, fy] o5 with
+                  | (fin, o6) => (.value fin, o6)
+        | _, _ => (.poison, o2)
+  | _ => (.poison, o0)
+
 private def evalFpMinMaxIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
@@ -720,30 +770,12 @@ private def evalFpMinMaxIntrinsic (cfg : SemanticsConfig) (name : String) (retTy
       else if strHasPrefix name "llvm.maxnum" then .maxnum
       else if strHasPrefix name "llvm.minimum" then .minimum
       else .maximum
-    let inFmf : FastMathFlags := { fmf with nsz := false }
     let goElem (a b : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match a, b with
       | .float ft1 (.value x), .float ft2 (.value y) =>
         if h : ft1 = ft2 then
-          match fmfIn inFmf (h ▸ x) o0 with
-          | (vx, o1) =>
-            match fmfIn inFmf y o1 with
-            | (vy, o2) =>
-              match vx, vy with
-              | .value x', .value y' =>
-                match denormIn (cfg.denormalModeFmt ft2.format).input x' o2 with
-                | (fx, o3) =>
-                  match denormIn (cfg.denormalModeFmt ft2.format).input y' o3 with
-                  | (fy, o4) =>
-                    match applyFPMinMaxO kind fmf.nsz fx fy o4 with
-                    | (raw, o5) =>
-                      let flushed := handleDenormal (cfg.denormalModeFmt ft2.format).output false false raw
-                      match handleFMF inFmf false false flushed with
-                      | .poison => .ok (.float ft2 .poison, o5)
-                      | .value r =>
-                        match nanPropagate cfg.nanMode r [fx, fy] o5 with
-                        | (fin, o6) => .ok (.float ft2 (.value fin), o6)
-              | _, _ => .ok (.float ft2 .poison, o2)
+          match onIEEEValues ft2 cfg.roundingMode (minMaxCore cfg kind fmf) [h ▸ x, y] o0 with
+          | (r, o1) => .ok (.float ft2 r, o1)
         else .error (.staticError "Mismatched float types in FP min/max")
       | .float ft _, _ => .ok (.float ft .poison, o0)
       | _, _ => .error (.staticError "Expected floats in FP min/max")
@@ -754,13 +786,29 @@ private def evalFpMinMaxIntrinsic (cfg : SemanticsConfig) (name : String) (retTy
     | _, _ => goElem v1 v2 o
   | _ => .error (.staticError s!"{name} expects 2 arguments")
 
+/-- A unary FP operation `op` on `xs = [x]`. -/
+private def unaryCore (cfg : SemanticsConfig) (fmf : FastMathFlags)
+    (op : (fmt : FloatFormat) → IEEEFloat fmt → IEEEFloat fmt) (fmt : FloatFormat)
+    (xs : List (IEEEFloat fmt)) (o0 : OracleState) : PoisonOr (IEEEFloat fmt) × OracleState :=
+  match xs with
+  | [x] =>
+    match fmfIn fmf x o0 with
+    | (.poison, o1) => (.poison, o1)
+    | (.value x', o1) =>
+      match handleFMF fmf false false (op fmt x') with
+      | .poison => (.poison, o1)
+      | .value r =>
+        match nanPropagate cfg.nanMode r [x'] o1 with
+        | (fin, o2) => (.value fin, o2)
+  | _ => (.poison, o0)
+
 private def evalFpUnaryIntrinsic (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
   match argVals with
   | [v] =>
     let resElemTy := match retTy with | .ret t => t.scalarType | .void => .f32
-    let applyUnaryOp {fmt : FloatFormat} (x : IEEEFloat fmt) : IEEEFloat fmt :=
+    let applyUnaryOp (fmt : FloatFormat) (x : IEEEFloat fmt) : IEEEFloat fmt :=
       if strHasPrefix name "llvm.ceil" then x.ceil
       else if strHasPrefix name "llvm.floor" then x.floor
       else if strHasPrefix name "llvm.trunc" then x.trunc
@@ -778,14 +826,8 @@ private def evalFpUnaryIntrinsic (cfg : SemanticsConfig) (name : String) (retTy 
       match e with
       | .float ft .poison => .ok (.float ft .poison, o0)
       | .float ft (.value flt) =>
-        match fmfIn fmf flt o0 with
-        | (.poison, o1) => .ok (.float ft .poison, o1)
-        | (.value f', o1) =>
-          match handleFMF fmf false false (applyUnaryOp f') with
-          | .poison => .ok (.float ft .poison, o1)
-          | .value r =>
-            match nanPropagate cfg.nanMode r [f'] o1 with
-            | (fin, o2) => .ok (.float ft (.value fin), o2)
+        match onIEEEValues ft cfg.roundingMode (unaryCore cfg fmf applyUnaryOp) [flt] o0 with
+        | (r, o1) => .ok (.float ft r, o1)
       | other => .error (.staticError s!"Expected float in {name}, got {other}")
     match v with
     | .vector _ elems =>
@@ -802,14 +844,10 @@ private def evalLdexpIntrinsic (cfg : SemanticsConfig) (retTy : LlvmRetType)
     let goElem (a b : RegisterValue) (o0 : OracleState) : Except ExecError (RegisterValue × OracleState) :=
       match a, b with
       | .float ft (.value flt), .bv _ (.value expBv) =>
-        match fmfIn fmf flt o0 with
-        | (.poison, o1) => .ok (.float ft .poison, o1)
-        | (.value f', o1) =>
-          match handleFMF fmf false false (f'.ldexp cfg.roundingMode expBv.toInt) with
-          | .poison => .ok (.float ft .poison, o1)
-          | .value r =>
-            match nanPropagate cfg.nanMode r [f'] o1 with
-            | (fin, o2) => .ok (.float ft (.value fin), o2)
+        let op (fmt : FloatFormat) (x : IEEEFloat fmt) : IEEEFloat fmt :=
+          x.ldexp cfg.roundingMode expBv.toInt
+        match onIEEEValues ft cfg.roundingMode (unaryCore cfg fmf op) [flt] o0 with
+        | (r, o1) => .ok (.float ft r, o1)
       | .float ft _, .bv _ _ => .ok (.float ft .poison, o0)
       | _, _ => .error (.staticError "Expected (float, int) in llvm.ldexp")
     match v1, v2 with
@@ -819,12 +857,45 @@ private def evalLdexpIntrinsic (cfg : SemanticsConfig) (retTy : LlvmRetType)
     | _, _ => goElem v1 v2 o
   | _ => .error (.staticError "llvm.ldexp expects 2 arguments")
 
+/-- A `reassoc` floating-point reduction: the values are combined two at a time, any two of the
+remaining ones at each step, so that every association (and order) of the operands is a possible
+result. The combined value takes the place of the first of the two: an oracle of zeros gives the
+sequential reduction. Two draws per step while more than two values are left. -/
+private def reduceReassocO (cfg : SemanticsConfig) (name : String) (op : FloatBinaryOp)
+    (vals : List RegisterValue) (o : OracleState) : Except ExecError (RegisterValue × OracleState) :=
+  let rec go (fuel : Nat) (ws : List RegisterValue) (o : OracleState) :
+      Except ExecError (RegisterValue × OracleState) :=
+    match fuel, ws with
+    | _, [w] => .ok (w, o)
+    | 0, _ | _, [] => .error (.staticError s!"{name} expects (float, vector) arguments")
+    | fuel + 1, _ =>
+      let n := ws.length
+      let (i, j, o1) : Nat × Nat × OracleState :=
+        if n ≤ 2 then (0, 1, o)
+        else
+          match o.nextNat with
+          | (a, oa) =>
+            match oa.nextNat with
+            | (b, ob) =>
+              let i := a % n
+              let j := b % (n - 1)
+              (i, if j ≥ i then j + 1 else j, ob)
+      match ws.getD i .void, ws.getD j .void with
+      | .float ft1 fa, .float ft2 fb =>
+        if h : ft1 = ft2 then
+          match evalFloatBinaryOp cfg op (h ▸ fa) fb o1 with
+          | (r, o2) => go fuel ((ws.set (min i j) (.float ft2 r)).eraseIdx (max i j)) o2
+        else .error (.staticError s!"Mismatched float types in {name}")
+      | _, _ => .error (.staticError s!"Expected float elements in {name}")
+  go vals.length vals o
+
 private def evalFpReduceSeqIntrinsic (cfg : SemanticsConfig) (name : String)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
   match argVals with
   | [startV, .vector _ elems] =>
     let op : FloatBinaryOp := if strHasPrefix name "llvm.vector.reduce.fadd" then .fadd fmf else .fmul fmf
+    if fmf.reassoc && cfg.reassocReduce then reduceReassocO cfg name op (startV :: elems) o else
     -- sequential reduction; stops (without further draws) as soon as the result is poison
     let rec goFold (acc : RegisterValue) (es : List RegisterValue) (o0 : OracleState) :
         Except ExecError (RegisterValue × OracleState) :=
@@ -843,6 +914,34 @@ private def evalFpReduceSeqIntrinsic (cfg : SemanticsConfig) (name : String)
     goFold startV elems o
   | _ => .error (.staticError s!"{name} expects (float, vector) arguments")
 
+private def reduceMinMaxCore {fmt : FloatFormat} (cfg : SemanticsConfig) (kind : FPMinMaxKind)
+    (fmf : FastMathFlags) (xs : List (PoisonOr (IEEEFloat fmt))) (o : OracleState) :
+    PoisonOr (IEEEFloat fmt) × OracleState :=
+  let inFmf : FastMathFlags := { fmf with nsz := false }
+  let vals := xs.filterMap fun | .value x => some x | .poison => none
+  let combined : Option (IEEEFloat fmt × List (IEEEFloat fmt)) × OracleState :=
+    if kind == .maxnum || kind == .minnum then
+      -- all inputs are validated first, then reduced in a (possibly random) order
+      match prepMinMaxInputs cfg inFmf xs o with
+      | (none, o1) => (none, o1)
+      | (some ins, o1) =>
+        match reducePairwiseO kind fmf.nsz (ins.any IEEEFloat.isSNaN) ins o1 with
+        | (r, o2) => (some (r, ins), o2)
+    else
+      -- inputs are validated and combined one at a time
+      match foldMinMaxO cfg kind inFmf fmf.nsz xs none o with
+      | (some r, o1) => (some (r, vals), o1)
+      | (none, o1) => (none, o1)
+  match combined with
+  | (none, o1) => (.poison, o1)
+  | (some (raw, nanInputs), o2) =>
+    match handleFMF fmf false false raw with
+    | .poison => (.poison, o2)
+    | .value r =>
+      let flushed := handleDenormal (cfg.denormalModeFmt fmt).output false false r
+      match nanPropagate cfg.nanMode flushed nanInputs o2 with
+      | (fin, o3) => (.value fin, o3)
+
 private def evalFpReduceMinMaxIntrinsic (cfg : SemanticsConfig) (name : String)
     (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
@@ -855,61 +954,60 @@ private def evalFpReduceMinMaxIntrinsic (cfg : SemanticsConfig) (name : String)
       else if strHasPrefix name "llvm.vector.reduce.fmaximum" then .maximum
       else if strHasPrefix name "llvm.vector.reduce.fmin" then .minnum
       else .maxnum
-    let inFmf : FastMathFlags := { fmf with nsz := false }
     match floatsOf ft elems with
     | none => .error (.staticError s!"Expected float elements of one type in {name}")
     | some xs =>
-      let vals := xs.filterMap fun | .value x => some x | .poison => none
-      let combined : Option (IEEEFloat ft.format × List (IEEEFloat ft.format)) × OracleState :=
-        if kind == .maxnum || kind == .minnum then
-          -- all inputs are validated first, then reduced in a (possibly random) order
-          match prepMinMaxInputs cfg inFmf xs o with
-          | (none, o1) => (none, o1)
-          | (some ins, o1) =>
-            match reducePairwiseO kind fmf.nsz (ins.any IEEEFloat.isSNaN) ins o1 with
-            | (r, o2) => (some (r, ins), o2)
-        else
-          -- inputs are validated and combined one at a time
-          match foldMinMaxO cfg kind inFmf fmf.nsz xs none o with
-          | (some r, o1) => (some (r, vals), o1)
-          | (none, o1) => (none, o1)
-      match combined with
-      | (none, o1) => .ok (.float ft .poison, o1)
-      | (some (raw, nanInputs), o2) =>
-        match handleFMF fmf false false raw with
-        | .poison => .ok (.float ft .poison, o2)
-        | .value r =>
-          let flushed := handleDenormal (cfg.denormalModeFmt ft.format).output false false r
-          match nanPropagate cfg.nanMode flushed nanInputs o2 with
-          | (fin, o3) => .ok (.float ft (.value fin), o3)
+      let r : FloatW ft × OracleState := match ft, xs with
+        | .ppc_fp128, xs =>
+          match reduceMinMaxCore cfg kind fmf (xs.map fun
+              | .value x => PoisonOr.value (ppcToWide x)
+              | .poison => .poison) o with
+          | (.poison, o1) => (.poison, o1)
+          | (.value r, o1) => (.value (wideToPPC cfg.roundingMode r), o1)
+        | _, xs => reduceMinMaxCore cfg kind fmf xs o
+      .ok (.float ft r.1, r.2)
   | _ => .error (.staticError s!"{name} expects a non-empty float vector argument")
 
 private def evalGetVectorLengthIntrinsic (cfg : SemanticsConfig) (retTy : LlvmRetType)
-    (argVals : List RegisterValue) (o : OracleState) :
+    (argVals : List RegisterValue) (chains : List VLChain) (o : OracleState) :
     Except ExecError (RegisterValue × OracleState) :=
-  -- nondeterministic per LangRef: any value in [ceil(cnt / ceil(cnt / max)), max] when cnt > max
+  -- nondeterministic per LangRef: any value in [ceil(cnt / ceil(cnt / max)), max] when cnt > max,
+  -- but no more than the previous iteration of the same loop returned (`VLChain`)
   match argVals, retTy with
-  | [.bv _ (.value cntBV), .bv _ (.value vfBV), .bv 1 (.value scBV)], .ret (.int rw) =>
-    let mult := if scBV == 1#1 then cfg.vscale else 1
-    let maxLanes := vfBV.toNat * mult
-    let cnt := cntBV.toNat
-    if cnt == 0 then .ok (.bv rw (.value 0), o)
-    else if cnt ≤ maxLanes then .ok (.bv rw (.value (BitVec.ofNat rw cnt)), o)
-    else
-      let iters := (cnt + maxLanes - 1) / maxLanes
-      let lower := (cnt + iters - 1) / iters
-      let range := maxLanes - lower + 1
-      match o.nextNat with
-      | (r, o1) =>
-        let res := lower + r % range
-        if res < 2 ^ 32 then .ok (.bv rw (.value (BitVec.ofNat rw res)), o1)
+  | [_, _, _], .ret (.int rw) =>
+    match vectorLengthArgs? cfg.vscale argVals with
+    | none => .ok (.bv rw .poison, o)
+    | some (cnt, maxLanes) =>
+      if cnt == 0 then .ok (.bv rw (.value 0), o)
+      else if maxLanes == 0 then .ok (.bv rw .poison, o)
+      else
+        let (res, o1) : Nat × OracleState :=
+          if cnt ≤ maxLanes then (cnt, o)
+          else
+            let iters := (cnt + maxLanes - 1) / maxLanes
+            let lower := (cnt + iters - 1) / iters
+            -- never below `lower` when the previous call was the previous iteration
+            let upper := match chains.find? (fun c => c.remaining == cnt && c.maxLanes == maxLanes) with
+              | some c => max lower (min maxLanes c.len)
+              | none => maxLanes
+            match o.nextNat with
+            | (r, o1) => (lower + r % (upper - lower + 1), o1)
+        if res < 2 ^ rw then .ok (.bv rw (.value (BitVec.ofNat rw res)), o1)
         else .ok (.bv rw .poison, o1)
-  | [_, _, _], .ret (.int rw) => .ok (.bv rw .poison, o)
   | _, _ => .error (.staticError "llvm.experimental.get.vector.length expects (cnt, vf, scalable)")
+
+/-- What a call site contributes to an intrinsic besides the argument values. -/
+structure CallCtx where
+  /-- The parameter attributes of the arguments. -/
+  argAttrs : List (List ValueAttr) := []
+  /-- For each argument, whether it is a manifest constant (`Exp.manifest?`). -/
+  manifest : List (Option Bool) := []
+  /-- The strip-mined loops in progress in the calling frame (`VLChain`). -/
+  vlChains : List VLChain := []
 
 /-- Pure non-memory LLVM intrinsics (integer, bit-manipulation, saturating, overflow, FP, assume). -/
 def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : LlvmRetType)
-    (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) :
+    (fmf : FastMathFlags) (argVals : List RegisterValue) (o : OracleState) (ctx : CallCtx := {}) :
     Option (Except ExecError (RegisterValue × OracleState)) :=
   if strEq name "llvm.assume" then
     some <| match argVals with
@@ -937,8 +1035,12 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
     -- the result is an opaque descriptor, only passed to `llvm.invariant.end`
     some (.ok (.ptr 0 (.value { prov := .nullary, addrWidth := 64, addr := 0 }), o))
   else if strHasPrefix name "llvm.is.constant" then
-    -- whether the argument is known to be a constant: the compiler may answer either way
-    some (match o.nextBool with | (b, o') => .ok (.bv 1 (.value (BitVec.ofBool b)), o'))
+    -- true for a manifest constant, false for a constant that refers to a global (its address is
+    -- not known at compile time); for any other argument the answer depends on what optimization
+    -- finds out, so it may be either
+    some <| match ctx.manifest.headD none with
+      | some b => .ok (.bv 1 (.value (BitVec.ofBool b)), o)
+      | none => match o.nextBool with | (b, o') => .ok (.bv 1 (.value (BitVec.ofBool b)), o')
   else if strHasPrefix name "llvm.smul.fix" || strHasPrefix name "llvm.umul.fix" ||
           strHasPrefix name "llvm.sdiv.fix" || strHasPrefix name "llvm.udiv.fix" then
     some (evalFixedPointIntrinsic name argVals o)
@@ -1041,9 +1143,9 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
           match e with
           | .float ft .poison => .ok (.float ft .poison, o0)
           | .float ft (.value flt) =>
-            match fmfIn fmf flt o0 with
+            match fmfInTy ft fmf flt o0 with
             | (.poison, o1) => .ok (.float ft .poison, o1)
-            | (.value f', o1) => .ok (.float ft (handleFMF fmf false false (floatAbs f')), o1)
+            | (.value f', o1) => .ok (.float ft (handleFMFTy ft fmf (floatAbs f')), o1)
           | other => .error (.staticError s!"Expected float in llvm.fabs, got {other}")
         match v with
         | .vector _ elems =>
@@ -1058,12 +1160,12 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
           match a, b with
           | .float ft1 (.value m), .float ft2 (.value sg) =>
             if h : ft1 = ft2 then
-              match fmfIn fmf (h ▸ m) o0 with
+              match fmfInTy ft2 fmf (h ▸ m) o0 with
               | (vm, o1) =>
-                match fmfIn fmf sg o1 with
+                match fmfInTy ft2 fmf sg o1 with
                 | (vs, o2) =>
                   match vm, vs with
-                  | .value m', .value s' => .ok (.float ft2 (handleFMF fmf false false (floatCopySign m' s')), o2)
+                  | .value m', .value s' => .ok (.float ft2 (handleFMFTy ft2 fmf (floatCopySign m' s')), o2)
                   | _, _ => .ok (.float ft2 .poison, o2)
             else .error (.staticError "Mismatched float types in llvm.copysign")
           | .float ft _, _ => .ok (.float ft .poison, o0)
@@ -1083,8 +1185,8 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
       | [v, .bv _ (.value mask)] =>
         (liftUnaryPure .i1 v fun
           | .float _ .poison => .ok (.bv 1 .poison)
-          | .float _ (.value flt) =>
-            .ok (.bv 1 (.value (BitVec.ofBool ((flt.fpClassBit &&& mask.toNat) != 0))))
+          | .float ft (.value flt) =>
+            .ok (.bv 1 (.value (BitVec.ofBool ((floatClassBit ft flt &&& mask.toNat) != 0))))
           | other => .error (.staticError s!"Expected float in llvm.is.fpclass, got {other}")).map (·, o)
       | _ => .error (.staticError "llvm.is.fpclass expects (float, i32)")
   else if strHasPrefix name "llvm.fptosi.sat" || strHasPrefix name "llvm.fptoui.sat" then
@@ -1097,8 +1199,12 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
           | .int dstW =>
             (liftUnaryPure (.int dstW) v fun
               | .float _ .poison => .ok (.bv dstW .poison)
-              | .float _ (.value flt) =>
-                let bv := if isSigned then flt.toSignedBitVecSat dstW else flt.toUnsignedBitVecSat dstW
+              | .float ft (.value flt) =>
+                let conv {fmt : FloatFormat} (x : IEEEFloat fmt) : BitVec dstW :=
+                  if isSigned then x.toSignedBitVecSat dstW else x.toUnsignedBitVecSat dstW
+                let bv := match ft, flt with
+                  | .ppc_fp128, x => conv (ppcToWide x)
+                  | _, x => conv x
                 .ok (.bv dstW (.value bv))
               | other => .error (.staticError s!"Expected float in fpto[su]i.sat, got {other}")).map (·, o)
           | _ => .error (.staticError "Expected integer return type for fpto[su]i.sat")
@@ -1119,7 +1225,7 @@ def evalPureIntrinsicExec? (cfg : SemanticsConfig) (name : String) (retTy : Llvm
           strHasPrefix name "llvm.vector.reduce.fmax" || strHasPrefix name "llvm.vector.reduce.fmin" then
     some (evalFpReduceMinMaxIntrinsic cfg name fmf argVals o)
   else if strHasPrefix name "llvm.experimental.get.vector.length" then
-    some (evalGetVectorLengthIntrinsic cfg retTy argVals o)
+    some (evalGetVectorLengthIntrinsic cfg retTy argVals ctx.vlChains o)
   else
     (evalPureDetIntrinsic? cfg name retTy fmf argVals).map fun r => r.map (·, o)
 

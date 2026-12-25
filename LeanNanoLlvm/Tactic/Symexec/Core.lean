@@ -337,7 +337,8 @@ private def getAfterStepSimpData : MetaM AfterStepSimpData := do
     ``withSiteAttrs, ``List.nil_append, ``List.cons_append,
     ``deadOnReturnWrites, ``List.zipIdx_cons, ``List.zipIdx_nil, ``List.filterMap_cons,
     ``List.filterMap_nil, ``List.contains_nil, ``List.foldl_nil, ``MemoryState.hide,
-    ``canonicalizeGEPIndex, ``computePtrAddStep, ``AST.DataLayout.getPointerLayout, ``List.find?_nil,
+    ``canonicalizeGEPIndex, ``computePtrAddStep, ``Pointer.inObjectBounds,
+    ``finishBuiltinCall, ``callNoReturn, ``CallFrame.noteCall, ``AST.DataLayout.getPointerLayout, ``List.find?_nil,
     ``reduceTypeAllocSize, ``reduceTypeStoreSize, ``reduceTypeSizeInBits, ``reduceTypeABIAlign,
     ``reduceTypePrefAlign, ``reduceGetPointerSizeInBits, ``reduceGetIndexSizeInBits,
     ``reduceGetAddressSizeInBits,
@@ -430,10 +431,15 @@ def normalizeProjMatch : TacticM Unit := do
 elab "llvm_defeq_norm" : tactic => normalizeProjMatch
 
 /-- An external call's event with its arguments as the environment sees them
-(`maskNoCaptureArgs`) and its `nocapture` views (`argViews`) evaluated, so that matching it
-against another event reaches the argument values. -/
+(`noundefArgVals`, `maskNoCaptureArgs`) and its `nocapture` views (`argViews`) evaluated, so that
+matching it against another event reaches the argument values. -/
 def normEvent (e : Expr) : MetaM Expr :=
   Meta.transform e (pre := fun x => do
+    if x.isAppOfArity ``LeanNanoLlvm.Semantics.noundefArgVals 4 then
+      -- without `undef` operands the values are unchanged
+      let args := x.getAppArgs
+      let c ← withTransparency .default <| whnf (← mkAppM ``LeanNanoLlvm.Semantics.anyUndefArg #[args[2]!])
+      return if c.isConstOf ``Bool.false then .visit args[3]! else .continue
     let isMask := x.isAppOfArity ``LeanNanoLlvm.Semantics.maskNoCaptureArgs 4
     let isViews := x.isAppOfArity ``LeanNanoLlvm.Semantics.argViews 5
     unless isMask || isViews do return .continue
@@ -446,16 +452,17 @@ def normEvent (e : Expr) : MetaM Expr :=
     let cond ← mkAppM ``List.any #[← mkAppM ``List.range #[len], pred]
     let c ← withTransparency .default <| whnf cond
     if c.isConstOf ``Bool.false then
-      if isMask then return .done vs
+      if isMask then return .visit vs
       else return .done (← mkAppOptM ``List.nil #[some (← mkAppM ``Option #[mkConst ``LeanNanoLlvm.Semantics.ArgView])])
     return .continue)
 
-/-- `normEvent` on the goal: the masked arguments and views of external calls recorded in the
+/-- `normEvent` on the goal: the `noundef`-checked and masked arguments and views of external calls recorded in the
 state's history, evaluated (definitionally). -/
 private def normNoCaptureGoal : TacticM Unit := do
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   unless (ty.find? fun x => x.isAppOf ``LeanNanoLlvm.Semantics.maskNoCaptureArgs ||
+      x.isAppOf ``LeanNanoLlvm.Semantics.noundefArgVals ||
       x.isAppOf ``LeanNanoLlvm.Semantics.argViews).isSome do return
   let ty' ← g.withContext <| normEvent ty
   if ty' != ty then
@@ -463,8 +470,9 @@ private def normNoCaptureGoal : TacticM Unit := do
     recordStep g [g'] "llvm_norm_nocapture"
     replaceMainGoal [g']
 
-/-- `llvm_norm_nocapture`: evaluate the `nocapture` masking of external calls' arguments
-(`maskNoCaptureArgs`, `argViews`) where no argument is `nocapture`. -/
+/-- `llvm_norm_nocapture`: evaluate what an external call does to its arguments before the
+environment sees them: the `noundef` checks (`noundefArgVals`) where no operand is `undef`, and the
+`nocapture` masking (`maskNoCaptureArgs`, `argViews`) where no argument is `nocapture`. -/
 elab "llvm_norm_nocapture" : tactic => normNoCaptureGoal
 
 /-- Simplify a `Config.IsRefinedBy` goal immediately after taking a symbolic step. -/

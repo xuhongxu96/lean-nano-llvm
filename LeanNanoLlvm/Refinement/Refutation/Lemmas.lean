@@ -346,24 +346,25 @@ theorem EvalCallArgs.leaf_iff {dl cfg regs mem} :
           rw [hrest] at h
           simp only [Option.map_some, Option.some.injEq] at h
           subst h
+          have hN := leaf_noundefOperand (cfg' := cfg) (attrs := attrs) hleaf
           have ih := EvalCallArgs.leaf_iff hrest
           constructor
           · intro he
             cases he with
             | cons_ok he1 ha hr =>
-              have := (EvalExp.leaf_iff hleaf _).mp he1; cases this
+              have := (EvalExp.leaf_iff hN _).mp he1; cases this
               rw [hattr] at ha; cases ha
               have := (ih _).mp hr; cases this; rfl
-            | cons_exp_err he1 => have := (EvalExp.leaf_iff hleaf _).mp he1; cases this
+            | cons_exp_err he1 => have := (EvalExp.leaf_iff hN _).mp he1; cases this
             | cons_attr_err he1 ha =>
-              have := (EvalExp.leaf_iff hleaf _).mp he1; cases this
+              have := (EvalExp.leaf_iff hN _).mp he1; cases this
               rw [hattr] at ha; cases ha
             | cons_tail_err he1 ha hr =>
-              have := (EvalExp.leaf_iff hleaf _).mp he1; cases this
+              have := (EvalExp.leaf_iff hN _).mp he1; cases this
               rw [hattr] at ha; cases ha
               have := (ih _).mp hr; cases this
           · rintro rfl
-            exact EvalCallArgs.cons_ok (EvalExp.leaf_ok hleaf) hattr ((ih _).mpr rfl)
+            exact EvalCallArgs.cons_ok (EvalExp.leaf_ok hN) hattr ((ih _).mpr rfl)
       · cases h
     · cases h
 
@@ -400,12 +401,12 @@ theorem Step.call_intrinsic_leaf_iff {st frame callers iid rest retTy fmf fid ar
     (hb : (if strEq fid.toString "llvm.assume" then bundles else []) = [])
     (hint : ∀ o, ∃ o', evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame)
       (st.memory.hide (tailHidden site frame)) fid.toString retTy fmf vs o (st.allowLibcallsFor fid)
-      (args.map (fun a => a.2.2)) = some (.ok (rawRet, m3, o')))
+      (callCtx frame args) = some (.ok (rawRet, m3, o')))
     (ev : Option TraceEvent) (c' : Config) :
     Step (.running st) ev c' ↔
       ev = none ∧
       c' = match applyRetFMFAndAttrsPure st.dataLayout m3 retTy fmf retAttrs rawRet with
-           | .ok fr => finishCallResult st frame callers rest iid retTy fr (m3.unhide (tailHidden site frame))
+           | .ok fr => finishBuiltinCall st frame callers rest iid retTy fid vs isNoRet fr (m3.unhide (tailHidden site frame))
            | .error err => Config.ofError err := by
   rw [Step.instr_iff hf hc]
   have hA := EvalCallArgs.leaf_iff hargs
@@ -488,7 +489,7 @@ theorem Step.call_intrinsic_leaf_err_iff {st frame callers iid rest retTy fmf fi
     (hspec : specLoadOracleCall? st (st.memory.hide (tailHidden site frame)) fid.toString vs = none)
     (hint : ∀ o, evalNonAllocIntrinsicExec? st.dataLayout (frameDenormalCfg st frame)
       (st.memory.hide (tailHidden site frame)) fid.toString retTy fmf vs o (st.allowLibcallsFor fid)
-      (args.map (fun a => a.2.2)) = some (.error err))
+      (callCtx frame args) = some (.error err))
     (ev : Option TraceEvent) (c' : Config) :
     Step (.running st) ev c' ↔ ev = none ∧ c' = Config.ofError err := by
   rw [Step.instr_iff hf hc]

@@ -21,9 +21,10 @@ open RegisterValue (poisonOf)
 
 
 
-/-- Add a signed byte offset to a pointer, wrapping at the DataLayout index width. -/
-private def ptrAddBytes (dl : DataLayout) (p : Pointer) (delta : Int) : Pointer :=
-  let idxW := dl.getIndexSizeInBits 0
+/-- Add a signed byte offset to a pointer of address space `as`, wrapping at that address space's
+index width (as a `getelementptr i8` without flags does). -/
+private def ptrAddBytes (dl : DataLayout) (as : Nat) (p : Pointer) (delta : Int) : Pointer :=
+  let idxW := dl.getIndexSizeInBits as
   let oldIdx : BitVec idxW := p.addr.truncate idxW
   let newIdx := oldIdx + BitVec.ofInt idxW delta
   let highBits : Nat := (p.addr.toNat >>> idxW) <<< idxW
@@ -87,25 +88,24 @@ private theorem execStoreList_preserves_wf {dl cfg elemTy align mem writes mem'}
     | error e => rw [hs] at h; cases h
     | ok m1 => rw [hs] at h; exact ih (storeElemToPtr_preserves_wf hwf hs) h
 
-/-- Helper: group pointers by `(prov, addr)` preserving first-seen order and counting multiplicities. -/
-private def groupHistogramPtrs : List Pointer → List (Pointer × Nat)
-  | [] => []
+/-- Group the lanes' pointers by address, in first-seen order, counting the lanes of each. Lanes
+with the same address update the same bytes, however their pointers were derived: two pointers to
+one address that are both valid for the access (`checkHistogramLanes`) point into one object. -/
+private def groupHistogramPtrs (ps : List Pointer) : List (Pointer × Nat) :=
+  let rec bump (p : Pointer) : List (Pointer × Nat) → List (Pointer × Nat)
+    | [] => [(p, 1)]
+    | (q, cnt) :: xs =>
+      if q.addr.toNat == p.addr.toNat then (q, cnt + 1) :: xs else (q, cnt) :: bump p xs
+  ps.foldl (fun acc p => bump p acc) []
+
+/-- Every active lane loads through its own pointer, which must be valid for the access. -/
+private def checkHistogramLanes (dl : DataLayout) (w : Nat) (mem : MemoryState) :
+    List Pointer → Except ExecError Unit
+  | [] => .ok ()
   | p :: rest =>
-    let rec insertOne : List (Pointer × Nat) → List (Pointer × Nat)
-      | [] => [(p, 1)]
-      | (q, cnt) :: xs =>
-        if q.addr.toNat == p.addr.toNat && q.prov == p.prov then (q, cnt + 1) :: xs
-        else (q, cnt) :: insertOne xs
-    let rec go (acc : List (Pointer × Nat)) : List Pointer → List (Pointer × Nat)
-      | [] => acc
-      | r :: rs =>
-        let rec bump : List (Pointer × Nat) → List (Pointer × Nat)
-          | [] => [(r, 1)]
-          | (q, cnt) :: xs =>
-            if q.addr.toNat == r.addr.toNat && q.prov == r.prov then (q, cnt + 1) :: xs
-            else (q, cnt) :: bump xs
-        go (bump acc) rs
-    go [(p, 1)] rest
+    match mem.verifyMemAccess p (dl.typeStoreSize (.int w)) 1 false with
+    | .error e => .error e
+    | .ok _ => checkHistogramLanes dl w mem rest
 
 /-- Load all grouped histogram lanes from `mem` and compute their updated values before any stores. -/
 private def prepareHistogramWrites (dl : DataLayout) (cfg : SemanticsConfig) (op : String)
@@ -140,15 +140,20 @@ private def prepareHistogramWrites (dl : DataLayout) (cfg : SemanticsConfig) (op
 private def execHistogramLoop (dl : DataLayout) (cfg : SemanticsConfig) (op : String)
     (w : Nat) (incVal : PoisonOr (BitVec w)) (mem : MemoryState)
     (ptrs : List Pointer) : Except ExecError MemoryState :=
-  match prepareHistogramWrites dl cfg op w incVal mem (groupHistogramPtrs ptrs) with
+  match checkHistogramLanes dl w mem ptrs with
   | .error e => .error e
-  | .ok writes => execStoreList dl cfg (.int w) 1 mem writes
+  | .ok _ =>
+    match prepareHistogramWrites dl cfg op w incVal mem (groupHistogramPtrs ptrs) with
+    | .error e => .error e
+    | .ok writes => execStoreList dl cfg (.int w) 1 mem writes
 
 private theorem execHistogramLoop_preserves_wf {dl cfg op w incVal mem ptrs mem'}
     (hwf : MemoryState.WellFormed mem)
     (h : execHistogramLoop dl cfg op w incVal mem ptrs = .ok mem') :
     MemoryState.WellFormed mem' := by
   unfold execHistogramLoop at h
+  split at h
+  · cases h
   cases hp : prepareHistogramWrites dl cfg op w incVal mem (groupHistogramPtrs ptrs) with
   | error e => rw [hp] at h; cases h
   | ok writes => rw [hp] at h; exact execStoreList_preserves_wf hwf h
@@ -161,20 +166,21 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
   if strHasPrefix name "llvm.objectsize" then
     -- LangRef: the minimum form may return any size up to the bytes left in the object from the
     -- pointer (0 when unknown), the maximum form any size from it on (-1 when unknown): a choice
-    -- over that whole range. `null` (address space 0, "null is known") has 0 bytes; a pointer to
+    -- over that whole range. `null` (address space 0, "null is known") reports 0 bytes; a pointer to
     -- no object leaves the size unconstrained.
     some <| match argVals, retTy with
       | [.ptr _ .poison, _, _, _], .ret (.int w) => .ok (.bv w .poison, o)
       | [.ptr as (.value p), .bv 1 (.value minB), .bv 1 (.value nullUnknown), _], .ret (.int w) =>
         let top := 2 ^ w - 1
         let actual? : Option Nat :=
-          if as == 0 && nullUnknown == 0#1 && p.isNull dl as then some 0
-          else match mem.resolveObject? p with
+          match mem.resolveObject? p with
             | some mo =>
               let a := p.addr.toNat
               some (if mo.baseAddr ≤ a && a ≤ mo.baseAddr + mo.size then mo.baseAddr + mo.size - a else 0)
             | none => none
-        match o.nextBitVec w with
+        -- a known null has exactly 0 bytes, in both forms
+        if as == 0 && nullUnknown == 0#1 && p.isNull dl as then .ok (.bv w (.value 0), o)
+        else match o.nextBitVec w with
         | (x, o') =>
           let v := match actual? with
             | some n =>
@@ -200,8 +206,8 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
                   | .bv 1 (.value b) =>
                     if b == 1#1 then
                       match ptrVal with
-                      | .ptr _ (.value p) =>
-                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
+                      | .ptr as (.value p) =>
+                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl as p (Int.ofNat i * stride)) elemTy 1 o0 with
                         | .error e => .error e
                         | .ok (v, o1) => goLoad fuel (i + 1) o1 (v :: acc)
                       | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
@@ -226,8 +232,8 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
                   | .bv 1 (.value b) =>
                     if b == 1#1 then
                       match ptrVal with
-                      | .ptr _ (.value p) =>
-                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat memIdx * stride)) elemTy 1 o0 with
+                      | .ptr as (.value p) =>
+                        match loadElemFromPtr dl cfg mem (ptrAddBytes dl as p (Int.ofNat memIdx * stride)) elemTy 1 o0 with
                         | .error e => .error e
                         | .ok (v, o1) => goExpand fuel (i + 1) (memIdx + 1) o1 (v :: acc)
                       | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
@@ -276,11 +282,11 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
                   | .bv 1 (.value b) =>
                     if b == 1#1 then
                       match ptrVal with
-                      | .ptr _ (.value p) =>
+                      | .ptr as (.value p) =>
                         if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
                           .error (.immediateUB "Invalid memory access with a poison pointer.")
                         else
-                          match loadElemFromPtr dl cfg mem (ptrAddBytes dl p (Int.ofNat i * stride)) elemTy 1 o0 with
+                          match loadElemFromPtr dl cfg mem (ptrAddBytes dl as p (Int.ofNat i * stride)) elemTy 1 o0 with
                           | .error e => .error e
                           | .ok (v, o1) => goVpLoad fuel (i + 1) o1 (v :: acc)
                       | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
@@ -338,14 +344,14 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
                   | .bv 1 (.value b) =>
                     if b == 1#1 then
                       match ptrVal with
-                      | .ptr _ (.value p) =>
+                      | .ptr as (.value p) =>
                         if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
                           .error (.immediateUB "Invalid memory access with a poison pointer.")
                         else
                           let lanePtr? : Except ExecError Pointer :=
                             if i == 0 then .ok p
                             else match strideOpt with
-                              | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
+                              | some stride => .ok (ptrAddBytes dl as p (Int.ofNat i * stride))
                               | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.load")
                           match lanePtr? with
                           | .error e => .error e
@@ -362,7 +368,7 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
       | _, _ => .error (.staticError "llvm.experimental.vp.strided.load expects (ptr, stride, mask, evl)")
   else if strHasPrefix name "llvm.speculative.load" then
     some <| match argVals, retTy with
-      | .ptr _ (.value p) :: .bv 1 (.value revBV) :: optBound, .ret ty =>
+      | .ptr as (.value p) :: .bv 1 (.value revBV) :: optBound, .ret ty =>
         let totalSz := dl.typeStoreSize ty
         let isRev := revBV == 1#1
         let boundRes : Except ExecError Nat := match optBound with
@@ -382,7 +388,7 @@ def evalVecMemRead? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryState
             .ok (v, o')
           else
             let startOff := if isRev then totalSz - bound else 0
-            match mem.verifyMemAccess (ptrAddBytes dl p (Int.ofNat startOff)) bound 1 false with
+            match mem.verifyMemAccess (ptrAddBytes dl as p (Int.ofNat startOff)) bound 1 false with
             | .error e => .error e
             | .ok (mo, objOff) =>
               let liveBytes := MemoryState.readObjectBytes mo objOff bound
@@ -427,12 +433,12 @@ private def collectMaskedWrites (dl : DataLayout) (elemTy : LlvmType) (ptrVal : 
           | .bv 1 (.value b) =>
             if b == 1#1 then
               match ptrVal with
-              | .ptr _ (.value p) =>
+              | .ptr as (.value p) =>
                 if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
                   .error (.immediateUB "Invalid memory access with a poison pointer.")
                 else
                   let idx := if compress then memIdx else i
-                  let p' := ptrAddBytes dl p (Int.ofNat idx * stride)
+                  let p' := ptrAddBytes dl as p (Int.ofNat idx * stride)
                   go fuel (i + 1) (memIdx + 1) ((p', vals.getD i (poisonOf elemTy)) :: acc)
               | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
             else go fuel (i + 1) memIdx acc
@@ -527,14 +533,14 @@ def evalVecMemWrite? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryStat
                   | .bv 1 (.value b) =>
                     if b == 1#1 then
                       match ptrVal with
-                      | .ptr _ (.value p) =>
+                      | .ptr as (.value p) =>
                         if baseReqAlign > 1 && p.addr.toNat % baseReqAlign != 0 then
                           .error (.immediateUB "Invalid memory access with a poison pointer.")
                         else
                           let lanePtr? : Except ExecError Pointer :=
                             if i == 0 then .ok p
                             else match strideOpt with
-                              | some stride => .ok (ptrAddBytes dl p (Int.ofNat i * stride))
+                              | some stride => .ok (ptrAddBytes dl as p (Int.ofNat i * stride))
                               | none => .error (.immediateUB "poison stride in llvm.experimental.vp.strided.store")
                           match lanePtr? with
                           | .error e => .error e
@@ -557,24 +563,25 @@ def evalVecMemWrite? (dl : DataLayout) (cfg : SemanticsConfig) (mem : MemoryStat
         if stride < rows then .error (.immediateUB (matrixStrideMsg stride rows))
         else if rows * cols == 0 then .ok mem
         else match ptrVal with
-          | .ptr _ (.value p) =>
-            let idxW := dl.getIndexSizeInBits 0
-            let idxLimit := 1 <<< idxW
-            let strideIdx := stride % idxLimit
+          | .ptr as (.value p) =>
+            -- column `c` is at `p + c * stride` elements, computed in the pointer's index type: like
+            -- a `getelementptr` without flags, the offset wraps (LangRef; the lowering LLVM emits)
             let elemSz := dl.typeAllocSize elemTy
-            let overflowed := (List.range cols).any fun c =>
-              let colByteOff := c * strideIdx * elemSz
-              c > 0 && (colByteOff ≥ idxLimit || (p.addr.truncate idxW).toNat + colByteOff ≥ idxLimit)
-            if overflowed then
+            let colTy := LlvmType.vector rows elemTy
+            -- `llubi` uses an `inbounds nuw` GEP instead, poison when the offset or address wraps
+            let limit := 2 ^ dl.getIndexSizeInBits as
+            let wraps := (List.range cols).any fun c =>
+              let off := c * (stride % limit) * elemSz
+              off ≥ limit || p.addr.toNat % limit + off ≥ limit
+            if cfg.llubiQuirks && wraps then
               .error (.immediateUB "Invalid memory access with a poison pointer.")
             else
-              let colTy := LlvmType.vector rows elemTy
-              let ws := (List.range cols).map fun c =>
-                let colVals := (List.range rows).map fun r =>
-                  vals.getD (c * rows + r) (poisonOf elemTy)
-                (ptrAddBytes dl p (Int.ofNat (c * strideIdx * elemSz)),
-                 RegisterValue.vector elemTy colVals)
-              execStoreList dl cfg colTy 1 mem ws
+            let ws := (List.range cols).map fun c =>
+              let colVals := (List.range rows).map fun r =>
+                vals.getD (c * rows + r) (poisonOf elemTy)
+              (ptrAddBytes dl as p (Int.ofNat (c * stride * elemSz)),
+               RegisterValue.vector elemTy colVals)
+            execStoreList dl cfg colTy 1 mem ws
           | _ => .error (.immediateUB "Invalid memory access with a poison pointer.")
       | [_, _, .bv _ .poison, _, _, _] | [_, _, _, .bv 1 .poison, _, _] =>
         .error (.immediateUB "poison stride/volatile in llvm.matrix.column.major.store")

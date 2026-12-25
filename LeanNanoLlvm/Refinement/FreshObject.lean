@@ -588,22 +588,27 @@ theorem Config.IsRefinedBy.of_extcall_both_gen {callerIds : List AllocId} {stX s
     (hlibX : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hlibY : (stY.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hintrX : ∀ m argVals o, evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frameX)
-      m fid.toString retTy fmf argVals o (stX.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+      m fid.toString retTy fmf argVals o (stX.allowLibcallsFor fid) (callCtx frameX args) = none)
     (hintrY : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout (frameDenormalCfg stY frameY)
-      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (args.map (fun a => a.2.2)) = none)
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (callCtx frameY args) = none)
     (hfunX : stX.functions.get? fid = none) (hfunY : stY.functions.get? fid = none)
     (hspecY : ∀ m argVals, specLoadOracleCall? stY m fid.toString argVals = none)
-    (hev : externalCallEvent stX fid retTy argVals site.fnTy?
+    (hev : externalCallEvent stX fid retTy
+          (noundefArgVals stX.config (declArgAttrs stX fid) args argVals) site.fnTy?
         (stX.memory.hide (tailHidden site frameX)) (args.map (fun a => a.2.2)) =
-      externalCallEvent stY fid retTy argVals site.fnTy?
+      externalCallEvent stY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) args argVals) site.fnTy?
         (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2)))
-    (h : Config.IsRefinedBy (callerIds ++ ((externalCallEvent stY fid retTy argVals site.fnTy?
+    (h : Config.IsRefinedBy (callerIds ++ ((externalCallEvent stY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) args argVals) site.fnTy?
           (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2))).map
             TraceEvent.ptrIds).getD [])
-        (externalCallStep stX frameX callersX iid restX fid retTy argVals site.fnTy?
-          (stX.memory.hide (tailHidden site frameX)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2
-        (externalCallStep stY frameY callersY iid restY fid retTy argVals site.fnTy?
-          (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites).2) :
+        (externalCallStep stX frameX callersX iid restX fid retTy
+          (noundefArgVals stX.config (declArgAttrs stX fid) args argVals) site.fnTy?
+          (stX.memory.hide (tailHidden site frameX)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites isNoRet).2
+        (externalCallStep stY frameY callersY iid restY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) args argVals) site.fnTy?
+          (stY.memory.hide (tailHidden site frameY)) (args.map (fun a => a.2.2)) fmf retAttrs site.noWrites isNoRet).2) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
   apply Config.IsRefinedBy.of_step_right_forall_ev
   intro ev cY' hs
@@ -645,7 +650,8 @@ theorem Config.IsRefinedBy.of_extcall_both_gen {callerIds : List AllocId} {stX s
     rw [externalCallStep_fst, hev] at hX
     rw [externalCallStep_fst]
     revert hX h
-    cases externalCallEvent stY fid retTy argVals site.fnTy? (stY.memory.hide (tailHidden site frameY))
+    cases externalCallEvent stY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) args argVals) site.fnTy? (stY.memory.hide (tailHidden site frameY))
       (args.map (fun a => a.2.2)) with
     | none =>
       intro h hX
@@ -1033,13 +1039,13 @@ theorem Config.IsRefinedBy.of_intrinsic_left {callerIds : List AllocId} {stX : M
     (hcallee : EvalCallee stX.dataLayout stX.config frame.registers m1 calleeExp (.ok (fid, m2)))
     (hlib : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hintr : evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frame) m2 fid.toString
-      retTy fmf argVals o (stX.allowLibcallsFor fid) (args.map (fun a => a.2.2)) =
+      retTy fmf argVals o (stX.allowLibcallsFor fid) (callCtx frame args) =
         some (.ok (rawRet, m3, o')))
     (hbund : EvalAssumeBundles stX.dataLayout stX.config frame.registers m3
       (if strEq fid.toString "llvm.assume" then bundles else []) (.ok m4))
     (hret : applyRetFMFAndAttrsPure stX.dataLayout m4 retTy fmf retAttrs rawRet = .ok finalRet)
     (h : Config.IsRefinedBy callerIds
-      (finishCallResult stX frame callers rest iid retTy finalRet (m4.unhide (tailHidden site frame)))
+      (finishBuiltinCall stX frame callers rest iid retTy fid argVals isNoRet finalRet (m4.unhide (tailHidden site frame)))
       cY) :
     Config.IsRefinedBy callerIds (.running stX) cY :=
   Config.IsRefinedBy.of_step_left ((Step.instr_iff hf hc).mpr
@@ -1061,7 +1067,7 @@ theorem Config.IsRefinedBy.of_intrinsic_ub_left {callerIds : List AllocId} {stX 
     (hcallee : EvalCallee stX.dataLayout stX.config frame.registers m1 calleeExp (.ok (fid, m2)))
     (hlib : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hintr : evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frame) m2 fid.toString
-      retTy fmf argVals o (stX.allowLibcallsFor fid) (args.map (fun a => a.2.2)) =
+      retTy fmf argVals o (stX.allowLibcallsFor fid) (callCtx frame args) =
         some (.error (.immediateUB msg))) :
     Config.IsRefinedBy callerIds (.running stX) cY :=
   Config.IsRefinedBy.of_step_left (cX' := .ub msg) ((Step.instr_iff hf hc).mpr
@@ -1096,23 +1102,27 @@ theorem Config.IsRefinedBy.of_extcall_both_refined {callerIds : List AllocId}
     (hlibX : (stX.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hlibY : (stY.allowLibcallsFor fid && isAllocLibcall fid.toString) = false)
     (hintrX : ∀ m argVals o, evalNonAllocIntrinsicExec? stX.dataLayout (frameDenormalCfg stX frameX)
-      m fid.toString retTy fmf argVals o (stX.allowLibcallsFor fid) (argsX.map (fun a => a.2.2)) = none)
+      m fid.toString retTy fmf argVals o (stX.allowLibcallsFor fid) (callCtx frameX argsX) = none)
     (hintrY : ∀ m argVals o, evalNonAllocIntrinsicExec? stY.dataLayout (frameDenormalCfg stY frameY)
-      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (argsY.map (fun a => a.2.2)) = none)
+      m fid.toString retTy fmf argVals o (stY.allowLibcallsFor fid) (callCtx frameY argsY) = none)
     (hfunX : stX.functions.get? fid = none) (hfunY : stY.functions.get? fid = none)
     (hspecY : ∀ m argVals, specLoadOracleCall? stY m fid.toString argVals = none)
-    (hevX : externalCallEvent stX fid retTy argValsX site.fnTy?
+    (hevX : externalCallEvent stX fid retTy
+          (noundefArgVals stX.config (declArgAttrs stX fid) argsX argValsX) site.fnTy?
         (stX.memory.hide (tailHidden site frameX)) (argsX.map (fun a => a.2.2)) = some eX)
-    (hevY : externalCallEvent stY fid retTy argValsY site.fnTy?
+    (hevY : externalCallEvent stY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) argsY argValsY) site.fnTy?
         (stY.memory.hide (tailHidden site frameY)) (argsY.map (fun a => a.2.2)) = some eY)
     (he : ∀ inj, MemoryInjection.IdOn inj (callerIds ++ eX.ptrIds) → TraceEvent.IsRefinedBy inj eX eY)
     (h : Config.IsRefinedBy (callerIds ++ eX.ptrIds)
-        (externalCallStep stX frameX callersX iidX restX fid retTy argValsX site.fnTy?
+        (externalCallStep stX frameX callersX iidX restX fid retTy
+          (noundefArgVals stX.config (declArgAttrs stX fid) argsX argValsX) site.fnTy?
           (stX.memory.hide (tailHidden site frameX)) (argsX.map (fun a => a.2.2)) fmf retAttrs
-          site.noWrites).2
-        (externalCallStep stY frameY callersY iidY restY fid retTy argValsY site.fnTy?
+          site.noWrites isNoRet).2
+        (externalCallStep stY frameY callersY iidY restY fid retTy
+          (noundefArgVals stY.config (declArgAttrs stY fid) argsY argValsY) site.fnTy?
           (stY.memory.hide (tailHidden site frameY)) (argsY.map (fun a => a.2.2)) fmf retAttrs
-          site.noWrites).2) :
+          site.noWrites isNoRet).2) :
     Config.IsRefinedBy callerIds (.running stX) (.running stY) := by
   apply Config.IsRefinedBy.of_step_right_forall_ev
   intro ev cY' hs
@@ -1735,9 +1745,9 @@ theorem extCallWrites_win {cfg : SemanticsConfig} {d : Declaration}
 /-- `llvm.memcpy.p0.p0.i64` runs `execMemTransferPure` (not a memmove, not a libcall). -/
 theorem evalNonAllocIntrinsicExec?_memcpy (dl : DataLayout) (cfg : SemanticsConfig)
     (mem : MemoryState) (retTy : LlvmRetType) (fmf : FastMathFlags) (d s l v : RegisterValue)
-    (o : OracleState) (allow : Bool) (attrs : List (List ValueAttr)) :
+    (o : OracleState) (allow : Bool) (ctx : CallCtx) :
     evalNonAllocIntrinsicExec? dl cfg mem (RawId.name "llvm.memcpy.p0.p0.i64").toString retTy fmf
-      [d, s, l, v] o allow attrs =
+      [d, s, l, v] o allow ctx =
       some ((execMemTransferPure mem d s l false false).map (fun m' => (.void, m', o))) := rfl
 
 end LeanNanoLlvm.Refinement

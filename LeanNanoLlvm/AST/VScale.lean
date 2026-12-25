@@ -1,4 +1,5 @@
 import LeanNanoLlvm.AST.AST
+import LeanNanoLlvm.Util.Text
 
 /-!
 # Scalable vectors at a given `vscale`
@@ -70,6 +71,21 @@ def Exp.atVScaleTyped (v : Nat) : List (LlvmType × Exp) → List (LlvmType × E
   | (t, e) :: r => (t.atVScale v, e.atVScale v) :: Exp.atVScaleTyped v r
 end
 
+/-- The arguments of a call before instantiation, with the index of `llvm.vector.extract` and
+`llvm.vector.insert` scaled: for a scalable subvector (the result of `extract`, the second argument
+of `insert`) LangRef multiplies the index, a constant written for the known minimum, by `vscale`. -/
+def scalableIndexAtVScale (v : Nat) (retTy : LlvmRetType) (callee : Exp)
+    (args : List (LlvmType × Exp × List ValueAttr)) : List (LlvmType × Exp × List ValueAttr) :=
+  match callee with
+  | .identifier (.global_id fid) =>
+    match args, retTy with
+    | [vec, (it, .int i, as)], .ret (.scalableVector ..) =>
+      if strHasPrefix fid.toString "llvm.vector.extract" then [vec, (it, .int (i * v), as)] else args
+    | [vec, sub@(.scalableVector .., _), (it, .int i, as)], _ =>
+      if strHasPrefix fid.toString "llvm.vector.insert" then [vec, sub, (it, .int (i * v), as)] else args
+    | _, _ => args
+  | _ => args
+
 /-- The instruction with the types it mentions instantiated. -/
 def Instruction.atVScale (v : Nat) : Instruction → Instruction
   | .intBinaryOp op t a b => .intBinaryOp op (t.atVScale v) (a.atVScale v) (b.atVScale v)
@@ -95,7 +111,7 @@ def Instruction.atVScale (v : Nat) : Instruction → Instruction
     .shufflevector (t.atVScale v) (a.atVScale v) (b.atVScale v) (scalableMaskAtVScale v t m)
   | .call rt f callee args ra bundles nr site =>
     .call (rt.atVScale v) f (callee.atVScale v)
-      (args.map fun (t, e, as) => (t.atVScale v, e.atVScale v, as)) ra
+      ((scalableIndexAtVScale v rt callee args).map fun (t, e, as) => (t.atVScale v, e.atVScale v, as)) ra
       (bundles.map fun (n, ops) => (n, Exp.atVScaleTyped v ops)) nr
       { site with fnTy? := site.fnTy?.map (·.atVScale v) }
   | .freeze (t, e) => .freeze (t.atVScale v, e.atVScale v)

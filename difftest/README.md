@@ -1,7 +1,7 @@
 # Differential and mutation testing against llubi and Alive2
 
 This directory holds the infrastructure for validating lean-nano-llvm's semantics against two
-independent oracles:
+independent oracles, and against LangRef itself ([section 9](#9-checks-against-langref)):
 
 * **llubi** (`llvm/tools/llubi`), LLVM's UB-aware reference interpreter. Our llubi-compatible
   frontend (`lean-nano-llvm llubi`) must produce the same observable behaviour: exit code,
@@ -309,6 +309,9 @@ Campaign tables, figures, full results, and the pre-built benchmark are publishe
 
 ## 7. Threats to validity (to address in the paper)
 
+* **Oracle agreement is not ground truth.** llubi and we can share a misreading of LangRef, and
+  cases llubi does not support are dropped. An outside review found 16 such bugs that the campaign
+  had missed (`BUGS.md`, B20-B35). Section 9 describes the checks added in response.
 * **Oracle disagreement is not ground truth.** llubi and Alive2 can be wrong. Each disagreement
   is triaged by hand; `alive2_sanity` checks Alive2 against its own tests.
 * **Configuration alignment.** Our `⊒` disables `undef`, which is why `--disable-undef-input` is
@@ -339,3 +342,45 @@ Generating the dataset takes about 3 hours on 4 cores. Findings and bugs discove
 dataset against `llubi` and Alive2 are catalogued in [`BUGS.md`](BUGS.md), and the published tables,
 figures, and full results live in
 [`xuhongxu96/lean-nano-llvm-benchmark`](https://huggingface.co/datasets/xuhongxu96/lean-nano-llvm-benchmark).
+
+## 9. Checks against LangRef
+
+`difftest/bin/langref` needs no oracle and no corpus. Each *rule* (`langref/*.py`) generates random
+programs for a part of LangRef and computes, in Python and from the text of that section alone, the
+**set of outcomes** LangRef allows: values, `poison`, or `UB`. The interpreter must
+
+1. give an allowed outcome for every seed, and
+2. where LangRef leaves a choice open, give more than one outcome over the seeds. A model that
+   always makes the same choice would validate wrong refinements.
+
+Generators vary what LLVM's own tests mostly leave at the default: index width, address space, byte
+order, `vscale`, integer and vector width, all seven floating-point formats, zero-sized and
+oversized types, and special values.
+
+```bash
+difftest/bin/langref                      # all rules, about a minute on 4 cores (CI)
+difftest/bin/langref --seed 7 --cases 400 # other or more programs
+difftest/bin/langref --rule gep_wrap --show 5 --out /tmp/failures
+difftest/bin/langref --coverage           # intrinsics without a rule
+```
+
+`--coverage` reads the intrinsic names that the semantics dispatches on. It fails when one has
+neither a rule nor a reason in `langref/uncovered.txt`, so a new intrinsic cannot be added without
+one or the other.
+
+CI runs the default settings with a fixed seed on every pull request, and about ten times as many programs with a
+new seed every week (`.github/workflows/langref.yml`).
+
+At the default settings the rules fail on the revision before B20-B35 were fixed (`ae86a93`) for
+each of these bugs; the table in `BUGS.md` names the rule for each.
+
+**Adding or changing semantics.** Read the LangRef section and write the rule from it, not from our
+code or llubi's. Then implement. When llubi and LangRef differ, follow LangRef and record the
+difference as an `O` entry. When a rule fails, first check the rule against LangRef: it can be
+wrong as well. Turn a real bug into a `Tests/ll` reproducer; for a nondeterministic result use
+`; OUTCOMES:`, which states the exact set of outcomes over the seeds.
+
+**Limits.** The rules cover the intrinsics, `getelementptr`, and the attributes and flags listed in
+`langref/instructions.py`. Ordinary arithmetic, casts, loads and stores, control flow and calls
+still rely on llubi, Alive2 and the LLVM llubi suite. A rule is one reading of LangRef by its
+author, and `uncovered.txt` lists what has none.
